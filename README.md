@@ -1,6 +1,6 @@
 # ✦ Wonder Widgets
 
-A lightweight, modular Windows desktop widgets suite built in native C# (.NET) with **zero external NuGet dependencies**, ultra-low idle RAM (~5–15 MB in tray), and hardware-accelerated layered rendering.
+A lightweight, modular Windows desktop widgets suite built in native C# (.NET) with **zero external NuGet dependencies**, ultra-low idle RAM (~5–35 MB in tray), and hardware-accelerated layered rendering.
 
 🌐 **[Download from the Official Website](https://wonder-warrior.github.io/Wonder-Widgets/)**  
 📦 **[Latest GitHub Releases](https://github.com/Wonder-Warrior/Wonder-Widgets/releases/latest)**
