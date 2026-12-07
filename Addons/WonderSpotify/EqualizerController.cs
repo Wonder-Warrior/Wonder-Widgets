@@ -5,7 +5,7 @@ using System.Runtime.InteropServices;
 using System.Text.Json;
 using WonderWidgets.SDK;
 
-namespace WonderEqualizerAddon;
+namespace WonderSpotifyAddon;
 
 public sealed class WonderEqualizerConfig
 {
@@ -42,6 +42,7 @@ public sealed class WonderEqualizerConfig
     public bool CenterBass { get; set; } = true;      // Symmetric bass-in-center layout (Monstercat style)
     public bool ShowPeakCaps { get; set; } = true;
     public bool SoftGlow { get; set; } = true;
+    public bool Enabled { get; set; } = true;
     public bool HideWhenSilent { get; set; } = true;
     public bool FlipVertical { get; set; } = false;
 
@@ -53,15 +54,11 @@ public sealed class WonderEqualizerConfig
     public WonderEqualizerConfig Clone() => JsonSerializer.Deserialize<WonderEqualizerConfig>(JsonSerializer.Serialize(this))!;
 }
 
-public sealed class WonderEqualizerAddon : IWidgetAddon
+internal sealed class EqualizerController : IDisposable
 {
-    public string Id => "wonder-equalizer";
-    public string Name => "Equalizer";
-    public string Description => "Real-time desktop audio visualizer that reacts to everything playing on your PC. Choose from bars, mirrored waves, LED blocks, or a pulse ring — with per-app audio filtering and zero-CPU silence sleep.";
-    public string Version => "1.3";
-    public string IconGlyph => "ılı";
-    public bool EnabledByDefault => true;
-    public bool IsRunning => _window != null && !_window.IsDisposed;
+            private static string EqDescription => "Real-time desktop audio visualizer that reacts to everything playing on your PC. Choose from bars, mirrored waves, LED blocks, or a pulse ring — with per-app audio filtering and zero-CPU silence sleep.";
+                public bool IsRunning => _window != null && !_window.IsDisposed;
+    public WonderEqualizerConfig Config => _cfg;
 
     private static readonly Dictionary<string, Func<WonderEqualizerConfig>> BuiltInPresets = new(StringComparer.OrdinalIgnoreCase)
     {
@@ -197,7 +194,7 @@ public sealed class WonderEqualizerAddon : IWidgetAddon
 
     public void Start()
     {
-        if (IsRunning) return;
+        if (IsRunning || !_cfg.Enabled) return;
 
         EnsureBandBuffers();
         if (_cfg.HasSavedAnchor)
@@ -918,40 +915,29 @@ public sealed class WonderEqualizerAddon : IWidgetAddon
         ApplyLive(save: true, keepAnchor: false);
     }
 
-    public Control CreateSettingsView(int contentWidth)
+    public void AppendSettingsCards(List<Control> cards, int cw, WonderScrollPanel scroll, Action<bool> rebuildExternal)
     {
-        var scroll = new WonderScrollPanel { Dock = DockStyle.Fill };
         int cw = Math.Max(580, contentWidth);
         int innerW = cw - 36;
         int colGap = 14;
         int colW = (innerW - colGap * 2) / 3;
         int colStep = colW + colGap;
 
-        void RebuildCards(bool preserveScroll)
-        {
-            var cards = new List<Control>();
+        void RebuildCards(bool preserveScroll) => rebuildExternal(preserveScroll);
 
-            // Header Info Card
-            var cInfo = new WonderCard("", cw, 92);
-            cInfo.Controls.Add(new Label
+        {
+            var tEqOn = new WonderToggle("Enable Audio Equalizer", _cfg.Enabled, 230) { Location = new Point(18, 16) };
+            tEqOn.Toggled += v =>
             {
-                Text = $"{IconGlyph}  {Name}   v{Version}",
-                Location = new Point(18, 14),
-                AutoSize = true,
-                ForeColor = WonderTheme.Brand400,
-                BackColor = Color.Transparent,
-                Font = WonderTheme.FontTitle
-            });
-            cInfo.Controls.Add(new Label
-            {
-                Text = Description,
-                Location = new Point(18, 38),
-                Size = new Size(cw - 36, 46),
-                ForeColor = WonderTheme.TextMuted,
-                BackColor = Color.Transparent,
-                Font = WonderTheme.FontSmall
-            });
-            cards.Add(cInfo);
+                _cfg.Enabled = v;
+                SaveConfig();
+                if (v) Start();
+                else Stop();
+                RebuildCards(true);
+            };
+            var cEqEnable = new WonderCard("", cw, 60);
+            cEqEnable.Controls.Add(tEqOn);
+            cards.Add(cEqEnable);
 
             // Card 1: Presets
             var cPresets = new WonderCard("Visualizer Presets", cw, 144);
@@ -1338,11 +1324,7 @@ public sealed class WonderEqualizerAddon : IWidgetAddon
             }
             cards.Add(cAudioFilter);
 
-            scroll.SetContent(cards, gap: 12, preserveScroll: preserveScroll);
         }
-
-        RebuildCards(preserveScroll: false);
-        return scroll;
     }
 
     private static string NormalizeProcName(string raw)

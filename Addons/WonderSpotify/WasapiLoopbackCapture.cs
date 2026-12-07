@@ -1,7 +1,7 @@
 using System.Diagnostics;
 using System.Runtime.InteropServices;
 
-namespace WonderEqualizerAddon;
+namespace WonderSpotifyAddon;
 
 /// <summary>
 /// Zero-dependency native Windows WASAPI Loopback audio capture + 1024-point Hann-windowed

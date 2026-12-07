@@ -438,9 +438,8 @@ internal sealed class InstallerForm : Form
     private static readonly (string Glyph, string Name)[] AddonChips =
     [
         ("◷", "Clock"),
-        ("♫", "Music"),
+        ("♫", "Music & EQ"),
         ("♪", "Lyrics"),
-        ("ılı", "Equalizer"),
         ("⌘", "Stream Deck"),
         ("◈", "Game Mode"),
         ("✦", "Discord RPC")
@@ -458,7 +457,7 @@ internal sealed class InstallerForm : Form
     private float _phase;
     private float _targetProgress;
     private float _visualProgress;
-    private string _statusText = "Ready to install all 7 modular desktop widgets.";
+    private string _statusText = "Ready to install all 6 modular desktop widgets.";
     private bool _installing;
     private bool _installed;
     private bool _failed;

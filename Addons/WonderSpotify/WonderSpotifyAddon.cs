@@ -110,9 +110,9 @@ public sealed class WonderSpotifyConfig
 public sealed class WonderSpotifyAddon : IWidgetAddon
 {
     public string Id => "wonder-spotify";
-    public string Name => "Music";
-    public string Description => "Universal desktop music widget with a 2D composable layout builder. Place artwork anywhere, drag to reorder elements, customize or remove the card backdrop, apply beat-responsive effects to any element, and configure an independent song-change popup.";
-    public string Version => "1.4";
+    public string Name => "Music & Equalizer";
+    public string Description => "Universal desktop music player and real-time audio spectrum equalizer with dynamic album-art colors, beat effects, track popups, and per-app audio filtering.";
+    public string Version => "2.5";
     public string IconGlyph => "♫";
     public bool EnabledByDefault => true;
     public bool IsRunning => _window != null && !_window.IsDisposed;
@@ -277,6 +277,8 @@ public sealed class WonderSpotifyAddon : IWidgetAddon
     private float _visProgress = 1f;
     private WonderPixelInput? _posXInput, _posYInput;
     private Action<MediaSnapshot>? _nowPlayingUiCallback;
+    private readonly EqualizerController _eq = new();
+    private string _activeSection = "Music Player";
 
     public void Initialize(IWidgetHost host)
     {
@@ -287,6 +289,7 @@ public sealed class WonderSpotifyAddon : IWidgetAddon
         Directory.CreateDirectory(_presetsDir);
         LoadSharedFonts();
         LoadConfig();
+        _eq.Initialize(host);
     }
 
     private void LoadSharedFonts()
@@ -447,6 +450,7 @@ public sealed class WonderSpotifyAddon : IWidgetAddon
         _uiTimer.Tick += OnUiTick;
         _uiTimer.Start();
         SyncBeatDetector();
+        _eq.Start();
     }
 
     private void SyncBeatDetector()
@@ -498,6 +502,7 @@ public sealed class WonderSpotifyAddon : IWidgetAddon
 
         ClosePopupWindow();
         DisposeWidgetWindow();
+        _eq.Stop();
         _artBmp?.Dispose();
         _artBmp = null;
         _artTrackKey = "";
@@ -507,6 +512,7 @@ public sealed class WonderSpotifyAddon : IWidgetAddon
     {
         CenterX(save: false);
         CenterY(save: true);
+        _eq.AutoCenter();
     }
 
     public void CenterX(bool save = true)
@@ -2041,6 +2047,17 @@ public sealed class WonderSpotifyAddon : IWidgetAddon
             });
             cards.Add(cInfo);
 
+            var pSection = new WonderPillSelector(["Music Player", "Audio Equalizer"], _activeSection, cw, 36);
+            pSection.SelectionChanged += v => { _activeSection = v; RebuildCards(false); };
+            cards.Add(pSection);
+
+            if (_activeSection == "Audio Equalizer")
+            {
+                _eq.AppendSettingsCards(cards, cw, scroll, RebuildCards);
+                scroll.SetContent(cards, gap: 12, preserveScroll: preserveScroll);
+                return;
+            }
+
             // Card 1: Interactive Playback Bar + Vector Controls + Click-to-Seek
             MediaSnapshot initSnap;
             lock (_snapLock) { initSnap = _snap; }
@@ -2845,6 +2862,7 @@ public sealed class WonderSpotifyAddon : IWidgetAddon
     public void Dispose()
     {
         Stop();
+        _eq.Dispose();
         _pfc.Dispose();
     }
 }

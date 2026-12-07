@@ -9,7 +9,7 @@ namespace WonderLyricsAddon;
 
 public sealed class WonderLyricsConfig
 {
-    public string PresetName { get; set; } = "Words in the Sky";
+    public string PresetName { get; set; } = "Floating Lyrics";
     public string PresetPlacement { get; set; } = "Center"; // Center | CenterLeft | BottomCenter | TopCenter | BottomLeft | BottomRight
     public bool HasSavedPosition { get; set; } = false;
     public int PosX { get; set; } = 0;
@@ -18,8 +18,8 @@ public sealed class WonderLyricsConfig
     public double AnchorX { get; set; } = 0;
     public double AnchorY { get; set; } = 0;
 
-    // Display Format: Classic Scroll | Words in the Sky
-    public string DisplayMode { get; set; } = "Words in the Sky";
+    // Display Format: Classic Scroll | Floating Lyrics
+    public string DisplayMode { get; set; } = "Floating Lyrics";
 
     // Classic Scroll Layout & Dimensions
     public int Width { get; set; } = 540;
@@ -34,7 +34,7 @@ public sealed class WonderLyricsConfig
     public bool LockPosition { get; set; } = true;
     public bool WordWrap { get; set; } = true;
 
-    // Words in the Sky Settings
+    // Floating Lyrics Settings
     public int SkyWidth { get; set; } = 820;                // 360..1400 px
     public int SkyHeight { get; set; } = 340;               // 180..760 px
     public int SkyMaxRotation { get; set; } = 10;           // 0..25 deg
@@ -111,9 +111,9 @@ public sealed class WonderLyricsAddon : IWidgetAddon
 
     private static readonly Dictionary<string, Func<WonderLyricsConfig>> BuiltInPresets = new(StringComparer.OrdinalIgnoreCase)
     {
-        ["Words in the Sky"] = () => new WonderLyricsConfig
+        ["Floating Lyrics"] = () => new WonderLyricsConfig
         {
-            PresetName = "Words in the Sky", PresetPlacement = "Center", DisplayMode = "Words in the Sky",
+            PresetName = "Floating Lyrics", PresetPlacement = "Center", DisplayMode = "Floating Lyrics",
             SkyWidth = 820, SkyHeight = 340, SkyMaxRotation = 10, SkySpread = "Balanced", SkyFlow = "Gentle Flow",
             SkyTransition = "Drift & Dissolve", SkyWordTiming = "Natural Syllables", SkyWordPace = 1.00f, SkySizeVariety = 16, SkyFloatMotion = true,
             Scale = 1.00f, Opacity = 252, InnerPadding = 16, HighlightStyle = "Bold Glow",
@@ -124,7 +124,7 @@ public sealed class WonderLyricsAddon : IWidgetAddon
         },
         ["Starlight Poetry"] = () => new WonderLyricsConfig
         {
-            PresetName = "Starlight Poetry", PresetPlacement = "Center", DisplayMode = "Words in the Sky",
+            PresetName = "Starlight Poetry", PresetPlacement = "Center", DisplayMode = "Floating Lyrics",
             SkyWidth = 780, SkyHeight = 320, SkyMaxRotation = 13, SkySpread = "Wide Sky", SkyFlow = "Organic Scatter",
             SkyTransition = "Constellation Trail", SkyWordTiming = "Natural Syllables", SkyWordPace = 0.95f, SkySizeVariety = 22, SkyFloatMotion = true,
             Scale = 1.00f, Opacity = 255, InnerPadding = 16, HighlightStyle = "Gradient Fill",
@@ -135,7 +135,7 @@ public sealed class WonderLyricsAddon : IWidgetAddon
         },
         ["Neon Skyfall"] = () => new WonderLyricsConfig
         {
-            PresetName = "Neon Skyfall", PresetPlacement = "Center", DisplayMode = "Words in the Sky",
+            PresetName = "Neon Skyfall", PresetPlacement = "Center", DisplayMode = "Floating Lyrics",
             SkyWidth = 860, SkyHeight = 360, SkyMaxRotation = 8, SkySpread = "Wide Sky", SkyFlow = "Organic Scatter",
             SkyTransition = "Drift & Dissolve", SkyWordTiming = "Natural Syllables", SkyWordPace = 1.05f, SkySizeVariety = 18, SkyFloatMotion = true,
             Scale = 1.00f, Opacity = 255, InnerPadding = 16, HighlightStyle = "Gradient Fill",
@@ -669,7 +669,7 @@ public sealed class WonderLyricsAddon : IWidgetAddon
         }
 
         bool needsFast = isPlaying || visTransitioning || MathF.Abs(activeIdx - _smoothScrollIdx) > 0.005f || _previewMode;
-        bool isLargeSky = _cfg.DisplayMode == "Words in the Sky" && (_cfg.SkyFullscreen || _lastWinW * _lastWinH > 800_000);
+        bool isLargeSky = _cfg.DisplayMode == "Floating Lyrics" && (_cfg.SkyFullscreen || _lastWinW * _lastWinH > 800_000);
         int targetInterval = visTransitioning ? 16 : (needsFast ? (isLargeSky ? 24 : 16) : 200);
         if (_uiTimer != null && _uiTimer.Interval != targetInterval)
             _uiTimer.Interval = targetInterval;
@@ -697,7 +697,7 @@ public sealed class WonderLyricsAddon : IWidgetAddon
     private (int W, int H) ComputeWindowSize()
     {
         float sc = Math.Clamp(_cfg.Scale, 0.70f, 1.60f);
-        if (_cfg.DisplayMode == "Words in the Sky")
+        if (_cfg.DisplayMode == "Floating Lyrics")
         {
             if (_cfg.SkyFullscreen)
             {
@@ -723,7 +723,7 @@ public sealed class WonderLyricsAddon : IWidgetAddon
     private (int X, int Y) ResolveInitialPosition(int w, int h)
     {
         var scr = Screen.PrimaryScreen!.Bounds;
-        if (_cfg.DisplayMode == "Words in the Sky" && _cfg.SkyFullscreen)
+        if (_cfg.DisplayMode == "Floating Lyrics" && _cfg.SkyFullscreen)
             return (scr.Left, scr.Top);
         if (_cfg.HasSavedAnchor)
         {
@@ -773,7 +773,7 @@ public sealed class WonderLyricsAddon : IWidgetAddon
 
     public void ResetDefaults()
     {
-        _cfg = BuiltInPresets["Words in the Sky"]();
+        _cfg = BuiltInPresets["Floating Lyrics"]();
         SaveConfig();
         _reader?.SetSourceMode(_cfg.SourceMode);
         _skyEngine.InvalidateLayout();
@@ -861,7 +861,7 @@ public sealed class WonderLyricsAddon : IWidgetAddon
 
         if (!hasSession || lyrics.Lines.Count == 0)
         {
-            if (_cfg.DisplayMode == "Words in the Sky" && (!_cfg.LockPosition || _cfg.SkyShowGuide))
+            if (_cfg.DisplayMode == "Floating Lyrics" && (!_cfg.LockPosition || _cfg.SkyShowGuide))
             {
                 using var gp = WonderTheme.RoundRect(new RectangleF(contentX, topY, contentW, bodyH), 14f);
                 using var pen = new Pen(Color.FromArgb(110, accent), 1.3f) { DashStyle = DashStyle.Dash };
@@ -881,7 +881,7 @@ public sealed class WonderLyricsAddon : IWidgetAddon
         int activeIdx = FindActiveLineIndex(lyrics, posSec, durSec);
 
         // MODE A: WORDS IN THE SKY
-        if (_cfg.DisplayMode == "Words in the Sky")
+        if (_cfg.DisplayMode == "Floating Lyrics")
         {
             float db = _beatReactor?.DropBoost ?? 0f;
             var skyRect = new RectangleF(contentX, topY, contentW, bodyH);
@@ -1310,53 +1310,20 @@ public sealed class WonderLyricsAddon : IWidgetAddon
             preCtrls.AddRange([_liveStatusLbl, btnPreview, btnReset]);
             py += 34;
 
-            // Visual 3-column Preset Gallery (Built-in + User Custom Presets)
-            var allPresetList = new List<(string Name, WonderLyricsConfig Cfg, bool IsCustom)>();
-            foreach (var kv in BuiltInPresets)
-                allPresetList.Add((kv.Key, kv.Value(), false));
-            foreach (var kv in _customPresets.OrderBy(x => x.Key))
-                allPresetList.Add((kv.Key, kv.Value, true));
+            // Preset Dropdown + Import / Export / Save / Delete
+            var allPresetNames = new List<string>(BuiltInPresets.Keys);
+            foreach (var k in _customPresets.Keys.OrderBy(x => x))
+                if (!allPresetNames.Contains(k, StringComparer.OrdinalIgnoreCase))
+                    allPresetNames.Add(k);
 
-            int tileGap = 10;
-            int tileW = (innerW - tileGap * 2) / 3;
-            int tileH = 62;
-            for (int i = 0; i < allPresetList.Count; i++)
-            {
-                var item = allPresetList[i];
-                int r = i / 3;
-                int c = i % 3;
-                string badge = item.Cfg.DisplayMode == "Words in the Sky"
-                    ? "SKY"
-                    : item.Cfg.VisibleLines == 1 ? "SUB"
-                    : item.Cfg.HighlightStyle == "Karaoke Fill" ? "KARAOKE" : "SCROLL";
+            string curPreset = allPresetNames.Contains(_cfg.PresetName, StringComparer.OrdinalIgnoreCase)
+                ? _cfg.PresetName
+                : allPresetNames[0];
 
-                var tile = new LyricsPresetTile(
-                    item.Name,
-                    item.IsCustom ? $"CUSTOM • {badge}" : badge,
-                    WonderTheme.FromHex(item.Cfg.ActiveColor, 255),
-                    WonderTheme.FromHex(item.Cfg.GradientColor, 255),
-                    WonderTheme.FromHex(item.Cfg.CardColor, 255),
-                    selected: item.Name.Equals(_cfg.PresetName, StringComparison.OrdinalIgnoreCase),
-                    tileW, tileH)
-                {
-                    Location = new Point(padX + c * (tileW + tileGap), py + r * (tileH + 8))
-                };
-                string capName = item.Name;
-                tile.Click += (_, _) => ApplyPreset(capName);
-                preCtrls.Add(tile);
-            }
-            int presetRows = (allPresetList.Count + 2) / 3;
-            py += presetRows * (tileH + 8) + 10;
+            var ddPresets = new WonderDropdown([.. allPresetNames], curPreset, innerW - 160, 34) { Location = new Point(padX, py) };
+            ddPresets.SelectionChanged += name => ApplyPreset(name);
 
-            // Save Custom Preset / Delete / Export .wwl / Import .wwl bar
-            string saveNameDraft = _customPresets.ContainsKey(_cfg.PresetName) ? _cfg.PresetName : "My Lyrics Preset";
-            bool isCustomSelected = _customPresets.ContainsKey(_cfg.PresetName);
-            int rightBtnsW = isCustomSelected ? 364 : 284;
-            var tbPresetName = MakeDarkTextBox(saveNameDraft, Math.Max(140, innerW - rightBtnsW - 10), v => saveNameDraft = v);
-            tbPresetName.Location = new Point(padX, py);
-
-            int bx = cw - padX;
-            var btnImp = new WonderButton("Import", 72, 32) { Location = new Point(bx - 72, py) };
+            var btnImp = new WonderButton("Import", 74, 34) { Location = new Point(cw - padX - 152, py) };
             btnImp.Click += (_, _) =>
             {
                 using var dlg = new OpenFileDialog { Title = "Import Lyrics Preset", Filter = "Wonder Lyrics Preset (*.wwl)|*.wwl|JSON (*.json)|*.json" };
@@ -1367,6 +1334,7 @@ public sealed class WonderLyricsAddon : IWidgetAddon
                         var imp = JsonSerializer.Deserialize<WonderLyricsConfig>(File.ReadAllText(dlg.FileName));
                         if (imp != null)
                         {
+                            if (imp.DisplayMode == "Words in the Sky") imp.DisplayMode = "Floating Lyrics";
                             if (string.IsNullOrWhiteSpace(imp.PresetName))
                                 imp.PresetName = Path.GetFileNameWithoutExtension(dlg.FileName);
                             SaveCustomPreset(imp);
@@ -1376,9 +1344,8 @@ public sealed class WonderLyricsAddon : IWidgetAddon
                     catch { }
                 }
             };
-            bx -= 80;
 
-            var btnExp = new WonderButton("Export", 72, 32) { Location = new Point(bx - 72, py) };
+            var btnExp = new WonderButton("Export", 74, 34) { Location = new Point(cw - padX - 74, py) };
             btnExp.Click += (_, _) =>
             {
                 using var dlg = new SaveFileDialog { Title = "Export Lyrics Preset", Filter = "Wonder Lyrics Preset (*.wwl)|*.wwl", FileName = $"{SanitizeFileName(_cfg.PresetName)}.wwl" };
@@ -1388,21 +1355,30 @@ public sealed class WonderLyricsAddon : IWidgetAddon
                     catch { }
                 }
             };
-            bx -= 80;
+            preCtrls.AddRange([ddPresets, btnImp, btnExp]);
+            py += 44;
 
+            // Save Custom Preset / Delete bar
+            string saveNameDraft = _customPresets.ContainsKey(_cfg.PresetName) ? _cfg.PresetName : "My Lyrics Preset";
+            bool isCustomSelected = _customPresets.ContainsKey(_cfg.PresetName);
+            int rightBtnsW = isCustomSelected ? 204 : 124;
+            var tbPresetName = MakeDarkTextBox(saveNameDraft, Math.Max(140, innerW - rightBtnsW - 10), v => saveNameDraft = v);
+            tbPresetName.Location = new Point(padX, py);
+
+            int bx = cw - padX;
             if (isCustomSelected)
             {
-                var btnDel = new WonderButton("Delete", 72, 32, danger: true) { Location = new Point(bx - 72, py) };
+                var btnDel = new WonderButton("Delete", 74, 32, danger: true) { Location = new Point(bx - 74, py) };
                 btnDel.Click += (_, _) =>
                 {
                     DeleteCustomPreset(_cfg.PresetName);
                     RebuildCards(preserveScroll: true);
                 };
                 preCtrls.Add(btnDel);
-                bx -= 80;
+                bx -= 82;
             }
 
-            var btnSavePre = new WonderButton("+ Save Preset", 116, 32, primary: true) { Location = new Point(bx - 116, py) };
+            var btnSavePre = new WonderButton("+ Save Preset", 120, 32, primary: true) { Location = new Point(bx - 120, py) };
             btnSavePre.Click += (_, _) =>
             {
                 string clean = string.IsNullOrWhiteSpace(saveNameDraft) ? "Custom Preset" : saveNameDraft.Trim();
@@ -1413,7 +1389,7 @@ public sealed class WonderLyricsAddon : IWidgetAddon
                 SaveConfig();
                 RebuildCards(preserveScroll: true);
             };
-            preCtrls.AddRange([tbPresetName, btnSavePre, btnExp, btnImp]);
+            preCtrls.AddRange([tbPresetName, btnSavePre]);
             py += 44;
 
             var cPresets = new WonderCard("Presets & Custom Styles", cw, py + 6);
@@ -1421,14 +1397,14 @@ public sealed class WonderLyricsAddon : IWidgetAddon
             cards.Add(cPresets);
 
             // =================================================================
-            // Card 2: Format ("Words in the Sky" vs "Classic Scroll") & Layout
+            // Card 2: Format ("Floating Lyrics" vs "Classic Scroll") & Layout
             // =================================================================
             var layCtrls = new List<Control>();
             int ly = 48;
 
             layCtrls.Add(MakeFieldLabel("Display Style", padX, ly));
             ly += 18;
-            var pMode = new WonderPillSelector(["Words in the Sky", "Classic Scroll"], _cfg.DisplayMode, innerW, 34) { Location = new Point(padX, ly) };
+            var pMode = new WonderPillSelector(["Floating Lyrics", "Classic Scroll"], _cfg.DisplayMode, innerW, 34) { Location = new Point(padX, ly) };
             pMode.SelectionChanged += v =>
             {
                 _cfg.DisplayMode = v;
@@ -1440,7 +1416,7 @@ public sealed class WonderLyricsAddon : IWidgetAddon
             layCtrls.Add(pMode);
             ly += 44;
 
-            if (_cfg.DisplayMode == "Words in the Sky")
+            if (_cfg.DisplayMode == "Floating Lyrics")
             {
                 // Dedicated "Words in the Sky" Controls
                 layCtrls.Add(MakeFieldLabel("Word Flow", padX, ly));
@@ -1665,7 +1641,7 @@ public sealed class WonderLyricsAddon : IWidgetAddon
             layCtrls.AddRange([tHdr, tDots, tProg]);
             ly += 38;
 
-            var cLayout = new WonderCard(_cfg.DisplayMode == "Words in the Sky" ? "Floating Lyrics Layout" : "Layout & Animation", cw, ly + 8);
+            var cLayout = new WonderCard(_cfg.DisplayMode == "Floating Lyrics" ? "Floating Lyrics Layout" : "Layout & Animation", cw, ly + 8);
             cLayout.Controls.AddRange([.. layCtrls]);
             cards.Add(cLayout);
 
@@ -1685,7 +1661,7 @@ public sealed class WonderLyricsAddon : IWidgetAddon
             typCtrls.AddRange([ddFont, pWeight]);
             ty += 44;
 
-            var sActSz = new WonderSlider(_cfg.DisplayMode == "Words in the Sky" ? "Word Size" : "Active Size", 14, 52, _cfg.ActiveFontSize, " px", 0, halfW) { Location = new Point(padX, ty) };
+            var sActSz = new WonderSlider(_cfg.DisplayMode == "Floating Lyrics" ? "Word Size" : "Active Size", 14, 52, _cfg.ActiveFontSize, " px", 0, halfW) { Location = new Point(padX, ty) };
             sActSz.ValueChanged += v => { _cfg.ActiveFontSize = (int)v; _skyEngine.InvalidateLayout(); RepositionAndRedraw(); };
             sActSz.ValueCommitted += _ => SaveConfig();
 
@@ -1905,7 +1881,7 @@ public sealed class WonderLyricsAddon : IWidgetAddon
             syncCtrls.Add(_songOffsetLbl);
             sy += 18;
 
-            _songOffsetSlider = new WonderSlider("Song Offset", -3000, 3000, hasTrack ? GetCurrentSongOffsetMs() : 0, " ms", 0, innerW - 84) { Location = new Point(padX, sy) };
+            _songOffsetSlider = new WonderSlider("Song Offset", -15000, 15000, hasTrack ? GetCurrentSongOffsetMs() : 0, " ms", 0, innerW - 84) { Location = new Point(padX, sy) };
             _songOffsetSlider.ValueChanged += v => SetCurrentSongOffsetMs(((int)v / 50) * 50);
             _songOffsetSlider.ValueCommitted += _ => SaveConfig();
 
@@ -1919,7 +1895,7 @@ public sealed class WonderLyricsAddon : IWidgetAddon
             syncCtrls.AddRange([_songOffsetSlider, btnSongZero]);
             sy += 58;
 
-            var sOff = new WonderSlider("Global Timing Offset", -3000, 3000, _cfg.SyncOffsetMs, " ms", 0, innerW - 244) { Location = new Point(padX, sy) };
+            var sOff = new WonderSlider("Global Timing Offset", -15000, 15000, _cfg.SyncOffsetMs, " ms", 0, innerW - 244) { Location = new Point(padX, sy) };
             sOff.ValueChanged += v => _cfg.SyncOffsetMs = ((int)v / 50) * 50;
             sOff.ValueCommitted += _ => SaveConfig();
 
@@ -2049,14 +2025,18 @@ public sealed class WonderLyricsAddon : IWidgetAddon
         try
         {
             if (File.Exists(_cfgPath))
-                _cfg = JsonSerializer.Deserialize<WonderLyricsConfig>(File.ReadAllText(_cfgPath)) ?? BuiltInPresets["Words in the Sky"]();
+            {
+                _cfg = JsonSerializer.Deserialize<WonderLyricsConfig>(File.ReadAllText(_cfgPath)) ?? BuiltInPresets["Floating Lyrics"]();
+                if (_cfg.DisplayMode == "Floating Lyrics") _cfg.DisplayMode = "Floating Lyrics";
+                if (_cfg.PresetName == "Words in the Sky") _cfg.PresetName = "Floating Lyrics";
+            }
             else
             {
-                _cfg = BuiltInPresets["Words in the Sky"]();
+                _cfg = BuiltInPresets["Floating Lyrics"]();
                 SaveConfig();
             }
         }
-        catch { _cfg = BuiltInPresets["Words in the Sky"](); }
+        catch { _cfg = BuiltInPresets["Floating Lyrics"](); }
     }
 
     private void SaveConfig()
@@ -2070,75 +2050,5 @@ public sealed class WonderLyricsAddon : IWidgetAddon
         Stop();
         _skyEngine.Dispose();
         _pfc.Dispose();
-    }
-}
-
-internal sealed class LyricsPresetTile : Control
-{
-    private readonly string _name;
-    private readonly string _badge;
-    private readonly Color _c1, _c2, _bgSwatch;
-    private readonly bool _selected;
-    private bool _hover;
-
-    public LyricsPresetTile(string name, string badge, Color c1, Color c2, Color bgSwatch, bool selected, int width, int height)
-    {
-        _name = name;
-        _badge = badge;
-        _c1 = c1;
-        _c2 = c2;
-        _bgSwatch = bgSwatch;
-        _selected = selected;
-        Size = new Size(width, height);
-        BackColor = WonderTheme.BgCard;
-        Cursor = Cursors.Hand;
-        SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint | ControlStyles.OptimizedDoubleBuffer, true);
-    }
-
-    protected override void OnMouseEnter(EventArgs e) { _hover = true; Invalidate(); }
-    protected override void OnMouseLeave(EventArgs e) { _hover = false; Invalidate(); }
-
-    protected override void OnPaint(PaintEventArgs e)
-    {
-        var g = e.Graphics;
-        WonderTheme.SetupGfx(g);
-
-        var r = new RectangleF(0.5f, 0.5f, Width - 1.5f, Height - 1.5f);
-        using var p = WonderTheme.RoundRect(r, 11);
-        using var bg = new SolidBrush(_selected ? Color.FromArgb(40, 59, 255, 83) : (_hover ? WonderTheme.BgHover : WonderTheme.BgInput));
-        using var bd = new Pen(_selected ? WonderTheme.Brand500 : (_hover ? WonderTheme.Brand600 : WonderTheme.Border), _selected ? 1.6f : 1f);
-        g.FillPath(bg, p);
-        g.DrawPath(bd, p);
-
-        // Mini palette swatch preview on the left
-        var swR = new RectangleF(10, 12, 34, 38);
-        using var swP = WonderTheme.RoundRect(swR, 7);
-        using (var swBg = new SolidBrush(_bgSwatch))
-            g.FillPath(swBg, swP);
-        using (var swBd = new Pen(Color.FromArgb(95, _c1), 1f))
-            g.DrawPath(swBd, swP);
-
-        using var b1 = new SolidBrush(_c1);
-        using var b2 = new SolidBrush(_c2);
-        if (_badge.Contains("SKY"))
-        {
-            // Tiny scattered angled word dashes preview
-            g.FillEllipse(b1, 15, 19, 8, 4);
-            g.FillEllipse(b2, 25, 29, 11, 4);
-            g.FillEllipse(b1, 16, 39, 9, 4);
-        }
-        else
-        {
-            using var bDim = new SolidBrush(Color.FromArgb(90, _c1));
-            g.FillRectangle(bDim, 15, 20, 18, 2.5f);
-            g.FillRectangle(b1, 15, 29, 24, 4f);
-            g.FillRectangle(b2, 15, 38, 16, 2.5f);
-        }
-
-        using var titleBr = new SolidBrush(_selected ? WonderTheme.Brand300 : WonderTheme.TextMain);
-        using var subBr = new SolidBrush(_badge.Contains("SKY") ? WonderTheme.Brand400 : WonderTheme.TextMuted);
-        using var fmtL = new StringFormat { Trimming = StringTrimming.EllipsisCharacter, FormatFlags = StringFormatFlags.NoWrap };
-        g.DrawString(_name, WonderTheme.FontSection, titleBr, new RectangleF(52, 12, Width - 60, 20), fmtL);
-        g.DrawString(_badge, WonderTheme.FontMono, subBr, new RectangleF(52, 34, Width - 60, 16), fmtL);
     }
 }

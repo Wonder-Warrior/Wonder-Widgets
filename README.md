@@ -12,9 +12,8 @@ A lightweight, modular Windows desktop widgets suite built in native C# (.NET) w
 | Addon | Highlights |
 | :--- | :--- |
 | **◷ Clock** | Curated typography presets, custom Google Fonts downloader, line reordering, soft glow & glass backdrops, `.wwc` preset export/import. |
-| **♪ Music** | Real-time Windows media widget (Spotify & all players), dynamic album-art color extraction, spinning vinyl disc, beat-reactive Ghost Echo & glow effects, song change popups. |
-| **♪ Lyrics** | Live synchronized lyrics with floating words & scrolling lines, AI/local word focus, visual effects, per-song timing offsets, and an on-screen area editor. |
-| **ılı Equalizer** | Real-time desktop audio visualizer (`Mirrored Bars`, `Classic Bars`, `Smooth Wave`, `Segmented LED`, `Pulse Ring`) with per-app audio filtering and automatic silence sleep. |
+| **♫ Music & Equalizer** | Real-time Windows media widget (Spotify & all players) + WASAPI audio spectrum visualizer (`Mirrored Bars`, `Smooth Wave`, `Segmented LED`, `Pulse Ring`) with album-art colors, spinning vinyl, beat effects, per-app audio filtering, and song change popups. |
+| **♪ Lyrics** | Live synchronized lyrics with Floating Lyrics & scrolling lines, AI/local word focus, visual effects, per-song timing offsets (`±15s`), and an on-screen area editor. |
 | **⌘ Stream Deck** | Global keyboard & mouse macro deck with smart window toggling (auto-maximized), Spotify volume control, and customizable on-screen notifications. |
 | **◈ Game Mode** | Universal fullscreen & borderless game detector that automatically pauses selected widgets while gaming and resumes them seamlessly when you return. |
 | **✦ Discord RPC** | Fully customizable Discord Rich Presence status changer with live profile preview, images/GIFs, timers, party size, clickable buttons, and saved profiles. |

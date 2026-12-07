@@ -62,16 +62,19 @@ $hostBin = Join-Path $Root "WonderWidgets.Host\bin\Release\net11.0-windows"
 $addonsDir = Join-Path $hostBin "Addons"
 New-Item -ItemType Directory -Force -Path $addonsDir | Out-Null
 
-# 3. Build & pack all 7 addons
+# 3. Build & pack all 6 addons
 $addons = @(
-    @{ Proj = "Addons\WonderClock\WonderClock.csproj";           Dll = "WonderClock.dll";      Wwa = "Clock.wwa";      Id = "wonder-clock";      Name = "Clock";       Desc = "Customizable desktop clock with curated presets and Google Fonts." },
-    @{ Proj = "Addons\WonderSpotify\WonderSpotify.csproj";       Dll = "WonderSpotify.dll";    Wwa = "Music.wwa";      Id = "wonder-spotify";    Name = "Music";       Desc = "Desktop music widget with album art, beat effects, and track popups." },
-    @{ Proj = "Addons\WonderLyrics\WonderLyrics.csproj";         Dll = "WonderLyrics.dll";     Wwa = "Lyrics.wwa";     Id = "wonder-lyrics";     Name = "Lyrics";      Desc = "Live synced lyrics with Words in the Sky, AI word focus, and per-song offsets." },
-    @{ Proj = "Addons\WonderEqualizer\WonderEqualizer.csproj";   Dll = "WonderEqualizer.dll";  Wwa = "Equalizer.wwa";  Id = "wonder-equalizer";  Name = "Equalizer";   Desc = "Real-time desktop audio spectrum visualizer with per-app filtering." },
-    @{ Proj = "Addons\WonderStreamDeck\WonderStreamDeck.csproj"; Dll = "WonderStreamDeck.dll"; Wwa = "StreamDeck.wwa"; Id = "wonder-streamdeck"; Name = "Stream Deck"; Desc = "Custom keyboard & mouse macro deck with smart app toggling and OSD flyouts." },
-    @{ Proj = "Addons\WonderGameMode\WonderGameMode.csproj";     Dll = "WonderGameMode.dll";   Wwa = "GameMode.wwa";   Id = "wonder-gamemode";   Name = "Game Mode";   Desc = "Universal Game Mode that pauses selected widgets while gaming." },
-    @{ Proj = "Addons\WonderDiscordRpc\WonderDiscordRpc.csproj"; Dll = "WonderDiscordRpc.dll"; Wwa = "DiscordRPC.wwa"; Id = "wonder-discordrpc"; Name = "Discord RPC"; Desc = "Customizable Discord Rich Presence status changer with live preview." }
+    @{ Proj = "Addons\WonderClock\WonderClock.csproj";           Dll = "WonderClock.dll";      Wwa = "Clock.wwa";      Id = "wonder-clock";      Name = "Clock";             Desc = "Customizable desktop clock with curated presets and Google Fonts." },
+    @{ Proj = "Addons\WonderSpotify\WonderSpotify.csproj";       Dll = "WonderSpotify.dll";    Wwa = "Music.wwa";      Id = "wonder-spotify";    Name = "Music & Equalizer"; Desc = "Desktop music player & real-time audio spectrum equalizer with beat effects." },
+    @{ Proj = "Addons\WonderLyrics\WonderLyrics.csproj";         Dll = "WonderLyrics.dll";     Wwa = "Lyrics.wwa";     Id = "wonder-lyrics";     Name = "Lyrics";            Desc = "Live synced lyrics with Floating Lyrics, AI word focus, and per-song offsets." },
+    @{ Proj = "Addons\WonderStreamDeck\WonderStreamDeck.csproj"; Dll = "WonderStreamDeck.dll"; Wwa = "StreamDeck.wwa"; Id = "wonder-streamdeck"; Name = "Stream Deck";       Desc = "Custom keyboard & mouse macro deck with smart app toggling and notifications." },
+    @{ Proj = "Addons\WonderGameMode\WonderGameMode.csproj";     Dll = "WonderGameMode.dll";   Wwa = "GameMode.wwa";   Id = "wonder-gamemode";   Name = "Game Mode";         Desc = "Universal Game Mode that pauses selected widgets while gaming." },
+    @{ Proj = "Addons\WonderDiscordRpc\WonderDiscordRpc.csproj"; Dll = "WonderDiscordRpc.dll"; Wwa = "DiscordRPC.wwa"; Id = "wonder-discordrpc"; Name = "Discord RPC";       Desc = "Customizable Discord Rich Presence status changer with live preview." }
 )
+
+# Remove legacy standalone Equalizer.wwa if present
+$legacyEq = Join-Path $addonsDir "Equalizer.wwa"
+if (Test-Path $legacyEq) { Remove-Item $legacyEq -Force }
 
 Add-Type -AssemblyName System.IO.Compression
 Add-Type -AssemblyName System.IO.Compression.FileSystem
