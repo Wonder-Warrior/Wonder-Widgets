@@ -50,3 +50,5 @@ Requires the **.NET SDK** on Windows (`net11.0-windows`).
 # Bump minor or major version
 .\scripts\release.ps1 -Bump minor -Publish
 ```
+
+ALL RIGHTS RESERVED
