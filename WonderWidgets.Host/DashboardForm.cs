@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Drawing;
 using System.Drawing.Drawing2D;
+using System.Runtime.InteropServices;
 using WonderWidgets.SDK;
 
 namespace WonderWidgets.Host;
@@ -282,6 +283,19 @@ public sealed class DashboardForm : Form
         return Math.Clamp(w, 580, 1280);
     }
 
+    protected override CreateParams CreateParams
+    {
+        get
+        {
+            var cp = base.CreateParams;
+            cp.ExStyle |= 0x02000000; // WS_EX_COMPOSITED: flicker-free atomic child compositing
+            return cp;
+        }
+    }
+
+    [DllImport("user32.dll")]
+    private static extern IntPtr SendMessage(IntPtr hWnd, int msg, IntPtr wParam, IntPtr lParam);
+
     protected override void OnHandleCreated(EventArgs e)
     {
         base.OnHandleCreated(e);
@@ -420,36 +434,51 @@ public sealed class DashboardForm : Form
         foreach (var kv in _navButtons)
             kv.Value.Active = kv.Key.Equals(id, StringComparison.OrdinalIgnoreCase);
 
-        _contentHost.SuspendLayout();
-        foreach (Control old in _contentHost.Controls) old.Dispose();
-        _contentHost.Controls.Clear();
+        bool lockDraw = _contentHost.IsHandleCreated && _contentHost.Visible;
+        if (lockDraw) SendMessage(_contentHost.Handle, 0x000B, IntPtr.Zero, IntPtr.Zero);
 
+        _contentHost.SuspendLayout();
         Control? newView = null;
-        if (id == "home")
+        try
         {
-            newView = BuildAddonsHomeView(cw);
-            _contentHost.Controls.Add(newView);
-        }
-        else if (id == "status")
-        {
-            newView = BuildStatusView(cw);
-            _contentHost.Controls.Add(newView);
-            StartStatusTimer();
-        }
-        else
-        {
-            var addon = _manager.Addons.FirstOrDefault(a => a.Id.Equals(id, StringComparison.OrdinalIgnoreCase));
-            if (addon != null)
+            foreach (Control old in _contentHost.Controls) old.Dispose();
+            _contentHost.Controls.Clear();
+
+            if (id == "home")
             {
-                newView = addon.CreateSettingsView(cw);
-                newView.Dock = DockStyle.Fill;
+                newView = BuildAddonsHomeView(cw);
                 _contentHost.Controls.Add(newView);
             }
+            else if (id == "status")
+            {
+                newView = BuildStatusView(cw);
+                _contentHost.Controls.Add(newView);
+                StartStatusTimer();
+            }
+            else
+            {
+                var addon = _manager.Addons.FirstOrDefault(a => a.Id.Equals(id, StringComparison.OrdinalIgnoreCase));
+                if (addon != null)
+                {
+                    newView = addon.CreateSettingsView(cw);
+                    newView.Dock = DockStyle.Fill;
+                    _contentHost.Controls.Add(newView);
+                }
+            }
         }
-        _contentHost.ResumeLayout();
+        finally
+        {
+            _contentHost.ResumeLayout(performLayout: true);
+            if (preserveScroll && prevScroll > 0 && newView is WonderScrollPanel newScroll)
+                newScroll.ScrollY = prevScroll;
 
-        if (preserveScroll && prevScroll > 0 && newView is WonderScrollPanel newScroll)
-            newScroll.ScrollY = prevScroll;
+            if (lockDraw)
+            {
+                SendMessage(_contentHost.Handle, 0x000B, new IntPtr(1), IntPtr.Zero);
+                _contentHost.Invalidate(true);
+                _contentHost.Update();
+            }
+        }
     }
 
     private Control BuildAddonsHomeView(int cw)

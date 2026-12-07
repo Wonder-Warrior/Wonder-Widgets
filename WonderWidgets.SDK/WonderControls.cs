@@ -2,6 +2,7 @@ using System.ComponentModel;
 using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Drawing.Text;
+using System.Runtime.InteropServices;
 
 namespace WonderWidgets.SDK;
 
@@ -82,7 +83,19 @@ public static class WonderTheme
 /// </summary>
 public sealed class WonderScrollPanel : Panel
 {
-    private readonly Panel _inner;
+    private sealed class BufferedInnerPanel : Panel
+    {
+        public BufferedInnerPanel()
+        {
+            SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint | ControlStyles.OptimizedDoubleBuffer, true);
+        }
+    }
+
+    [DllImport("user32.dll")]
+    private static extern IntPtr SendMessage(IntPtr hWnd, int msg, IntPtr wParam, IntPtr lParam);
+    private const int WM_SETREDRAW = 0x000B;
+
+    private readonly BufferedInnerPanel _inner;
     private int _scrollY;
     private int _contentH;
     private bool _draggingThumb;
@@ -93,9 +106,10 @@ public sealed class WonderScrollPanel : Panel
 
     public WonderScrollPanel()
     {
+        SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint | ControlStyles.OptimizedDoubleBuffer, true);
         BackColor = WonderTheme.BgWindow;
         DoubleBuffered = true;
-        _inner = new Panel
+        _inner = new BufferedInnerPanel
         {
             BackColor = WonderTheme.BgWindow,
             Location = new Point(0, 0),
@@ -109,26 +123,50 @@ public sealed class WonderScrollPanel : Panel
     public void SetContent(IEnumerable<Control> cards, int gap = 12, bool preserveScroll = false)
     {
         int prevScroll = _scrollY;
+        bool lockDraw = IsHandleCreated && Visible;
+        if (lockDraw) SendMessage(Handle, WM_SETREDRAW, IntPtr.Zero, IntPtr.Zero);
+
         _inner.SuspendLayout();
-        _inner.Controls.Clear();
-        int y = 0;
-        int maxW = 0;
-        foreach (var c in cards)
+        try
         {
-            c.Location = new Point(0, y);
-            AttachWheelRecursive(c);
-            _inner.Controls.Add(c);
-            y += c.Height + gap;
-            if (c.Width > maxW) maxW = c.Width;
+            while (_inner.Controls.Count > 0)
+            {
+                var old = _inner.Controls[0];
+                _inner.Controls.RemoveAt(0);
+                old.Dispose();
+            }
+
+            int y = 0;
+            int maxW = 0;
+            foreach (var c in cards)
+            {
+                c.Location = new Point(0, y);
+                AttachWheelRecursive(c);
+                _inner.Controls.Add(c);
+                y += c.Height + gap;
+                if (c.Width > maxW) maxW = c.Width;
+            }
+            _contentH = Math.Max(0, y + 6);
+            _contentW = maxW;
+            _inner.Size = new Size(Math.Max(maxW, 1), _contentH);
+            _scrollY = preserveScroll ? Math.Clamp(prevScroll, 0, MaxScroll) : 0;
+            CenterInner();
+            _inner.Top = -_scrollY;
         }
-        _contentH = Math.Max(0, y + 6);
-        _contentW = maxW;
-        _inner.Size = new Size(Math.Max(maxW, 1), _contentH);
-        _scrollY = preserveScroll ? Math.Clamp(prevScroll, 0, MaxScroll) : 0;
-        CenterInner();
-        _inner.Top = -_scrollY;
-        _inner.ResumeLayout();
-        Invalidate();
+        finally
+        {
+            _inner.ResumeLayout(performLayout: true);
+            if (lockDraw)
+            {
+                SendMessage(Handle, WM_SETREDRAW, new IntPtr(1), IntPtr.Zero);
+                Invalidate(true);
+                Update();
+            }
+            else
+            {
+                Invalidate();
+            }
+        }
     }
 
     private int _contentW;
@@ -259,6 +297,7 @@ public sealed class WonderCard : Panel
 
     public WonderCard(string header, int width, int height)
     {
+        SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint | ControlStyles.OptimizedDoubleBuffer, true);
         Header = header;
         Size = new Size(width, height);
         BackColor = WonderTheme.BgWindow;
