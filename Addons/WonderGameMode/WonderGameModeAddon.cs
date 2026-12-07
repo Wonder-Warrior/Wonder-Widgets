@@ -251,10 +251,10 @@ public sealed class WonderGameModeAddon : IWidgetAddon
 
             if (_cfg.Enabled)
             {
-                var tD3d = new WonderToggle("Direct3D / Vulkan Fullscreen", _cfg.DetectDirect3DFullscreen, halfW) { Location = new Point(18, 88) };
+                var tD3d = new WonderToggle("Fullscreen Games", _cfg.DetectDirect3DFullscreen, halfW) { Location = new Point(18, 88) };
                 tD3d.Toggled += v => { _cfg.DetectDirect3DFullscreen = v; SaveConfig(); EvaluateForegroundApp(forceApply: true); };
 
-                var tBorderless = new WonderToggle("Borderless Fullscreen Apps", _cfg.DetectBorderlessFullscreen, halfW) { Location = new Point(18 + halfW + 12, 88) };
+                var tBorderless = new WonderToggle("Borderless Fullscreen", _cfg.DetectBorderlessFullscreen, halfW) { Location = new Point(18 + halfW + 12, 88) };
                 tBorderless.Toggled += v => { _cfg.DetectBorderlessFullscreen = v; SaveConfig(); EvaluateForegroundApp(forceApply: true); };
 
                 cDet.Controls.AddRange([tD3d, tBorderless]);

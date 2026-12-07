@@ -2213,7 +2213,7 @@ public sealed class WonderSpotifyAddon : IWidgetAddon
 
             layCtrls.Add(new Label
             {
-                Text = "Artwork Position (2D Placement)",
+                Text = "Album Art Position",
                 Location = new Point(padX, ly),
                 AutoSize = true,
                 ForeColor = WonderTheme.TextMuted,
@@ -2245,7 +2245,7 @@ public sealed class WonderSpotifyAddon : IWidgetAddon
 
             layCtrls.Add(new Label
             {
-                Text = "Modules (drag to reorder, click × to remove, click + below to add)",
+                Text = "Visible Elements (drag to reorder, click × to hide)",
                 Location = new Point(padX, ly),
                 AutoSize = true,
                 ForeColor = WonderTheme.TextMuted,
@@ -2379,7 +2379,7 @@ public sealed class WonderSpotifyAddon : IWidgetAddon
             }
             ly += ((toggles.Count + 2) / 3) * 34 + 14;
 
-            var cLayout = new WonderCard("2D Layout Builder", cw, ly);
+            var cLayout = new WonderCard("Layout & Elements", cw, ly);
             cLayout.Controls.AddRange([.. layCtrls]);
             cards.Add(cLayout);
 

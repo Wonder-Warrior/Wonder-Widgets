@@ -1,6 +1,6 @@
 # ✦ Wonder Widgets
 
-A lightweight, modular Windows desktop widgets suite built in native C# (.NET) with **zero external NuGet dependencies**, ultra-low idle RAM (~5–15 MB in tray), and hardware-accelerated layered rendering.
+A lightweight, modular Windows desktop widgets suite built in native C# (.NET) with **zero external NuGet dependencies**, ultra-low idle RAM (~5–38 MB in tray), and hardware-accelerated layered rendering.
 
 🌐 **[Download from the Official Website](https://wonder-warrior.github.io/Wonder-Widgets/)**  
 📦 **[Latest GitHub Releases](https://github.com/Wonder-Warrior/Wonder-Widgets/releases/latest)**
@@ -13,11 +13,11 @@ A lightweight, modular Windows desktop widgets suite built in native C# (.NET) w
 | :--- | :--- |
 | **◷ Clock** | Curated typography presets, custom Google Fonts downloader, line reordering, soft glow & glass backdrops, `.wwc` preset export/import. |
 | **♪ Music** | Real-time Windows media widget (Spotify & all players), dynamic album-art color extraction, spinning vinyl disc, beat-reactive Ghost Echo & glow effects, song change popups. |
-| **♪ Lyrics** | Live synchronized lyrics (LRCLIB + enhanced LRC) with **Words in the Sky** & **Classic Scroll**, AI/local word focus with 6 effects (`Ghost Pop`, `Halo Bloom`, `Starburst`, etc.), per-song timing offsets, and live Allow/Exclude desktop zone painter. |
-| **ılı Equalizer** | Real-time WASAPI loopback audio visualizer (`Mirrored Bars`, `Classic Bars`, `Smooth Wave`, `Segmented LED`, `Pulse Ring`) with per-app Whitelist/Blacklist and zero-CPU silence sleep. |
-| **⌘ Stream Deck** | Global keyboard & mouse macro deck with smart window toggling (auto-maximized), Spotify per-app volume control, and sleek OSD flyouts. |
+| **♪ Lyrics** | Live synchronized lyrics with floating words & scrolling lines, AI/local word focus, visual effects, per-song timing offsets, and an on-screen area editor. |
+| **ılı Equalizer** | Real-time desktop audio visualizer (`Mirrored Bars`, `Classic Bars`, `Smooth Wave`, `Segmented LED`, `Pulse Ring`) with per-app audio filtering and automatic silence sleep. |
+| **⌘ Stream Deck** | Global keyboard & mouse macro deck with smart window toggling (auto-maximized), Spotify volume control, and customizable on-screen notifications. |
 | **◈ Game Mode** | Universal fullscreen & borderless game detector that automatically pauses selected widgets while gaming and resumes them seamlessly when you return. |
-| **✦ Discord RPC** | Fully customizable Discord Rich Presence changer over native Windows Named Pipes with live profile preview, images/GIFs, timers, party size, clickable buttons, and saved profiles. |
+| **✦ Discord RPC** | Fully customizable Discord Rich Presence status changer with live profile preview, images/GIFs, timers, party size, clickable buttons, and saved profiles. |
 
 ---
 
