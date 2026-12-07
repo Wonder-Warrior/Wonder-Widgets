@@ -1,4 +1,4 @@
-﻿<#
+<#
 .SYNOPSIS
     Automatic version incrementer, installer builder, and GitHub Release publisher for Wonder Widgets.
 .EXAMPLE
