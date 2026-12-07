@@ -12,7 +12,7 @@ A lightweight, modular Windows desktop widgets suite built in native C# (.NET) w
 | Addon | Highlights |
 | :--- | :--- |
 | **◷ Clock** | Curated typography presets, custom Google Fonts downloader, line reordering, soft glow & glass backdrops, `.wwc` preset export/import. |
-| **♫ Music & Equalizer** | Real-time Windows media widget (Spotify & all players) + WASAPI audio spectrum visualizer (`Mirrored Bars`, `Smooth Wave`, `Segmented LED`, `Pulse Ring`) with album-art colors, spinning vinyl, beat effects, per-app audio filtering, and song change popups. |
+| **♫ Music & Equalizer** | Real-time Windows media widget (Spotify & all players) + integrated audio equalizer (`Mirrored Bars`, `Smooth Wave`, `Segmented LED`, `Pulse Outline` around cover art/vinyl) positioned directly in the widget's Layout & Elements order list. |
 | **♪ Lyrics** | Live synchronized lyrics with Floating Lyrics & scrolling lines, AI/local word focus, visual effects, per-song timing offsets (`±15s`), and an on-screen area editor. |
 | **⌘ Stream Deck** | Global keyboard & mouse macro deck with smart window toggling (auto-maximized), Spotify volume control, and customizable on-screen notifications. |
 | **◈ Game Mode** | Universal fullscreen & borderless game detector that automatically pauses selected widgets while gaming and resumes them seamlessly when you return. |

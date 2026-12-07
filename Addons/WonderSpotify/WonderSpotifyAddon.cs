@@ -117,7 +117,7 @@ public sealed class WonderSpotifyAddon : IWidgetAddon
     public bool EnabledByDefault => true;
     public bool IsRunning => _window != null && !_window.IsDisposed;
 
-    private static readonly string[] AllModules = ["Badge", "Title", "Artist", "Album", "Progress"];
+    private static readonly string[] AllModules = ["Badge", "Title", "Artist", "Album", "Progress", "Equalizer"];
     private static readonly string[] FontWeights = ["Light", "Regular", "Medium", "SemiBold", "Bold", "ExtraBold", "Black"];
 
     // Every built-in preset is 100% built from the exact 2D composable layout, card, typography & effect controls!
@@ -290,6 +290,7 @@ public sealed class WonderSpotifyAddon : IWidgetAddon
         LoadSharedFonts();
         LoadConfig();
         _eq.Initialize(host);
+        _eq.LayoutOrVisualChanged += () => ApplyLive(save: false);
     }
 
     private void LoadSharedFonts()
@@ -450,7 +451,7 @@ public sealed class WonderSpotifyAddon : IWidgetAddon
         _uiTimer.Tick += OnUiTick;
         _uiTimer.Start();
         SyncBeatDetector();
-        _eq.Start();
+        _eq.EnsureCaptureRunning(HasModule("Equalizer"));
     }
 
     private void SyncBeatDetector()
@@ -574,14 +575,18 @@ public sealed class WonderSpotifyAddon : IWidgetAddon
     private bool HasModule(string name) =>
         _cfg.ActiveModules != null && _cfg.ActiveModules.Any(x => x.Equals(name, StringComparison.OrdinalIgnoreCase));
 
+    private bool IsEqualizerInline => HasModule("Equalizer") && !_eq.Config.Style.Equals("Pulse Outline", StringComparison.OrdinalIgnoreCase);
+    private bool IsEqualizerOutline => HasModule("Equalizer") && _eq.Config.Style.Equals("Pulse Outline", StringComparison.OrdinalIgnoreCase);
+
     private float GetElementHeight(string item, bool hasAlbumText) => item switch
     {
-        "Badge"    => Math.Clamp(_cfg.MetaSize, 8, 18) + 6f,
-        "Title"    => Math.Clamp(_cfg.TitleSize, 11, 32) + 6f,
-        "Artist"   => Math.Clamp(_cfg.ArtistSize, 9, 24) + 5f,
-        "Album"    => hasAlbumText ? Math.Clamp(_cfg.MetaSize, 8, 18) + 5f : 0f,
-        "Progress" => Math.Clamp(_cfg.ProgressHeight, 2, 8) + 6f + (_cfg.ShowTimestamps ? 14f : 0f),
-        _          => 0f
+        "Badge"     => Math.Clamp(_cfg.MetaSize, 8, 18) + 6f,
+        "Title"     => Math.Clamp(_cfg.TitleSize, 11, 32) + 6f,
+        "Artist"    => Math.Clamp(_cfg.ArtistSize, 9, 24) + 5f,
+        "Album"     => hasAlbumText ? Math.Clamp(_cfg.MetaSize, 8, 18) + 5f : 0f,
+        "Progress"  => Math.Clamp(_cfg.ProgressHeight, 2, 8) + 6f + (_cfg.ShowTimestamps ? 14f : 0f),
+        "Equalizer" => IsEqualizerInline ? Math.Clamp(_eq.Config.Height, 22, 160) : 0f,
+        _           => 0f
     };
 
     private int GetGapBetween(string above, string below)
@@ -616,6 +621,9 @@ public sealed class WonderSpotifyAddon : IWidgetAddon
             bleed = MathF.Max(bleed, 30f);
         else if (_cfg.PlayerEffect is "Smooth Breath" or "Beat Glow")
             bleed = MathF.Max(bleed, 18f);
+
+        if (IsEqualizerOutline && _cfg.ArtPosition != "None")
+            bleed = MathF.Max(bleed, Math.Clamp(_eq.Config.Height * 0.45f, 20f, 48f));
 
         return bleed;
     }
@@ -1004,10 +1012,14 @@ public sealed class WonderSpotifyAddon : IWidgetAddon
         bool visTransitioning = _visProgress > 0f && _visProgress < 1f;
         _window.MasterOpacity = (byte)Math.Clamp((int)MathF.Round(Math.Clamp(_cfg.Opacity, 30, 255) * easedVis), 0, 255);
 
+        bool eqInLayout = HasModule("Equalizer");
+        _eq.EnsureCaptureRunning(eqInLayout);
+        bool eqActive = eqInLayout && _eq.StepAudio();
+
         // Only update Timer.Interval when it actually changes (setting Interval every tick calls KillTimer+SetTimer and causes freezes!)
         if (_uiTimer != null)
         {
-            int wantInterval = (visTransitioning || spinning || hasEffect || popupActive || _beatMeterUiCallback != null) ? 16 : (animatingBars ? 100 : 220);
+            int wantInterval = (visTransitioning || eqActive || spinning || hasEffect || popupActive || _beatMeterUiCallback != null) ? 16 : (animatingBars ? 100 : 220);
             if (_uiTimer.Interval != wantInterval)
                 _uiTimer.Interval = wantInterval;
         }
@@ -1394,9 +1406,15 @@ public sealed class WonderSpotifyAddon : IWidgetAddon
             }
         }
 
-        // Draw Artwork (with optional Cover Effects)
+        // Draw Artwork (with optional Pulse Outline wrapping cover/vinyl + Cover Effects)
         if (hasArt && artRect.Width >= 16f)
         {
+            if (IsEqualizerOutline)
+            {
+                bool isCircleArt = _cfg.ArtShape is "Circle" or "Vinyl Disc";
+                float artRad = _cfg.ArtShape == "Square" ? 0f : _cfg.ArtRadius;
+                _eq.RenderPulseOutline(g, artRect, isCircleArt, artRad);
+            }
             DrawComposableArtwork(g, artRect, accent, playing);
         }
 
@@ -1478,6 +1496,12 @@ public sealed class WonderSpotifyAddon : IWidgetAddon
                         DrawVectorWeightedString(g, FormatTs(pos), _cfg.FontTimestamp, 9.5f, _cfg.WeightTimestamp, Color.FromArgb(185, artistCol), new RectangleF(contentRect.X, tsY, contentRect.Width * 0.5f, 13f), lFmt, shadow: false);
                         DrawVectorWeightedString(g, FormatTs(dur), _cfg.FontTimestamp, 9.5f, _cfg.WeightTimestamp, Color.FromArgb(185, artistCol), new RectangleF(contentRect.X + contentRect.Width * 0.5f, tsY, contentRect.Width * 0.5f, 13f), rFmt, shadow: false);
                     }
+                    break;
+                }
+                case "Equalizer":
+                {
+                    if (IsEqualizerInline)
+                        _eq.RenderInline(g, new RectangleF(contentRect.X, curY, contentRect.Width, ih));
                     break;
                 }
             }
@@ -2053,7 +2077,18 @@ public sealed class WonderSpotifyAddon : IWidgetAddon
 
             if (_activeSection == "Audio Equalizer")
             {
-                _eq.AppendSettingsCards(cards, cw, scroll, RebuildCards);
+                _eq.AppendSettingsCards(cards, cw, scroll, RebuildCards,
+                    isInLayout: () => HasModule("Equalizer"),
+                    setInLayout: enabled =>
+                    {
+                        var list = GetActiveModules().ToList();
+                        list.RemoveAll(x => x.Equals("Equalizer", StringComparison.OrdinalIgnoreCase));
+                        if (enabled) list.Add("Equalizer");
+                        _cfg.ActiveModules = [.. list];
+                        _eq.EnsureCaptureRunning(enabled);
+                        ApplyLive(save: true);
+                        RebuildCards(true);
+                    });
                 scroll.SetContent(cards, gap: 12, preserveScroll: preserveScroll);
                 return;
             }

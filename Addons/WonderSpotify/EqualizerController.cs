@@ -19,13 +19,13 @@ public sealed class WonderEqualizerConfig
     public double AnchorY { get; set; } = 0;
 
     public int Width { get; set; } = 680;
-    public int Height { get; set; } = 130;
+    public int Height { get; set; } = 46;
     public int Opacity { get; set; } = 240;
     public string LayerMode { get; set; } = "Desktop Wallpaper";
     public bool LockPosition { get; set; } = true;
 
     // Visualizer Style & Audio Response
-    public string Style { get; set; } = "Mirrored Bars"; // Classic Bars | Mirrored Bars | Smooth Wave | Segmented LED | Pulse Ring
+    public string Style { get; set; } = "Mirrored Bars"; // Classic Bars | Mirrored Bars | Smooth Wave | Segmented LED | Pulse Outline
     public string ColorMode { get; set; } = "Gradient";  // Solid | Gradient | Spectrum
     public string ColorPrimary { get; set; } = "3BFF53";
     public string ColorAccent { get; set; } = "A7FFB5";
@@ -57,8 +57,9 @@ public sealed class WonderEqualizerConfig
 internal sealed class EqualizerController : IDisposable
 {
             private static string EqDescription => "Real-time desktop audio visualizer that reacts to everything playing on your PC. Choose from bars, mirrored waves, LED blocks, or a pulse ring — with per-app audio filtering and zero-CPU silence sleep.";
-                public bool IsRunning => _window != null && !_window.IsDisposed;
+                public bool IsRunning => _capture != null;
     public WonderEqualizerConfig Config => _cfg;
+    public event Action? LayoutOrVisualChanged;
 
     private static readonly Dictionary<string, Func<WonderEqualizerConfig>> BuiltInPresets = new(StringComparer.OrdinalIgnoreCase)
     {
@@ -102,10 +103,10 @@ internal sealed class EqualizerController : IDisposable
             BarCount = 64, BarGap = 3, BarRadius = 4, Sensitivity = 1.25f, Smoothness = 0.68f, GlowIntensity = 1.20f,
             CenterBass = true, ShowPeakCaps = false, SoftGlow = true, HideWhenSilent = true
         },
-        ["Orbit Ring"] = () => new WonderEqualizerConfig
+        ["Orbit Outline"] = () => new WonderEqualizerConfig
         {
-            PresetName = "Orbit Ring", PresetPlacement = "Center",
-            Width = 300, Height = 300, Style = "Pulse Ring", ColorMode = "Gradient",
+            PresetName = "Orbit Outline", PresetPlacement = "Center",
+            Width = 300, Height = 36, Style = "Pulse Outline", ColorMode = "Gradient",
             ColorPrimary = "38BDF8", ColorAccent = "C084FC", PeakColor = "FFFFFF",
             BarCount = 56, BarGap = 2, BarRadius = 3, Sensitivity = 1.30f, Smoothness = 0.70f, GlowIntensity = 1.25f,
             CenterBass = true, ShowPeakCaps = false, SoftGlow = true, HideWhenSilent = true
@@ -137,7 +138,7 @@ internal sealed class EqualizerController : IDisposable
         ["Crimson Bass"] = () => new WonderEqualizerConfig
         {
             PresetName = "Crimson Bass", PresetPlacement = "Center",
-            Width = 320, Height = 320, Style = "Pulse Ring", ColorMode = "Gradient",
+            Width = 320, Height = 40, Style = "Pulse Outline", ColorMode = "Gradient",
             ColorPrimary = "EF4444", ColorAccent = "FB7185", PeakColor = "FFE4E6",
             BarCount = 60, BarGap = 2, BarRadius = 3, Sensitivity = 1.35f, Smoothness = 0.68f, GlowIntensity = 1.60f,
             CenterBass = true, ShowPeakCaps = false, SoftGlow = true, HideWhenSilent = true
@@ -165,9 +166,7 @@ internal sealed class EqualizerController : IDisposable
     private string _presetsDir = "";
     private WonderEqualizerConfig _cfg = new();
 
-    private LayeredWidgetWindow? _window;
     private WasapiLoopbackCapture? _capture;
-    private System.Windows.Forms.Timer? _frameTimer;
 
     private float[] _rawBands = new float[48];
     private float[] _smoothBands = new float[48];
@@ -177,11 +176,6 @@ internal sealed class EqualizerController : IDisposable
     private float _visProgress = 1f;
     private float _visibilityAlpha = 1f;
     private long _lastFrameTs = System.Diagnostics.Stopwatch.GetTimestamp();
-    private bool _sleeping;
-
-    private double _anchorX, _anchorY;
-    private bool _anchorInit;
-    private WonderPixelInput? _posXInput, _posYInput;
 
     public void Initialize(IWidgetHost host)
     {
@@ -192,173 +186,46 @@ internal sealed class EqualizerController : IDisposable
         LoadConfig();
     }
 
-    public void Start()
+    public void EnsureCaptureRunning(bool shouldRun)
     {
-        if (IsRunning || !_cfg.Enabled) return;
-
-        EnsureBandBuffers();
-        if (_cfg.HasSavedAnchor)
+        if (shouldRun)
         {
-            _anchorX = _cfg.AnchorX;
-            _anchorY = _cfg.AnchorY;
-            _anchorInit = true;
-            ApplyAnchorToPos();
+            if (_capture != null) return;
+            EnsureBandBuffers();
+            _visProgress = _cfg.HideWhenSilent ? 0f : 1f;
+            _visibilityAlpha = _visProgress;
+            _lastFrameTs = System.Diagnostics.Stopwatch.GetTimestamp();
+            _capture = new WasapiLoopbackCapture();
+            SyncAudioFilter();
+            _capture.Start();
         }
-        else if (!_cfg.HasSavedPosition)
+        else if (_capture != null)
         {
-            ApplyPresetPlacement(_cfg.PresetPlacement);
-            CaptureAnchorFromPos();
+            Stop();
         }
-        else
-        {
-            CaptureAnchorFromPos();
-        }
-
-        _visProgress = _cfg.HideWhenSilent ? 0f : 1f;
-        _visibilityAlpha = _visProgress;
-        _lastFrameTs = System.Diagnostics.Stopwatch.GetTimestamp();
-        _sleeping = false;
-
-        CreateWidgetWindow();
-
-        _capture = new WasapiLoopbackCapture();
-        SyncAudioFilter();
-        _capture.Start();
-
-        _frameTimer = new System.Windows.Forms.Timer { Interval = _cfg.TargetFps >= 50 ? 16 : 33 };
-        _frameTimer.Tick += OnFrameTick;
-        _frameTimer.Start();
     }
+
+    public void Start() => EnsureCaptureRunning(true);
 
     public void Stop()
     {
-        _frameTimer?.Stop();
-        _frameTimer?.Dispose();
-        _frameTimer = null;
-
         _capture?.Stop();
         _capture?.Dispose();
         _capture = null;
-
-        DisposeWidgetWindow();
+        Array.Clear(_smoothBands);
+        Array.Clear(_displayBands);
+        Array.Clear(_peakCaps);
+        _audioEnergy = 0f;
     }
 
-    public void AutoCenter()
-    {
-        CenterX(save: false);
-        CenterY(save: true);
-    }
-
-    public void CenterX(bool save = true)
-    {
-        var b = GetScreenBounds();
-        _cfg.PosX = b.X + (b.Width - _cfg.Width) / 2;
-        _cfg.HasSavedPosition = true;
-        CaptureAnchorFromPos();
-        if (_posXInput != null && !_posXInput.IsDisposed) _posXInput.Value = _cfg.PosX;
-        ApplyLive(save, keepAnchor: false);
-    }
-
-    public void CenterY(bool save = true)
-    {
-        var b = GetScreenBounds();
-        _cfg.PosY = b.Y + (b.Height - _cfg.Height) / 2;
-        _cfg.HasSavedPosition = true;
-        CaptureAnchorFromPos();
-        if (_posYInput != null && !_posYInput.IsDisposed) _posYInput.Value = _cfg.PosY;
-        ApplyLive(save, keepAnchor: false);
-    }
+    public void AutoCenter() { }
 
     public void ResetDefaults()
     {
         _cfg = BuiltInPresets["Neon Green"]();
-        _cfg.LockPosition = true;
-        _cfg.HasSavedPosition = false;
-        _cfg.HasSavedAnchor = false;
-        ApplyPresetPlacement(_cfg.PresetPlacement);
-        CaptureAnchorFromPos();
+        _cfg.Height = 46;
         SaveConfig();
-        ApplyLive(save: false, keepAnchor: false);
-    }
-
-    private Rectangle GetScreenBounds() =>
-        (_window != null && !_window.IsDisposed ? Screen.FromHandle(_window.Handle) : Screen.PrimaryScreen)!.Bounds;
-
-    private void ApplyPresetPlacement(string placement)
-    {
-        var b = GetScreenBounds();
-        switch (placement)
-        {
-            case "TopCenter":
-                _cfg.PosX = b.X + (b.Width - _cfg.Width) / 2;
-                _cfg.PosY = b.Y + 64;
-                break;
-            case "Center":
-                _cfg.PosX = b.X + (b.Width - _cfg.Width) / 2;
-                _cfg.PosY = b.Y + (b.Height - _cfg.Height) / 2;
-                break;
-            default: // BottomCenter
-                _cfg.PosX = b.X + (b.Width - _cfg.Width) / 2;
-                _cfg.PosY = b.Bottom - _cfg.Height - 96;
-                break;
-        }
-    }
-
-    private void CaptureAnchorFromPos()
-    {
-        _anchorX = _cfg.PosX + _cfg.Width * 0.5;
-        _anchorY = _cfg.PosY + _cfg.Height * 0.5;
-        _anchorInit = true;
-        _cfg.AnchorX = _anchorX;
-        _cfg.AnchorY = _anchorY;
-        _cfg.HasSavedAnchor = true;
-    }
-
-    private void ApplyAnchorToPos()
-    {
-        if (!_anchorInit) { CaptureAnchorFromPos(); return; }
-        _cfg.PosX = (int)Math.Round(_anchorX - _cfg.Width * 0.5);
-        _cfg.PosY = (int)Math.Round(_anchorY - _cfg.Height * 0.5);
-        if (_posXInput != null && !_posXInput.IsDisposed) _posXInput.Value = _cfg.PosX;
-        if (_posYInput != null && !_posYInput.IsDisposed) _posYInput.Value = _cfg.PosY;
-    }
-
-    private void CreateWidgetWindow()
-    {
-        DisposeWidgetWindow();
-        _window = new LayeredWidgetWindow("Wonder Widgets - Equalizer", _cfg.PosX, _cfg.PosY, _cfg.Width, _cfg.Height)
-        {
-            LockPosition = _cfg.LockPosition,
-            LayerMode = _cfg.LayerMode,
-            MasterOpacity = (byte)Math.Clamp(_cfg.Opacity, 30, 255)
-        };
-        _window.RenderFrame += OnRender;
-        _window.DisplaySettingsChanged += () =>
-        {
-            if (_window == null || _window.IsDisposed) return;
-            _window.ApplyLayerMode(_cfg.PosX, _cfg.PosY, _cfg.Width, _cfg.Height);
-        };
-        _window.PositionChanged += (x, y) =>
-        {
-            _cfg.PosX = x;
-            _cfg.PosY = y;
-            _cfg.HasSavedPosition = true;
-            CaptureAnchorFromPos();
-            SaveConfig();
-            if (_posXInput != null && !_posXInput.IsDisposed) _posXInput.Value = x;
-            if (_posYInput != null && !_posYInput.IsDisposed) _posYInput.Value = y;
-        };
-        _window.Show();
-    }
-
-    private void DisposeWidgetWindow()
-    {
-        if (_window != null)
-        {
-            _window.Close();
-            _window.Dispose();
-            _window = null;
-        }
+        ApplyLive(save: false);
     }
 
     private void EnsureBandBuffers()
@@ -376,25 +243,9 @@ internal sealed class EqualizerController : IDisposable
     private void ApplyLive(bool save = false, bool keepAnchor = true)
     {
         EnsureBandBuffers();
-        if (keepAnchor) ApplyAnchorToPos();
-        else CaptureAnchorFromPos();
-
         if (save) SaveConfig();
-        if (!IsRunning || _window == null) return;
-
-        if (_frameTimer != null)
-            _frameTimer.Interval = _cfg.TargetFps >= 50 ? 16 : 33;
-
-        if (_window.LayerMode != _cfg.LayerMode)
-        {
-            CreateWidgetWindow();
-            return;
-        }
-
-        _sleeping = false;
-        _window.LockPosition = _cfg.LockPosition;
-        _window.MasterOpacity = (byte)Math.Clamp(_cfg.Opacity, 30, 255);
-        _window.UpdateBoundsAndRedraw(_cfg.PosX, _cfg.PosY, _cfg.Width, _cfg.Height);
+        SyncAudioFilter();
+        LayoutOrVisualChanged?.Invoke();
     }
 
     private void SyncAudioFilter()
@@ -405,15 +256,14 @@ internal sealed class EqualizerController : IDisposable
         _capture.SetAudioFilter(_cfg.AudioFilterMode, list);
     }
 
-    private void OnFrameTick(object? sender, EventArgs e)
+    public bool StepAudio()
     {
-        if (_capture == null || _window == null || _window.IsDisposed) return;
+        if (_capture == null) return false;
 
         EnsureBandBuffers();
         int n = _rawBands.Length;
         bool hasAudio = _capture.SampleBands(_rawBands, _cfg.Sensitivity);
 
-        // Optional symmetric bass-in-center mirror (Monstercat style!)
         float smooth = Math.Clamp(_cfg.Smoothness, 0.10f, 0.92f);
         float attack = MathF.Min(0.85f, 1f - smooth * 0.55f);
         float decay = 1f - smooth;
@@ -432,7 +282,6 @@ internal sealed class EqualizerController : IDisposable
             float target;
             if (_cfg.CenterBass)
             {
-                // Linearly interpolate mirrored bass-in-center band mapping
                 float distFromCenter = MathF.Abs((i + 0.5f) / n - 0.5f) * 2f;
                 float exactIdx = distFromCenter * (n - 1);
                 int i0 = Math.Clamp((int)MathF.Floor(exactIdx), 0, n - 1);
@@ -457,7 +306,6 @@ internal sealed class EqualizerController : IDisposable
             else _peakCaps[i] = MathF.Max(0f, _peakCaps[i] - capDrop);
         }
 
-        // Spatial 3-tap smoothing into _displayBands (liquid-smooth wave & organic bar transitions, zero plateaus!)
         bool isWave = _cfg.Style == "Smooth Wave";
         float sideW = isWave ? 0.24f : 0.14f;
         float midW = 1f - 2f * sideW;
@@ -469,14 +317,12 @@ internal sealed class EqualizerController : IDisposable
             _displayBands[i] = prev * sideW + cur * midW + next * sideW;
         }
 
-        // Track live sound energy (weighted toward bass punch + overall loudness) for sound-reactive glow!
         float instEnergy = Math.Clamp((bassSum / bassBands) * 0.65f + (energySum / n) * 0.55f, 0f, 1f);
         _audioEnergy = instEnergy > _audioEnergy
             ? _audioEnergy + (instEnergy - _audioEnergy) * 0.36f
             : _audioEnergy + (instEnergy - _audioEnergy) * 0.12f;
         if (_audioEnergy < 0.003f) _audioEnergy = 0f;
 
-        // Unified smooth S-curve fade-out / fade-in (identical 0.45s hide / 0.40s show transition across all widgets)
         long nowTs = System.Diagnostics.Stopwatch.GetTimestamp();
         float dt = Math.Clamp((float)((nowTs - _lastFrameTs) / (double)System.Diagnostics.Stopwatch.Frequency), 0.004f, 0.06f);
         _lastFrameTs = nowTs;
@@ -488,22 +334,9 @@ internal sealed class EqualizerController : IDisposable
         else if (_visProgress > targetVis)
             _visProgress = MathF.Max(targetVis, _visProgress - dt / 0.45f);
         _visibilityAlpha = _visProgress * _visProgress * (3f - 2f * _visProgress);
-        _window.MasterOpacity = (byte)Math.Clamp((int)MathF.Round(255f * _visibilityAlpha), 0, 255);
 
-        // Zero-CPU sleep when completely silent and settled!
-        bool settled = !hasAudio && maxBar < 0.003f && (!_cfg.HideWhenSilent || _visProgress <= 0f);
-        if (settled)
-        {
-            if (!_sleeping)
-            {
-                _sleeping = true;
-                _window.UpdateBoundsAndRedraw(_cfg.PosX, _cfg.PosY, _cfg.Width, _cfg.Height);
-            }
-            return;
-        }
-
-        _sleeping = false;
-        _window.UpdateBoundsAndRedraw(_cfg.PosX, _cfg.PosY, _cfg.Width, _cfg.Height);
+        bool visMoving = _visProgress > 0f && _visProgress < 1f;
+        return hasAudio || maxBar > 0.003f || visMoving;
     }
 
     private Color GetBandColor(int idx, int count, int alpha)
@@ -539,29 +372,21 @@ internal sealed class EqualizerController : IDisposable
         return Color.FromArgb(alpha, (int)((r + m) * 255), (int)((g + m) * 255), (int)((b + m) * 255));
     }
 
-    private void OnRender(Graphics g, int w, int h)
+    public void RenderInline(Graphics g, RectangleF bounds)
     {
         if (_visibilityAlpha <= 0.005f) return;
-
-        int alpha = 255;
+        int alpha = Math.Clamp((int)MathF.Round(Math.Clamp(_cfg.Opacity, 40, 255) * _visibilityAlpha), 0, 255);
         int n = _displayBands.Length;
-        if (n == 0) return;
+        if (n == 0 || bounds.Width < 16f || bounds.Height < 10f) return;
 
-        // Sound-reactive glow intensity (applied directly to each bar / wave / LED / ring element — no floating background blob!)
         float glowPower = _cfg.SoftGlow ? Math.Clamp(_cfg.GlowIntensity, 0f, 2.2f) : 0f;
-
-        // Subtle unlock guide border so user can see drag bounds while unlocked
-        if (!_cfg.LockPosition)
-        {
-            using var guide = new Pen(Color.FromArgb(95, WonderTheme.Brand400), 1f) { DashStyle = DashStyle.Dash };
-            g.DrawRectangle(guide, 1, 1, w - 3, h - 3);
-        }
+        var st = g.Save();
+        g.TranslateTransform(bounds.X, bounds.Y);
+        int w = Math.Max(16, (int)MathF.Round(bounds.Width));
+        int h = Math.Max(12, (int)MathF.Round(bounds.Height));
 
         switch (_cfg.Style)
         {
-            case "Pulse Ring":
-                RenderPulseRing(g, w, h, n, alpha, glowPower);
-                break;
             case "Smooth Wave":
                 RenderSmoothWave(g, w, h, n, alpha, glowPower);
                 break;
@@ -575,11 +400,159 @@ internal sealed class EqualizerController : IDisposable
                 RenderBars(g, w, h, n, alpha, mirrored: false, glowPower);
                 break;
         }
+
+        g.Restore(st);
+    }
+
+    /// <summary>
+    /// Renders Pulse Outline radiating outward along the exact perimeter of the cover art (rounded/square) or vinyl/circle.
+    /// </summary>
+    public void RenderPulseOutline(Graphics g, RectangleF artRect, bool isCircle, float cornerRadius)
+    {
+        if (_visibilityAlpha <= 0.005f) return;
+        int alpha = Math.Clamp((int)MathF.Round(Math.Clamp(_cfg.Opacity, 40, 255) * _visibilityAlpha), 0, 255);
+        int n = _displayBands.Length;
+        if (n == 0 || artRect.Width < 16f || artRect.Height < 16f) return;
+
+        float glowPower = _cfg.SoftGlow ? Math.Clamp(_cfg.GlowIntensity, 0f, 2.2f) : 0f;
+        float maxBarLen = Math.Clamp(_cfg.Height * 0.42f, 12f, 44f);
+        float gapFromArt = 3.5f + _audioEnergy * 2.5f;
+
+        if (isCircle)
+        {
+            float cx = artRect.X + artRect.Width * 0.5f;
+            float cy = artRect.Y + artRect.Height * 0.5f;
+            float innerR = artRect.Width * 0.5f + gapFromArt;
+            float strokeW = MathF.Max(1.8f, (2f * MathF.PI * innerR / n) * 0.56f);
+
+            for (int i = 0; i < n; i++)
+            {
+                float angle = (i / (float)n) * 2f * MathF.PI - MathF.PI * 0.5f;
+                float cos = MathF.Cos(angle);
+                float sin = MathF.Sin(angle);
+                float val = _displayBands[i];
+                float len = MathF.Max(2.5f, val * maxBarLen);
+
+                float x1 = cx + cos * innerR;
+                float y1 = cy + sin * innerR;
+                float x2 = cx + cos * (innerR + len);
+                float y2 = cy + sin * (innerR + len);
+                DrawOutlineSpoke(g, x1, y1, x2, y2, i, n, val, alpha, strokeW, glowPower);
+            }
+
+            int rimA = Math.Clamp((int)(alpha * (0.28f + _audioEnergy * 0.48f)), 0, 220);
+            using var rim = new Pen(Color.FromArgb(rimA, WonderTheme.FromHex(_cfg.ColorPrimary)), 1.4f + _audioEnergy * 1.1f);
+            g.DrawEllipse(rim, cx - innerR + 1.5f, cy - innerR + 1.5f, (innerR - 1.5f) * 2f, (innerR - 1.5f) * 2f);
+            return;
+        }
+
+        // Rounded-rectangle / square cover art perimeter walker
+        var outlineR = new RectangleF(
+            artRect.X - gapFromArt,
+            artRect.Y - gapFromArt,
+            artRect.Width + gapFromArt * 2f,
+            artRect.Height + gapFromArt * 2f);
+        float rad = Math.Clamp(cornerRadius + gapFromArt * 0.6f, 0f, MathF.Min(outlineR.Width, outlineR.Height) * 0.5f);
+
+        float straightW = MathF.Max(0f, outlineR.Width - rad * 2f);
+        float straightH = MathF.Max(0f, outlineR.Height - rad * 2f);
+        float arcLen = 0.5f * MathF.PI * rad;
+        float totalPerim = 2f * (straightW + straightH) + 4f * arcLen;
+        if (totalPerim < 8f) return;
+
+        float strokeWRect = MathF.Max(1.8f, (totalPerim / n) * 0.54f);
+        for (int i = 0; i < n; i++)
+        {
+            float dist = (i / (float)n) * totalPerim;
+            SampleRoundedRectPerimeter(outlineR, rad, straightW, straightH, arcLen, dist, out float px, out float py, out float nx, out float ny);
+            float val = _displayBands[i];
+            float len = MathF.Max(2.5f, val * maxBarLen);
+            DrawOutlineSpoke(g, px, py, px + nx * len, py + ny * len, i, n, val, alpha, strokeWRect, glowPower);
+        }
+
+        int rectRimA = Math.Clamp((int)(alpha * (0.28f + _audioEnergy * 0.48f)), 0, 220);
+        using var rPath = WonderTheme.RoundRect(outlineR, rad);
+        using var rPen = new Pen(Color.FromArgb(rectRimA, WonderTheme.FromHex(_cfg.ColorPrimary)), 1.4f + _audioEnergy * 1.1f);
+        g.DrawPath(rPen, rPath);
+    }
+
+    private void DrawOutlineSpoke(Graphics g, float x1, float y1, float x2, float y2, int i, int n, float val, int alpha, float strokeW, float glowPower)
+    {
+        Color col = GetBandColor(i, n, alpha);
+        if (glowPower > 0.02f && val > 0.04f)
+        {
+            float react = Math.Clamp((val * 0.6f + _audioEnergy * 0.5f) * glowPower, 0f, 1.4f);
+            float maxExtra = 2.2f + react * 5.8f;
+            for (int l = 4; l >= 1; l--)
+            {
+                float frac = l / 4f;
+                float falloff = 1f - frac * 0.82f;
+                int ga = Math.Clamp((int)(alpha * 0.11f * react * falloff * falloff), 1, 54);
+                using var gp = new Pen(Color.FromArgb(ga, col), strokeW + maxExtra * frac) { StartCap = LineCap.Round, EndCap = LineCap.Round };
+                g.DrawLine(gp, x1, y1, x2, y2);
+            }
+        }
+        using var p = new Pen(col, strokeW) { StartCap = LineCap.Round, EndCap = LineCap.Round };
+        g.DrawLine(p, x1, y1, x2, y2);
+    }
+
+    private static void SampleRoundedRectPerimeter(
+        RectangleF r, float rad, float sw, float sh, float arc, float d,
+        out float px, out float py, out float nx, out float ny)
+    {
+        // Segment 0: Top straight (left -> right)
+        if (d < sw) { px = r.X + rad + d; py = r.Y; nx = 0f; ny = -1f; return; }
+        d -= sw;
+        // Segment 1: Top-right corner (-90° -> 0°)
+        if (d < arc && rad > 0.01f)
+        {
+            float a = -MathF.PI * 0.5f + (d / arc) * (MathF.PI * 0.5f);
+            nx = MathF.Cos(a); ny = MathF.Sin(a);
+            px = (r.Right - rad) + nx * rad; py = (r.Y + rad) + ny * rad;
+            return;
+        }
+        d -= arc;
+        // Segment 2: Right straight (top -> bottom)
+        if (d < sh) { px = r.Right; py = r.Y + rad + d; nx = 1f; ny = 0f; return; }
+        d -= sh;
+        // Segment 3: Bottom-right corner (0° -> 90°)
+        if (d < arc && rad > 0.01f)
+        {
+            float a = (d / arc) * (MathF.PI * 0.5f);
+            nx = MathF.Cos(a); ny = MathF.Sin(a);
+            px = (r.Right - rad) + nx * rad; py = (r.Bottom - rad) + ny * rad;
+            return;
+        }
+        d -= arc;
+        // Segment 4: Bottom straight (right -> left)
+        if (d < sw) { px = r.Right - rad - d; py = r.Bottom; nx = 0f; ny = 1f; return; }
+        d -= sw;
+        // Segment 5: Bottom-left corner (90° -> 180°)
+        if (d < arc && rad > 0.01f)
+        {
+            float a = MathF.PI * 0.5f + (d / arc) * (MathF.PI * 0.5f);
+            nx = MathF.Cos(a); ny = MathF.Sin(a);
+            px = (r.X + rad) + nx * rad; py = (r.Bottom - rad) + ny * rad;
+            return;
+        }
+        d -= arc;
+        // Segment 6: Left straight (bottom -> top)
+        if (d < sh) { px = r.X; py = r.Bottom - rad - d; nx = -1f; ny = 0f; return; }
+        d -= sh;
+        // Segment 7: Top-left corner (180° -> 270°)
+        if (rad > 0.01f)
+        {
+            float a = MathF.PI + Math.Clamp(d / MathF.Max(0.01f, arc), 0f, 1f) * (MathF.PI * 0.5f);
+            nx = MathF.Cos(a); ny = MathF.Sin(a);
+            px = (r.X + rad) + nx * rad; py = (r.Y + rad) + ny * rad;
+            return;
+        }
+        px = r.X; py = r.Y; nx = 0f; ny = -1f;
     }
 
     private void RenderBars(Graphics g, int w, int h, int n, int alpha, bool mirrored, float glowPower)
     {
-        const float pad = 12f;
+        const float pad = 4f;
         float usableW = MathF.Max(20f, w - pad * 2f);
         float usableH = MathF.Max(20f, h - pad * 2f);
         float gap = Math.Clamp(_cfg.BarGap, 1, 12);
@@ -635,7 +608,7 @@ internal sealed class EqualizerController : IDisposable
 
     private void RenderSegmentedLed(Graphics g, int w, int h, int n, int alpha, float glowPower)
     {
-        const float pad = 12f;
+        const float pad = 4f;
         float usableW = MathF.Max(20f, w - pad * 2f);
         float usableH = MathF.Max(20f, h - pad * 2f);
         float gap = Math.Clamp(_cfg.BarGap, 1, 12);
@@ -695,7 +668,7 @@ internal sealed class EqualizerController : IDisposable
 
     private void RenderSmoothWave(Graphics g, int w, int h, int n, int alpha, float glowPower)
     {
-        const float pad = 16f;
+        const float pad = 4f;
         float usableW = MathF.Max(20f, w - pad * 2f);
         float usableH = MathF.Max(20f, h - pad * 2f);
         float baseY = _cfg.FlipVertical ? pad : h - pad;
@@ -904,18 +877,13 @@ internal sealed class EqualizerController : IDisposable
         next.AudioWhitelist = keepAudioWhite;
         next.AudioBlacklist = keepAudioBlack;
         _cfg = next;
+        if (_cfg.Style.Equals("Pulse Ring", StringComparison.OrdinalIgnoreCase)) _cfg.Style = "Pulse Outline";
+        if (_cfg.Height > 160) _cfg.Height = 46;
         SyncAudioFilter();
-
-        if (isBuiltIn || !_cfg.HasSavedPosition)
-        {
-            ApplyPresetPlacement(_cfg.PresetPlacement);
-            _cfg.HasSavedPosition = true;
-        }
-        CaptureAnchorFromPos();
-        ApplyLive(save: true, keepAnchor: false);
+        ApplyLive(save: true);
     }
 
-    public void AppendSettingsCards(List<Control> cards, int cw, WonderScrollPanel scroll, Action<bool> rebuildExternal)
+    public void AppendSettingsCards(List<Control> cards, int cw, WonderScrollPanel scroll, Action<bool> rebuildExternal, Func<bool> isInLayout, Action<bool> setInLayout)
     {
         int innerW = cw - 36;
         int colGap = 14;
@@ -925,17 +893,27 @@ internal sealed class EqualizerController : IDisposable
         void RebuildCards(bool preserveScroll) => rebuildExternal(preserveScroll);
 
         {
-            var tEqOn = new WonderToggle("Enable Audio Equalizer", _cfg.Enabled, 230) { Location = new Point(18, 16) };
+            var tEqOn = new WonderToggle("Show Equalizer in Widget Layout", isInLayout(), 290) { Location = new Point(18, 16) };
             tEqOn.Toggled += v =>
             {
                 _cfg.Enabled = v;
                 SaveConfig();
-                if (v) Start();
-                else Stop();
-                RebuildCards(true);
+                setInLayout(v);
+            };
+            var lblHint = new Label
+            {
+                Text = _cfg.Style == "Pulse Outline"
+                    ? "Pulse Outline wraps directly around the Album Art / Vinyl."
+                    : "Drag 'Equalizer' in Music Player → Layout & Elements to position it.",
+                Location = new Point(316, 20),
+                Size = new Size(cw - 334, 20),
+                TextAlign = ContentAlignment.MiddleRight,
+                ForeColor = WonderTheme.TextMuted,
+                BackColor = Color.Transparent,
+                Font = WonderTheme.FontSmall
             };
             var cEqEnable = new WonderCard("", cw, 60);
-            cEqEnable.Controls.Add(tEqOn);
+            cEqEnable.Controls.AddRange([tEqOn, lblHint]);
             cards.Add(cEqEnable);
 
             // Card 1: Presets
@@ -1029,7 +1007,7 @@ internal sealed class EqualizerController : IDisposable
             bool supportsFlip = _cfg.Style is "Classic Bars" or "Smooth Wave" or "Segmented LED";
 
             var styleCtrls = new List<Control>();
-            var pStyle = new WonderPillSelector(["Classic Bars", "Mirrored Bars", "Smooth Wave", "Segmented LED", "Pulse Ring"], _cfg.Style, cw - 36, 34)
+            var pStyle = new WonderPillSelector(["Classic Bars", "Mirrored Bars", "Smooth Wave", "Segmented LED", "Pulse Outline"], _cfg.Style, cw - 36, 34)
             {
                 Location = new Point(18, 50)
             };
@@ -1081,11 +1059,17 @@ internal sealed class EqualizerController : IDisposable
 
             // Card 3: Audio Response & Shape (ONLY shows controls that apply to the selected style!)
             var audioSliders = new List<Control>();
-            string countLbl = _cfg.Style == "Smooth Wave" ? "Points" : (_cfg.Style == "Pulse Ring" ? "Spokes" : "Bars");
+            string countLbl = _cfg.Style == "Smooth Wave" ? "Points" : (_cfg.Style == "Pulse Outline" ? "Spokes" : "Bars");
             var sBars = new WonderSlider(countLbl, 12, 96, _cfg.BarCount, "", 0, colW);
             sBars.ValueChanged += v => { _cfg.BarCount = (int)v; ApplyLive(save: false); };
             sBars.ValueCommitted += _ => SaveConfig();
             audioSliders.Add(sBars);
+
+            string sizeLbl = _cfg.Style == "Pulse Outline" ? "Outline Reach" : "Height";
+            var sEqH = new WonderSlider(sizeLbl, 22, 160, Math.Clamp(_cfg.Height, 22, 160), " px", 0, colW);
+            sEqH.ValueChanged += v => { _cfg.Height = (int)v; ApplyLive(save: false); };
+            sEqH.ValueCommitted += _ => SaveConfig();
+            audioSliders.Add(sEqH);
 
             if (isBarStyle)
             {
@@ -1170,39 +1154,7 @@ internal sealed class EqualizerController : IDisposable
             cAudio.Controls.AddRange([.. audioCtrls]);
             cards.Add(cAudio);
 
-            // Card 4: Position & Size
-            var cPos = new WonderCard("Position, Size & Layer", cw, 212);
-
-            int xyW = (innerW - 210) / 2; _posXInput = new WonderPixelInput("X", -3840, 7680, _cfg.PosX, 10, xyW) { Location = new Point(18, 50) };
-            _posXInput.ValueChanged += v => { _cfg.PosX = v; _cfg.HasSavedPosition = true; ApplyLive(save: true, keepAnchor: false); };
-
-            _posYInput = new WonderPixelInput("Y", -2160, 4320, _cfg.PosY, 10, xyW) { Location = new Point(18 + xyW + 10, 50) };
-            _posYInput.ValueChanged += v => { _cfg.PosY = v; _cfg.HasSavedPosition = true; ApplyLive(save: true, keepAnchor: false); };
-
-            var btnCX = new WonderButton("Center X", 92, 34, primary: true) { Location = new Point(18 + xyW * 2 + 20, 50) };
-            btnCX.Click += (_, _) => CenterX(save: true);
-
-            var btnCY = new WonderButton("Center Y", innerW - (xyW * 2 + 118), 34, primary: true) { Location = new Point(18 + xyW * 2 + 118, 50) };
-            btnCY.Click += (_, _) => CenterY(save: true);
-
-            var sW = new WonderSlider("Width", 200, 1920, _cfg.Width, " px", 0, colW) { Location = new Point(18, 96) };
-            sW.ValueChanged += v => { _cfg.Width = (int)v; ApplyLive(save: false); };
-            sW.ValueCommitted += _ => SaveConfig();
-
-            var sH = new WonderSlider("Height", 60, 420, _cfg.Height, " px", 0, colW) { Location = new Point(18 + colStep, 96) };
-            sH.ValueChanged += v => { _cfg.Height = (int)v; ApplyLive(save: false); };
-            sH.ValueCommitted += _ => SaveConfig();
-
-            var tLock = new WonderToggle("Lock Position", _cfg.LockPosition, colW) { Location = new Point(18 + colStep * 2, 108) };
-            tLock.Toggled += v => { _cfg.LockPosition = v; ApplyLive(save: true); };
-
-            var pLayer = new WonderPillSelector(["Desktop Wallpaper", "Normal Window", "Always on Top"], _cfg.LayerMode, cw - 36, 32) { Location = new Point(18, 160) };
-            pLayer.SelectionChanged += v => { _cfg.LayerMode = v; ApplyLive(save: true); };
-
-            cPos.Controls.AddRange([_posXInput, _posYInput, btnCX, btnCY, sW, sH, tLock, pLayer]);
-            cards.Add(cPos);
-
-            // Card 5: Audio Source Filter (context-aware: only shows active mode's list!)
+            // Card 4: Audio Source Filter (context-aware: only shows active mode's list!)
             int filterH = _cfg.AudioFilterMode == "All Apps" ? 96 : 160;
             var cAudioFilter = new WonderCard("Audio Source Filter", cw, filterH);
 
@@ -1340,6 +1292,8 @@ internal sealed class EqualizerController : IDisposable
         {
             if (File.Exists(_cfgPath))
                 _cfg = JsonSerializer.Deserialize<WonderEqualizerConfig>(File.ReadAllText(_cfgPath)) ?? new WonderEqualizerConfig();
+            if (_cfg.Style.Equals("Pulse Ring", StringComparison.OrdinalIgnoreCase)) _cfg.Style = "Pulse Outline";
+            if (_cfg.Height > 160 || _cfg.Height < 22) _cfg.Height = 46;
             _cfg.AudioWhitelist ??= [];
             _cfg.AudioBlacklist ??= [];
         }
