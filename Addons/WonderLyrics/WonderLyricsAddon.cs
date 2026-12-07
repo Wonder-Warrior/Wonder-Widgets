@@ -59,7 +59,8 @@ public sealed class WonderLyricsConfig
     public bool HideWhenIdle { get; set; } = true;
     public bool HideWhenPaused { get; set; } = false;
     public bool ShowTrackHeader { get; set; } = false;
-    public bool ShowInstrumentalDots { get; set; } = true;
+    public bool ShowInstrumentalDots { get; set; } = false;
+    public string InstrumentalDotsPosition { get; set; } = "Bottom"; // Center | Top | Bottom | Top Left | Top Right | Bottom Left | Bottom Right
     public bool ShowProgressBar { get; set; } = false;
     public int SyncOffsetMs { get; set; } = 0;              // -3000..+3000 ms (global)
     public Dictionary<string, int> SongOffsets { get; set; } = new(); // per-song timing offsets (ms)
@@ -1634,12 +1635,26 @@ public sealed class WonderLyricsAddon : IWidgetAddon
             tHdr.Toggled += v => { _cfg.ShowTrackHeader = v; SaveConfig(); RepositionAndRedraw(); };
 
             var tDots = new WonderToggle("Instrumental Dots", _cfg.ShowInstrumentalDots, colW) { Location = new Point(padX + colStep, ly) };
-            tDots.Toggled += v => { _cfg.ShowInstrumentalDots = v; SaveConfig(); };
+            tDots.Toggled += v => { _cfg.ShowInstrumentalDots = v; SaveConfig(); RebuildCards(preserveScroll: true); };
 
             var tProg = new WonderToggle("Progress Bar", _cfg.ShowProgressBar, colW) { Location = new Point(padX + colStep * 2, ly) };
             tProg.Toggled += v => { _cfg.ShowProgressBar = v; SaveConfig(); RepositionAndRedraw(); };
             layCtrls.AddRange([tHdr, tDots, tProg]);
             ly += 38;
+
+            if (_cfg.ShowInstrumentalDots && _cfg.DisplayMode == "Floating Lyrics")
+            {
+                layCtrls.Add(MakeFieldLabel("Instrumental Dots Position", padX, ly));
+                ly += 18;
+                var pDotsPos = new WonderPillSelector(["Center", "Top", "Bottom", "Top Left", "Top Right", "Bottom Left", "Bottom Right"],
+                    string.IsNullOrWhiteSpace(_cfg.InstrumentalDotsPosition) ? "Bottom" : _cfg.InstrumentalDotsPosition, innerW, 32)
+                {
+                    Location = new Point(padX, ly)
+                };
+                pDotsPos.SelectionChanged += v => { _cfg.InstrumentalDotsPosition = v; SaveConfig(); RepositionAndRedraw(); };
+                layCtrls.Add(pDotsPos);
+                ly += 40;
+            }
 
             var cLayout = new WonderCard(_cfg.DisplayMode == "Floating Lyrics" ? "Floating Lyrics Layout" : "Layout & Animation", cw, ly + 8);
             cLayout.Controls.AddRange([.. layCtrls]);

@@ -459,7 +459,21 @@ internal sealed class SkyLyricsEngine : IDisposable
                 int a = Math.Clamp((int)(pulse * 190f), 40, 210);
                 var f = GetCachedFont(cfg.FontFamily, MathF.Max(18f, cfg.ActiveFontSize * 0.85f), FontStyle.Regular, fontFactory);
                 using var br = new SolidBrush(Color.FromArgb(a, activeColor));
-                g.DrawString("✦   •   ✦", f, br, skyRect, SharedCenterFmt);
+                var align = cfg.InstrumentalDotsPosition switch
+                {
+                    "Top Left" or "Bottom Left" => StringAlignment.Near,
+                    "Top Right" or "Bottom Right" => StringAlignment.Far,
+                    _ => StringAlignment.Center
+                };
+                var lineAlign = cfg.InstrumentalDotsPosition switch
+                {
+                    "Top" or "Top Left" or "Top Right" => StringAlignment.Near,
+                    "Bottom" or "Bottom Left" or "Bottom Right" => StringAlignment.Far,
+                    _ => StringAlignment.Center
+                };
+                using var fmt = new StringFormat { Alignment = align, LineAlignment = lineAlign, FormatFlags = StringFormatFlags.NoWrap | StringFormatFlags.NoClip };
+                var padRect = new RectangleF(skyRect.X + 24f, skyRect.Y + 24f, MathF.Max(40f, skyRect.Width - 48f), MathF.Max(40f, skyRect.Height - 48f));
+                g.DrawString("✦   •   ✦", f, br, padRect, fmt);
             }
             return;
         }
