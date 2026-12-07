@@ -10,20 +10,22 @@ namespace WonderWidgets.SDK;
 /// </summary>
 public static class WonderTheme
 {
-    public static readonly Color BgWindow   = Color.FromArgb(4, 5, 4);
-    public static readonly Color BgSidebar  = Color.FromArgb(8, 10, 8);
-    public static readonly Color BgCard     = Color.FromArgb(12, 16, 13);
-    public static readonly Color BgInput    = Color.FromArgb(17, 23, 18);
-    public static readonly Color BgHover    = Color.FromArgb(24, 34, 26);
-    public static readonly Color Border     = Color.FromArgb(30, 52, 34);
-    public static readonly Color Divider    = Color.FromArgb(24, 42, 27);
-    public static readonly Color TextMain   = Color.FromArgb(196, 255, 205);
-    public static readonly Color TextMuted  = Color.FromArgb(98, 145, 107);
-    public static readonly Color Brand600   = Color.FromArgb(28, 184, 46);
-    public static readonly Color Brand500   = Color.FromArgb(59, 255, 83);
-    public static readonly Color Brand400   = Color.FromArgb(106, 255, 127);
-    public static readonly Color Brand300   = Color.FromArgb(158, 255, 171);
-    public static readonly Color Danger     = Color.FromArgb(235, 75, 92);
+    public static readonly Color BgWindow   = Color.FromArgb(6, 9, 8);
+    public static readonly Color BgSidebar  = Color.FromArgb(10, 14, 12);
+    public static readonly Color BgCard     = Color.FromArgb(15, 21, 18);
+    public static readonly Color BgCardTop  = Color.FromArgb(20, 29, 24);
+    public static readonly Color BgInput    = Color.FromArgb(19, 27, 23);
+    public static readonly Color BgHover    = Color.FromArgb(27, 40, 33);
+    public static readonly Color Border     = Color.FromArgb(35, 58, 46);
+    public static readonly Color BorderLit  = Color.FromArgb(58, 108, 78);
+    public static readonly Color Divider    = Color.FromArgb(28, 47, 36);
+    public static readonly Color TextMain   = Color.FromArgb(236, 250, 240);
+    public static readonly Color TextMuted  = Color.FromArgb(124, 158, 138);
+    public static readonly Color Brand600   = Color.FromArgb(22, 186, 68);
+    public static readonly Color Brand500   = Color.FromArgb(59, 255, 108);
+    public static readonly Color Brand400   = Color.FromArgb(110, 255, 148);
+    public static readonly Color Brand300   = Color.FromArgb(172, 255, 194);
+    public static readonly Color Danger     = Color.FromArgb(244, 78, 98);
 
     public static readonly Font FontBrand   = new("Segoe UI", 16f, FontStyle.Bold, GraphicsUnit.Pixel);
     public static readonly Font FontTitle   = new("Segoe UI Semibold", 15f, FontStyle.Bold, GraphicsUnit.Pixel);
@@ -269,16 +271,42 @@ public sealed class WonderCard : Panel
         WonderTheme.SetupGfx(g);
         var rect = new RectangleF(0.5f, 0.5f, Width - 1.5f, Height - 1.5f);
         using var path = WonderTheme.RoundRect(rect, 16);
-        using var fill = new SolidBrush(WonderTheme.BgCard);
+
+        // Layered obsidian glass surface gradient
+        using (var fill = new LinearGradientBrush(rect, WonderTheme.BgCardTop, WonderTheme.BgCard, 90f))
+            g.FillPath(fill, path);
+
+        // Subtle top specular glass sheen
+        var st = g.Save();
+        g.SetClip(path);
+        using (var sheen = new LinearGradientBrush(new RectangleF(rect.X, rect.Y, rect.Width, MathF.Min(42f, rect.Height)),
+            Color.FromArgb(16, WonderTheme.Brand400), Color.FromArgb(0, WonderTheme.Brand400), 90f))
+            g.FillRectangle(sheen, rect.X, rect.Y, rect.Width, MathF.Min(42f, rect.Height));
+        using (var topRim = new Pen(Color.FromArgb(46, WonderTheme.Brand300), 1f))
+            g.DrawLine(topRim, rect.X + 14, rect.Y + 1f, rect.Right - 14, rect.Y + 1f);
+        g.Restore(st);
+
         using var border = new Pen(WonderTheme.Border, 1f);
-        g.FillPath(fill, path);
         g.DrawPath(border, path);
 
         if (!string.IsNullOrEmpty(Header))
         {
-            using var tb = new SolidBrush(WonderTheme.Brand400);
-            g.DrawString(Header, WonderTheme.FontSection, tb, 18, 13);
-            using var div = new Pen(WonderTheme.Divider, 1f);
+            // Glowing emerald accent capsule beside section header
+            var pill = new RectangleF(16, 14, 3.5f, 15f);
+            using (var pillPath = WonderTheme.RoundRect(pill, 1.8f))
+            using (var pillGlow = new SolidBrush(Color.FromArgb(55, WonderTheme.Brand500)))
+            using (var pillBr = new SolidBrush(WonderTheme.Brand500))
+            {
+                g.FillEllipse(pillGlow, 13.5f, 12f, 8.5f, 19f);
+                g.FillPath(pillBr, pillPath);
+            }
+
+            using var tb = new SolidBrush(WonderTheme.TextMain);
+            g.DrawString(Header, WonderTheme.FontSection, tb, 26, 13);
+
+            using var divGrad = new LinearGradientBrush(new PointF(18, 38), new PointF(Width - 18, 38),
+                Color.FromArgb(95, WonderTheme.BorderLit), Color.FromArgb(12, WonderTheme.Divider));
+            using var div = new Pen(divGrad, 1f);
             g.DrawLine(div, 18, 38, Width - 18, 38);
         }
     }
@@ -314,76 +342,150 @@ public sealed class WonderNavButton : Control
 
         if (_active)
         {
-            using var bg = new SolidBrush(Color.FromArgb(30, 59, 255, 83));
-            using var bd = new Pen(Color.FromArgb(90, 59, 255, 83), 1f);
+            using var bg = new LinearGradientBrush(r, Color.FromArgb(44, 59, 255, 108), Color.FromArgb(14, 59, 255, 108), 0f);
+            using var bd = new Pen(Color.FromArgb(105, 59, 255, 108), 1f);
             g.FillPath(bg, p);
             g.DrawPath(bd, p);
+
+            // Neon active indicator bar on the left edge
+            var bar = new RectangleF(4.5f, (Height - 18f) * 0.5f, 3.2f, 18f);
+            using var barGlow = new SolidBrush(Color.FromArgb(75, WonderTheme.Brand500));
+            g.FillEllipse(barGlow, 1.5f, bar.Y - 2f, 9f, bar.Height + 4f);
+            using var barP = WonderTheme.RoundRect(bar, 1.6f);
+            using var barBr = new SolidBrush(WonderTheme.Brand500);
+            g.FillPath(barBr, barP);
         }
         else if (_hover)
         {
             using var bg = new SolidBrush(WonderTheme.BgHover);
+            using var bd = new Pen(Color.FromArgb(65, WonderTheme.BorderLit), 1f);
             g.FillPath(bg, p);
+            g.DrawPath(bd, p);
         }
 
-        using var tb = new SolidBrush(_active ? WonderTheme.Brand400 : WonderTheme.TextMuted);
+        using var tb = new SolidBrush(_active ? WonderTheme.Brand300 : (_hover ? WonderTheme.TextMain : WonderTheme.TextMuted));
         using var fmt = new StringFormat { LineAlignment = StringAlignment.Center };
-        g.DrawString(Text, WonderTheme.FontSection, tb, new RectangleF(14, 0, Width - 18, Height), fmt);
+        g.DrawString(Text, WonderTheme.FontSection, tb, new RectangleF(16, 0, Width - 20, Height), fmt);
     }
 }
 
 public sealed class WonderToggle : Control
 {
     private bool _checked, _hover;
+    private float _anim;
+    private System.Windows.Forms.Timer? _animTimer;
     public event Action<bool>? Toggled;
 
     [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
-    public bool Checked { get => _checked; set { if (_checked != value) { _checked = value; Invalidate(); } } }
+    public bool Checked
+    {
+        get => _checked;
+        set
+        {
+            if (_checked != value)
+            {
+                _checked = value;
+                StartAnim();
+            }
+        }
+    }
 
     public WonderToggle(string label, bool initial, int width = 200)
     {
         Text = label;
         _checked = initial;
+        _anim = initial ? 1f : 0f;
         Size = new Size(width, 28);
-        BackColor = WonderTheme.BgCard;
+        BackColor = Color.Transparent;
         Cursor = Cursors.Hand;
         SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.SupportsTransparentBackColor, true);
     }
 
+    private void StartAnim()
+    {
+        _animTimer ??= CreateAnimTimer();
+        _animTimer.Start();
+        Invalidate();
+    }
+
+    private System.Windows.Forms.Timer CreateAnimTimer()
+    {
+        var t = new System.Windows.Forms.Timer { Interval = 16 };
+        t.Tick += (_, _) =>
+        {
+            float target = _checked ? 1f : 0f;
+            _anim += (target - _anim) * 0.34f;
+            if (MathF.Abs(target - _anim) < 0.02f)
+            {
+                _anim = target;
+                t.Stop();
+            }
+            Invalidate();
+        };
+        return t;
+    }
+
+    protected override void Dispose(bool disposing)
+    {
+        if (disposing)
+        {
+            _animTimer?.Stop();
+            _animTimer?.Dispose();
+            _animTimer = null;
+        }
+        base.Dispose(disposing);
+    }
+
     protected override void OnMouseEnter(EventArgs e) { _hover = true; Invalidate(); }
     protected override void OnMouseLeave(EventArgs e) { _hover = false; Invalidate(); }
-    protected override void OnClick(EventArgs e) { _checked = !_checked; Invalidate(); Toggled?.Invoke(_checked); }
+    protected override void OnClick(EventArgs e) { _checked = !_checked; StartAnim(); Toggled?.Invoke(_checked); }
 
     protected override void OnPaint(PaintEventArgs e)
     {
         var g = e.Graphics;
         WonderTheme.SetupGfx(g);
 
-        const float pillW = 40f, pillH = 22f;
+        const float pillW = 42f, pillH = 22f;
         float py = (Height - pillH) * 0.5f;
         var pillRect = new RectangleF(1, py, pillW, pillH);
         using var pillPath = WonderTheme.RoundRect(pillRect, pillH * 0.5f);
 
-        if (_checked)
+        // Soft emerald halo behind active toggle
+        if (_anim > 0.05f)
         {
-            using var grad = new LinearGradientBrush(pillRect, WonderTheme.Brand600, WonderTheme.Brand500, 0f);
-            g.FillPath(grad, pillPath);
-        }
-        else
-        {
-            using var bg = new SolidBrush(_hover ? WonderTheme.BgHover : WonderTheme.BgInput);
-            using var bd = new Pen(WonderTheme.Border, 1f);
-            g.FillPath(bg, pillPath);
-            g.DrawPath(bd, pillPath);
+            using var glowP = WonderTheme.RoundRect(new RectangleF(0f, py - 1f, pillW + 2f, pillH + 2f), (pillH + 2f) * 0.5f);
+            using var glowB = new SolidBrush(Color.FromArgb((int)(42 * _anim), WonderTheme.Brand500));
+            g.FillPath(glowB, glowP);
         }
 
+        // Track fill
+        using (var bg = new SolidBrush(_hover ? WonderTheme.BgHover : WonderTheme.BgInput))
+            g.FillPath(bg, pillPath);
+
+        if (_anim > 0.01f)
+        {
+            using var grad = new LinearGradientBrush(pillRect,
+                Color.FromArgb((int)(255 * _anim), WonderTheme.Brand600),
+                Color.FromArgb((int)(255 * _anim), WonderTheme.Brand500), 0f);
+            g.FillPath(grad, pillPath);
+        }
+
+        using (var bd = new Pen(_anim > 0.5f ? Color.FromArgb(140, WonderTheme.Brand300) : (_hover ? WonderTheme.BorderLit : WonderTheme.Border), 1f))
+            g.DrawPath(bd, pillPath);
+
         float thumbD = 16f;
-        float tx = _checked ? (pillRect.Right - thumbD - 3f) : (pillRect.X + 3f);
-        using var thumb = new SolidBrush(_checked ? WonderTheme.BgWindow : WonderTheme.TextMuted);
+        float minX = pillRect.X + 3f;
+        float maxX = pillRect.Right - thumbD - 3f;
+        float tx = minX + (maxX - minX) * _anim;
+
+        using var shadow = new SolidBrush(Color.FromArgb(70, 0, 0, 0));
+        g.FillEllipse(shadow, tx, py + 4f, thumbD, thumbD);
+        using var thumb = new SolidBrush(_anim > 0.5f ? Color.FromArgb(245, 255, 248) : Color.FromArgb(160, 190, 172));
         g.FillEllipse(thumb, tx, py + 3f, thumbD, thumbD);
 
         if (!string.IsNullOrEmpty(Text))
         {
-            using var tb = new SolidBrush(_checked ? WonderTheme.TextMain : WonderTheme.TextMuted);
+            using var tb = new SolidBrush(_checked ? WonderTheme.TextMain : (_hover ? WonderTheme.TextMain : WonderTheme.TextMuted));
             using var fmt = new StringFormat { LineAlignment = StringAlignment.Center };
             g.DrawString(Text, WonderTheme.FontBody, tb, new RectangleF(pillW + 10, 0, Width - pillW - 10, Height), fmt);
         }
@@ -449,38 +551,48 @@ public sealed class WonderSlider : Control
         var g = e.Graphics;
         WonderTheme.SetupGfx(g);
 
-        using var lblBrush = new SolidBrush(WonderTheme.TextMuted);
+        using var lblBrush = new SolidBrush(_hover || _dragging ? WonderTheme.TextMain : WonderTheme.TextMuted);
         g.DrawString(Text, WonderTheme.FontSmall, lblBrush, 2, 1);
 
         string valStr = (_decimals == 0 ? ((int)MathF.Round(_val)).ToString() : _val.ToString($"F{_decimals}")) + _suffix;
-        using var valBrush = new SolidBrush(WonderTheme.TextMain);
+        using var valBrush = new SolidBrush(_dragging ? WonderTheme.Brand400 : WonderTheme.TextMain);
         using var rFmt = new StringFormat { Alignment = StringAlignment.Far };
         g.DrawString(valStr, WonderTheme.FontMono, valBrush, new RectangleF(0, 1, Width - 2, 18), rFmt);
 
-        const float pad = 8f, trackH = 6f, trackY = 26f;
+        const float pad = 8f, trackH = 6f, trackY = 27f;
         float trackW = Width - pad * 2f;
         float t = (_max > _min) ? (_val - _min) / (_max - _min) : 0f;
 
         using var bgPath = WonderTheme.RoundRect(new RectangleF(pad, trackY, trackW, trackH), 3f);
         using var bgBr = new SolidBrush(WonderTheme.BgInput);
+        using var bgBd = new Pen(Color.FromArgb(70, WonderTheme.Border), 1f);
         g.FillPath(bgBr, bgPath);
+        g.DrawPath(bgBd, bgPath);
 
         float fillW = MathF.Max(trackH, trackW * t);
+        if (t > 0.005f)
+        {
+            using var glowPath = WonderTheme.RoundRect(new RectangleF(pad, trackY - 1.5f, fillW, trackH + 3f), 4.5f);
+            using var glowBr = new SolidBrush(Color.FromArgb(_dragging ? 55 : 30, WonderTheme.Brand500));
+            g.FillPath(glowBr, glowPath);
+        }
         using var fgPath = WonderTheme.RoundRect(new RectangleF(pad, trackY, fillW, trackH), 3f);
-        using var grad = new LinearGradientBrush(new RectangleF(pad, trackY, trackW, trackH), WonderTheme.Brand600, WonderTheme.Brand400, 0f);
+        using var grad = new LinearGradientBrush(new RectangleF(pad, trackY, MathF.Max(10f, trackW), trackH), WonderTheme.Brand600, WonderTheme.Brand400, 0f);
         g.FillPath(grad, fgPath);
 
         float cx = pad + trackW * t;
         float cy = trackY + trackH * 0.5f;
         if (_hover || _dragging)
         {
-            using var halo = new SolidBrush(Color.FromArgb(65, WonderTheme.Brand500));
-            g.FillEllipse(halo, cx - 10, cy - 10, 20, 20);
+            using var halo = new SolidBrush(Color.FromArgb(_dragging ? 90 : 55, WonderTheme.Brand500));
+            g.FillEllipse(halo, cx - 11, cy - 11, 22, 22);
         }
-        using var thumb = new SolidBrush(WonderTheme.Brand400);
+        using var thumbOuter = new SolidBrush(WonderTheme.Brand400);
+        using var thumbCore = new SolidBrush(Color.FromArgb(245, 255, 248));
         using var thumbRim = new Pen(WonderTheme.BgWindow, 1.5f);
-        g.FillEllipse(thumb, cx - 6, cy - 6, 12, 12);
-        g.DrawEllipse(thumbRim, cx - 6, cy - 6, 12, 12);
+        g.FillEllipse(thumbOuter, cx - 6.5f, cy - 6.5f, 13, 13);
+        g.DrawEllipse(thumbRim, cx - 6.5f, cy - 6.5f, 13, 13);
+        g.FillEllipse(thumbCore, cx - 3f, cy - 3f, 6, 6);
     }
 }
 
@@ -551,8 +663,10 @@ public sealed class WonderPillSelector : Control
             if (i == _selectedIndex)
             {
                 using var p = WonderTheme.RoundRect(r, 8);
-                using var grad = new LinearGradientBrush(r, WonderTheme.Brand600, WonderTheme.Brand500, 0f);
+                using var grad = new LinearGradientBrush(r, WonderTheme.Brand600, WonderTheme.Brand400, 15f);
                 g.FillPath(grad, p);
+                using var hi = new Pen(Color.FromArgb(115, 255, 255, 255), 1f);
+                g.DrawLine(hi, r.X + 8, r.Y + 1f, r.Right - 8, r.Y + 1f);
             }
             else if (i == _hoverIndex)
             {
@@ -560,7 +674,7 @@ public sealed class WonderPillSelector : Control
                 using var hv = new SolidBrush(WonderTheme.BgHover);
                 g.FillPath(hv, p);
             }
-            using var tb = new SolidBrush(i == _selectedIndex ? WonderTheme.BgWindow : WonderTheme.TextMuted);
+            using var tb = new SolidBrush(i == _selectedIndex ? WonderTheme.BgWindow : (i == _hoverIndex ? WonderTheme.TextMain : WonderTheme.TextMuted));
             g.DrawString(_options[i], i == _selectedIndex ? WonderTheme.FontSection : WonderTheme.FontSmall, tb, r, fmt);
         }
     }
@@ -631,7 +745,7 @@ public sealed class WonderColorChip : Control
 public sealed class WonderButton : Control
 {
     private readonly bool _primary, _danger;
-    private bool _hover;
+    private bool _hover, _pressed;
 
     public WonderButton(string text, int width, int height = 34, bool primary = false, bool danger = false)
     {
@@ -639,38 +753,55 @@ public sealed class WonderButton : Control
         _primary = primary;
         _danger = danger;
         Size = new Size(width, height);
-        BackColor = WonderTheme.BgCard;
+        BackColor = Color.Transparent;
         Cursor = Cursors.Hand;
-        SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint | ControlStyles.OptimizedDoubleBuffer, true);
+        SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.SupportsTransparentBackColor, true);
     }
 
     protected override void OnMouseEnter(EventArgs e) { _hover = true; Invalidate(); }
-    protected override void OnMouseLeave(EventArgs e) { _hover = false; Invalidate(); }
+    protected override void OnMouseLeave(EventArgs e) { _hover = false; _pressed = false; Invalidate(); }
+    protected override void OnMouseDown(MouseEventArgs e) { if (e.Button == MouseButtons.Left) { _pressed = true; Invalidate(); } base.OnMouseDown(e); }
+    protected override void OnMouseUp(MouseEventArgs e) { _pressed = false; Invalidate(); base.OnMouseUp(e); }
 
     protected override void OnPaint(PaintEventArgs e)
     {
         var g = e.Graphics;
         WonderTheme.SetupGfx(g);
-        var r = new RectangleF(0.5f, 0.5f, Width - 1.5f, Height - 1.5f);
+        float yOff = _pressed ? 1f : 0f;
+        var r = new RectangleF(0.5f, 0.5f + yOff, Width - 1.5f, Height - 1.5f - yOff);
         using var p = WonderTheme.RoundRect(r, 11);
 
         if (_primary)
         {
             using var grad = new LinearGradientBrush(r,
-                _hover ? WonderTheme.Brand500 : WonderTheme.Brand600,
-                _hover ? WonderTheme.Brand300 : WonderTheme.Brand400, 0f);
+                _pressed ? WonderTheme.Brand600 : (_hover ? WonderTheme.Brand500 : WonderTheme.Brand600),
+                _pressed ? WonderTheme.Brand500 : (_hover ? WonderTheme.Brand300 : WonderTheme.Brand400), 15f);
             g.FillPath(grad, p);
+            using var hi = new Pen(Color.FromArgb(125, 255, 255, 255), 1f);
+            g.DrawLine(hi, r.X + 10, r.Y + 1f, r.Right - 10, r.Y + 1f);
+            using var bd = new Pen(Color.FromArgb(_hover ? 180 : 90, WonderTheme.Brand300), 1f);
+            g.DrawPath(bd, p);
         }
         else
         {
-            Color bg = _danger && _hover ? Color.FromArgb(50, 235, 75, 92) : (_hover ? WonderTheme.BgHover : WonderTheme.BgInput);
+            Color bg = _danger
+                ? (_hover ? Color.FromArgb(58, 244, 78, 98) : Color.FromArgb(20, 244, 78, 98))
+                : (_hover ? WonderTheme.BgHover : WonderTheme.BgInput);
             using var b = new SolidBrush(bg);
-            using var bd = new Pen(_danger ? Color.FromArgb(110, WonderTheme.Danger) : WonderTheme.Border, 1f);
+            using var bd = new Pen(_danger
+                ? Color.FromArgb(_hover ? 190 : 115, WonderTheme.Danger)
+                : (_hover ? WonderTheme.BorderLit : WonderTheme.Border), 1f);
             g.FillPath(b, p);
             g.DrawPath(bd, p);
+            if (_hover && !_danger)
+            {
+                using var hi = new Pen(Color.FromArgb(35, WonderTheme.Brand400), 1f);
+                g.DrawLine(hi, r.X + 10, r.Y + 1f, r.Right - 10, r.Y + 1f);
+            }
         }
 
-        using var tb = new SolidBrush(_primary ? WonderTheme.BgWindow : (_danger ? WonderTheme.Danger : WonderTheme.TextMain));
+        Color fg = !Enabled ? WonderTheme.TextMuted : (_primary ? WonderTheme.BgWindow : (_danger ? WonderTheme.Danger : WonderTheme.TextMain));
+        using var tb = new SolidBrush(fg);
         using var fmt = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center };
         g.DrawString(Text, WonderTheme.FontSection, tb, r, fmt);
     }
