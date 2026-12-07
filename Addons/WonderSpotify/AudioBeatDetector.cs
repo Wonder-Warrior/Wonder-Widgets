@@ -33,7 +33,7 @@ internal sealed unsafe class AudioBeatDetector : IDisposable
 
     // Per-bin 7-frame temporal history for online harmonic-percussive separation
     private readonly float[] _specHist = new float[MaxBins * MedFrames];
-    private readonly float[] _medTmp = new float[MedFrames];
+    private readonly float[] _medianScratch = new float[MedFrames];
     private readonly float[] _prevPerc = new float[MaxBins];
 
     // 4.5-second onset & kick energy rings for autocorrelation tempo + phase alignment
@@ -388,9 +388,9 @@ internal sealed unsafe class AudioBeatDetector : IDisposable
                                     _specHist[baseOff + frameSlot] = mag;
 
                                     // 7-element insertion/sort median -> instant harmonic estimate for bin k
-                                    for (int m = 0; m < MedFrames; m++) _medTmp[m] = _specHist[baseOff + m];
-                                    Array.Sort(_medTmp);
-                                    float harmonicEst = _medTmp[MedFrames / 2];
+                                    for (int m = 0; m < MedFrames; m++) _medianScratch[m] = _specHist[baseOff + m];
+                                    Array.Sort(_medianScratch);
+                                    float harmonicEst = _medianScratch[MedFrames / 2];
 
                                     // Percussive residual = energy strictly ABOVE the sustained harmonic floor
                                     float perc = MathF.Max(0f, mag - harmonicEst * 1.12f);

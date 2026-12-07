@@ -203,7 +203,7 @@ internal sealed class SkyLyricsEngine : IDisposable
         bool hasAllowZones = hasZones && zones!.Any(z => !z.IsBlock);
         var allowList = hasAllowZones ? zones!.Where(z => !z.IsBlock).ToList() : null;
 
-        // Balanced horizontal span centered in the sky (never lopsided to one side!)
+        // Center horizontal word span within the sky bounds
         float spanFrac = count <= 1 ? 0f : Math.Clamp(0.30f + count * 0.085f, 0.36f, 0.88f);
         // Gentle alternating center bias (±5%) so lines feel alive yet evenly balanced across left & right
         float centerBias = ((lineIdx % 2 == 0) ? -1f : 1f) * (0.02f + (float)rng.NextDouble() * 0.04f);

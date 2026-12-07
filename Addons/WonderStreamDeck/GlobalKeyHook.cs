@@ -5,11 +5,11 @@ using Microsoft.Win32;
 namespace WonderStreamDeckAddon;
 
 /// <summary>
-/// Ultra-lightweight Win32 WH_KEYBOARD_LL global hook with AHK-grade reliability:
+/// Win32 WH_KEYBOARD_LL global keyboard hook:
 /// - Zero slow Win32 calls inside the hook callback (screen rotation cached on DisplaySettingsChanged)
 /// - Ignores ONLY our own synthetic key events (tagged with MagicExtraInfo), never hardware/driver macro keys
 /// - Tracks swallowed keys cleanly across KEYDOWN/SYSKEYDOWN and KEYUP/SYSKEYUP so original keys never leak
-/// - Injects AHK-style #MenuMaskKey (VK 0xE8) when swallowing Alt/Win hotkeys so menus/Start never pop open
+/// - Injects an unassigned virtual key (VK 0xE8) when swallowing Alt/Win hotkeys so menus and Start do not activate
 /// - Supports arbitrary keys, modifier combinations, and live key-capture mode
 /// </summary>
 internal sealed class GlobalKeyHook : IDisposable
@@ -35,7 +35,7 @@ internal sealed class GlobalKeyHook : IDisposable
     private const int VK_RCONTROL = 0xA3;
     private const int VK_LMENU = 0xA4;
     private const int VK_RMENU = 0xA5;
-    private const byte VK_MENU_MASK = 0xE8; // Unassigned VK used by AHK #MenuMaskKey
+    private const byte VK_MENU_MASK = 0xE8; // Unassigned VK injected to suppress Alt/Win menu activation
 
     private delegate IntPtr LowLevelKeyboardProc(int nCode, IntPtr wParam, IntPtr lParam);
 

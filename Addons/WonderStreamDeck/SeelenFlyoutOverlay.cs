@@ -591,7 +591,7 @@ internal sealed class SeelenFlyoutOverlay : IDisposable
 
     private void DrawIcon(Graphics g, Bitmap ico, RectangleF dest, Color fg)
     {
-        // Tint monochrome white vol-*.png icons to fgColor (matching Stream Deck.ahk ColorMatrix!)
+        // Tint monochrome white vol-*.png icons to fgColor via ColorMatrix
         // so volume icons stay crisp on BOTH Windows Light Mode and Dark Mode.
         bool isMonoVol = Path.GetFileName(_iconKey).StartsWith("vol-", StringComparison.OrdinalIgnoreCase);
         if (!isMonoVol)

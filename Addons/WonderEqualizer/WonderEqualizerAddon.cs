@@ -435,7 +435,7 @@ public sealed class WonderEqualizerAddon : IWidgetAddon
             float target;
             if (_cfg.CenterBass)
             {
-                // Smoothly interpolate mirrored bass-in-center mapping (no duplicate adjacent bins!)
+                // Linearly interpolate mirrored bass-in-center band mapping
                 float distFromCenter = MathF.Abs((i + 0.5f) / n - 0.5f) * 2f;
                 float exactIdx = distFromCenter * (n - 1);
                 int i0 = Math.Clamp((int)MathF.Floor(exactIdx), 0, n - 1);

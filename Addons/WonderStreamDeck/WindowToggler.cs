@@ -5,7 +5,7 @@ using System.Text;
 namespace WonderStreamDeckAddon;
 
 /// <summary>
-/// Exact Win32 smart window toggling matching Stream Deck.ahk:
+/// Win32 smart window toggling:
 /// - Active window -> shows "Closed", sends WM_SYSCOMMAND/SC_CLOSE, waits until closed, then restores previous visible window.
 /// - Inactive/minimized window -> restores &amp; brings to foreground, shows "Focused".
 /// - Not running -> shows "Opening...", launches target, waits until window appears, focuses it.
@@ -172,7 +172,7 @@ internal sealed class WindowToggler : IDisposable
         if (string.IsNullOrWhiteSpace(target)) return;
         string raw = Environment.ExpandEnvironmentVariables(target.Trim());
 
-        // Support integer taskbar pin slots 1..9 (matching Stream Deck.ahk: Win+1 .. Win+9)
+        // Support integer taskbar pin slots 1..9 via Win+1..Win+9
         if (raw.Length == 1 && raw[0] is >= '1' and <= '9')
         {
             byte digitVk = (byte)raw[0];

@@ -47,7 +47,7 @@ public sealed class WonderLyricsConfig
     public bool SkyFloatMotion { get; set; } = true;
     public bool SkyGuideLine { get; set; } = true;
     public string FocusMode { get; set; } = "AI + Local"; // AI + Local | Local Lyrics | Audio Drop | Off
-    public string FocusEffect { get; set; } = "Halo Bloom"; // Halo Bloom | Echo Ripple | Starburst | Kinetic Pop | Neon Pulse
+    public string FocusEffect { get; set; } = "Halo Bloom"; // Ghost Pop | Halo Bloom | Echo Ripple | Starburst | Kinetic Pop | Neon Pulse
     public string GeminiApiKey { get; set; } = "";
     public string GeminiModel { get; set; } = "gemini-3.5-flash-lite";
     public bool SkyShowGuide { get; set; } = false;
