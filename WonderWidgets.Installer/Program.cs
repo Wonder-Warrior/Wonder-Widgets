@@ -299,6 +299,7 @@ internal sealed class SetupToggle : Control
     private float _anim;
     private readonly System.Windows.Forms.Timer _timer;
 
+    [System.ComponentModel.DesignerSerializationVisibility(System.ComponentModel.DesignerSerializationVisibility.Hidden)]
     public bool Checked { get => _checked; set { _checked = value; _timer.Start(); Invalidate(); } }
 
     public SetupToggle(string text, bool initial, int width)
