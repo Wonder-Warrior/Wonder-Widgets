@@ -60,7 +60,7 @@ public sealed class WonderDiscordRpcAddon : IWidgetAddon
     public string Description => "Display a fully customizable Discord Rich Presence status with custom activity type, details, state, images, tooltips, party size, timers, clickable buttons, and saved profiles.";
     public string Version => "1.0";
     public string IconGlyph => "✦";
-    public bool EnabledByDefault => true;
+    public bool EnabledByDefault => false;
     public bool IsRunning => _timer != null;
 
     private static readonly HttpClient Http = new() { Timeout = TimeSpan.FromSeconds(6) };

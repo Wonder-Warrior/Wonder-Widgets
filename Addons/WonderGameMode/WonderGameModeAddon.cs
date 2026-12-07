@@ -23,7 +23,7 @@ public sealed class WonderGameModeAddon : IWidgetAddon
     public string Description => "Automatically pauses your desktop widgets while gaming or running fullscreen apps so games get maximum performance, then resumes them seamlessly when you return.";
     public string Version => "1.0";
     public string IconGlyph => "◈";
-    public bool EnabledByDefault => true;
+    public bool EnabledByDefault => false;
     public bool IsRunning => _timer != null;
 
     private IWidgetHost? _host;

@@ -114,7 +114,7 @@ public sealed class WonderSpotifyAddon : IWidgetAddon
     public string Description => "Universal desktop music player and real-time audio spectrum equalizer with dynamic album-art colors, beat effects, track popups, and per-app audio filtering.";
     public string Version => "2.5";
     public string IconGlyph => "♫";
-    public bool EnabledByDefault => true;
+    public bool EnabledByDefault => false;
     public bool IsRunning => _window != null && !_window.IsDisposed;
 
     private static readonly string[] AllModules = ["Badge", "Title", "Artist", "Album", "Progress", "Equalizer"];

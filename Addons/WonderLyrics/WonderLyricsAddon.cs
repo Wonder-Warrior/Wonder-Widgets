@@ -107,7 +107,7 @@ public sealed class WonderLyricsAddon : IWidgetAddon
     public string Description => "Real-time synced desktop lyrics with floating words, scrolling lines, and dynamic word focus.";
     public string Version => "1.1";
     public string IconGlyph => "♪";
-    public bool EnabledByDefault => true;
+    public bool EnabledByDefault => false;
     public bool IsRunning => _window != null && !_window.IsDisposed;
 
     private static readonly Dictionary<string, Func<WonderLyricsConfig>> BuiltInPresets = new(StringComparer.OrdinalIgnoreCase)

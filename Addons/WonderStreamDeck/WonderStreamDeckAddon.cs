@@ -89,7 +89,7 @@ public sealed class WonderStreamDeckAddon : IWidgetAddon
     public string Description => "Numpad macro deck with smart app toggling, Spotify & system volume control, media keys, custom shortcuts, 180° keypad auto-remap, and customizable flyout presets (including Seelen UI).";
     public string Version => "1.3";
     public string IconGlyph => "⌘";
-    public bool EnabledByDefault => true;
+    public bool EnabledByDefault => false;
     public bool IsRunning => _hook != null && _hook.IsInstalled;
 
     private static readonly string[] AllActions =
