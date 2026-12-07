@@ -590,7 +590,7 @@ public sealed class WonderDiscordRpcAddon : IWidgetAddon
             cConn.Controls.AddRange([tEnabled, lblStatus, btnReconnect]);
 
             // Application ID + Dev Portal link
-            cConn.Controls.Add(MakeFieldLabel("Discord Application ID (Client ID — your app's name becomes the bold status header)", 18, 86));
+            cConn.Controls.Add(MakeFieldLabel("Discord Application ID (your app's name appears as the status title)", 18, 86));
             var tbClientId = MakeDarkTextBox(p.ClientId, innerW - 186, v =>
             {
                 p.ClientId = v.Trim();
@@ -667,7 +667,7 @@ public sealed class WonderDiscordRpcAddon : IWidgetAddon
             tbState.Location = new Point(18 + halfW + 12, 130);
             cText.Controls.AddRange([tbDetails, tbState]);
 
-            cText.Controls.Add(MakeFieldLabel("Activity Title (Discord may also use your Dev Portal App Name)", 18, 172));
+            cText.Controls.Add(MakeFieldLabel("Activity Title", 18, 172));
             cText.Controls.Add(MakeFieldLabel("Member List Display", 18 + halfW + 12, 172));
             var tbAppName = MakeDarkTextBox(p.PreviewAppName, halfW, v => { p.PreviewAppName = v; SaveConfig(); SchedulePush(); });
             tbAppName.Location = new Point(18, 192);
@@ -734,14 +734,14 @@ public sealed class WonderDiscordRpcAddon : IWidgetAddon
 
             // Card 5: Images & Tooltips
             var cImg = new WonderCard("Images & Tooltips", cw, 194);
-            cImg.Controls.Add(MakeFieldLabel("Large Image (https:// image/GIF URL or Discord asset key)", 18, 48));
+            cImg.Controls.Add(MakeFieldLabel("Large Image (URL or asset key)", 18, 48));
             cImg.Controls.Add(MakeFieldLabel("Large Image Hover Tooltip", 18 + halfW + 12, 48));
             var tbLImg = MakeDarkTextBox(p.LargeImage, halfW, v => { p.LargeImage = v.Trim(); RequestPreviewImageLoad(p.LargeImage, true); SaveConfig(); SchedulePush(); });
             tbLImg.Location = new Point(18, 68);
             var tbLTxt = MakeDarkTextBox(p.LargeText, halfW, v => { p.LargeText = v; SaveConfig(); SchedulePush(); });
             tbLTxt.Location = new Point(18 + halfW + 12, 68);
 
-            cImg.Controls.Add(MakeFieldLabel("Small Badge Image (https:// URL or asset key)", 18, 114));
+            cImg.Controls.Add(MakeFieldLabel("Small Badge Image (URL or asset key)", 18, 114));
             cImg.Controls.Add(MakeFieldLabel("Small Badge Hover Tooltip", 18 + halfW + 12, 114));
             var tbSImg = MakeDarkTextBox(p.SmallImage, halfW, v => { p.SmallImage = v.Trim(); RequestPreviewImageLoad(p.SmallImage, false); SaveConfig(); SchedulePush(); });
             tbSImg.Location = new Point(18, 134);

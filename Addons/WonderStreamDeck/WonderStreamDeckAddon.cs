@@ -808,7 +808,7 @@ public sealed class WonderStreamDeckAddon : IWidgetAddon
                 // Per-Button Flyout Customization Sub-section
                 deckCtrls.Add(new Label
                 {
-                    Text = $"Flyout Overrides for {sel.KeyName}",
+                    Text = $"Notification Settings for {sel.KeyName}",
                     Location = new Point(padX, dy + 2),
                     AutoSize = true,
                     ForeColor = WonderTheme.Brand400,
@@ -817,7 +817,7 @@ public sealed class WonderStreamDeckAddon : IWidgetAddon
                 });
                 dy += 22;
 
-                var tKeyFly = new WonderToggle("Show Button Flyout", sel.ShowFlyout, halfW) { Location = new Point(padX, dy) };
+                var tKeyFly = new WonderToggle("Show Notification", sel.ShowFlyout, halfW) { Location = new Point(padX, dy) };
                 tKeyFly.Toggled += v => { sel.ShowFlyout = v; SaveConfig(); RebuildCards(preserveScroll: true); };
 
                 var tKeyAc = new WonderToggle("Custom Accent Color", sel.UseCustomAccent, halfW) { Location = new Point(padX + halfW + 12, dy) };
@@ -828,8 +828,8 @@ public sealed class WonderStreamDeckAddon : IWidgetAddon
                 if (sel.ShowFlyout)
                 {
                     // Icon + Flyout Type Override
-                    deckCtrls.Add(MakeFieldLabel("Button Flyout Icon", padX, dy));
-                    deckCtrls.Add(MakeFieldLabel("Flyout Style Override", padX + halfW + 12, dy));
+                    deckCtrls.Add(MakeFieldLabel("Notification Icon", padX, dy));
+                    deckCtrls.Add(MakeFieldLabel("Style Override", padX + halfW + 12, dy));
                     dy += 18;
 
                     string curIconSel = string.IsNullOrWhiteSpace(sel.Icon) ? "(None)"
@@ -882,7 +882,7 @@ public sealed class WonderStreamDeckAddon : IWidgetAddon
                     }
                     dy += 58;
 
-                    deckCtrls.Add(MakeFieldLabel("Custom Flyout Text (optional — leave blank for automatic status)", padX, dy));
+                    deckCtrls.Add(MakeFieldLabel("Custom Notification Text (optional)", padX, dy));
                     dy += 18;
                     var tbCustomFly = MakeDarkTextBox(sel.CustomFlyoutText, innerW, v => { sel.CustomFlyoutText = v; SaveConfig(); });
                     tbCustomFly.Location = new Point(padX, dy);
@@ -891,7 +891,7 @@ public sealed class WonderStreamDeckAddon : IWidgetAddon
                 }
             }
 
-            var cDeck = new WonderCard("Numpad Deck & Button Editor", cw, dy + 8);
+            var cDeck = new WonderCard("Macro Deck & Button Editor", cw, dy + 8);
             cDeck.Controls.AddRange([.. deckCtrls]);
             cards.Add(cDeck);
 
@@ -907,7 +907,7 @@ public sealed class WonderStreamDeckAddon : IWidgetAddon
             var tRotate = new WonderToggle("Auto-Rotate 180°", _cfg.AutoRotateInverted, colW) { Location = new Point(padX + colStep, by) };
             tRotate.Toggled += v => { _cfg.AutoRotateInverted = v; SaveConfig(); };
 
-            var tFly = new WonderToggle("Show Flyouts", _cfg.ShowFlyouts, colW) { Location = new Point(padX + colStep * 2, by) };
+            var tFly = new WonderToggle("Show Notifications", _cfg.ShowFlyouts, colW) { Location = new Point(padX + colStep * 2, by) };
             tFly.Toggled += v => { _cfg.ShowFlyouts = v; SyncFlyoutOptions(); SaveConfig(); RebuildCards(preserveScroll: true); };
 
             behCtrls.AddRange([tNumLock, tRotate, tFly]);
@@ -956,7 +956,7 @@ public sealed class WonderStreamDeckAddon : IWidgetAddon
                 var flyCtrls = new List<Control>();
                 int fy = 48;
 
-                flyCtrls.Add(MakeFieldLabel("Flyout Preset (one-click theme & layout)", padX, fy));
+                flyCtrls.Add(MakeFieldLabel("Notification Preset", padX, fy));
                 fy += 18;
                 var pPreset = new WonderPillSelector(SeelenFlyoutOverlay.Presets, _cfg.FlyoutPreset, innerW, 34) { Location = new Point(padX, fy) };
                 pPreset.SelectionChanged += v =>
@@ -970,7 +970,7 @@ public sealed class WonderStreamDeckAddon : IWidgetAddon
                 flyCtrls.Add(pPreset);
                 fy += 44;
 
-                flyCtrls.Add(MakeFieldLabel("Flyout Style / Type", padX, fy));
+                flyCtrls.Add(MakeFieldLabel("Notification Style", padX, fy));
                 fy += 18;
                 var pType = new WonderPillSelector(SeelenFlyoutOverlay.FlyoutTypes, _cfg.FlyoutType, innerW, 32) { Location = new Point(padX, fy) };
                 pType.SelectionChanged += v =>
@@ -1080,7 +1080,7 @@ public sealed class WonderStreamDeckAddon : IWidgetAddon
                     fy += 46;
                 }
 
-                var cFlyout = new WonderCard("Flyout Presets & Appearance", cw, fy + 8);
+                var cFlyout = new WonderCard("On-Screen Notifications", cw, fy + 8);
                 cFlyout.Controls.AddRange([.. flyCtrls]);
                 cards.Add(cFlyout);
             }

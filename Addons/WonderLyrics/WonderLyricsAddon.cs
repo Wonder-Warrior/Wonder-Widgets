@@ -103,7 +103,7 @@ public sealed class WonderLyricsAddon : IWidgetAddon
 {
     public string Id => "wonder-lyrics";
     public string Name => "Lyrics";
-    public string Description => "Real-time synced desktop lyrics with classic scrolling, Karaoke fill, and floating sky constellations.";
+    public string Description => "Real-time synced desktop lyrics with floating words, scrolling lines, and dynamic word focus.";
     public string Version => "1.1";
     public string IconGlyph => "♪";
     public bool EnabledByDefault => true;
@@ -1426,7 +1426,7 @@ public sealed class WonderLyricsAddon : IWidgetAddon
             var layCtrls = new List<Control>();
             int ly = 48;
 
-            layCtrls.Add(MakeFieldLabel("Lyrics Display Format", padX, ly));
+            layCtrls.Add(MakeFieldLabel("Display Style", padX, ly));
             ly += 18;
             var pMode = new WonderPillSelector(["Words in the Sky", "Classic Scroll"], _cfg.DisplayMode, innerW, 34) { Location = new Point(padX, ly) };
             pMode.SelectionChanged += v =>
@@ -1443,7 +1443,7 @@ public sealed class WonderLyricsAddon : IWidgetAddon
             if (_cfg.DisplayMode == "Words in the Sky")
             {
                 // Dedicated "Words in the Sky" Controls
-                layCtrls.Add(MakeFieldLabel("Sky Flow", padX, ly));
+                layCtrls.Add(MakeFieldLabel("Word Flow", padX, ly));
                 layCtrls.Add(MakeFieldLabel("Spread Area", padX + halfW + 12, ly));
                 ly += 18;
 
@@ -1471,11 +1471,11 @@ public sealed class WonderLyricsAddon : IWidgetAddon
                 int maxSkyW = Math.Max(2560, scrBounds.Width);
                 int maxSkyH = Math.Max(1440, scrBounds.Height);
 
-                var sSkyW = new WonderSlider("Sky Width", 360, maxSkyW, Math.Min(_cfg.SkyWidth, maxSkyW), " px", 0, colW) { Location = new Point(padX, ly) };
+                var sSkyW = new WonderSlider("Area Width", 360, maxSkyW, Math.Min(_cfg.SkyWidth, maxSkyW), " px", 0, colW) { Location = new Point(padX, ly) };
                 sSkyW.ValueChanged += v => { _cfg.SkyFullscreen = false; _cfg.SkyWidth = (int)v; _skyEngine.InvalidateLayout(); RepositionAndRedraw(); };
                 sSkyW.ValueCommitted += _ => SaveConfig();
 
-                var sSkyH = new WonderSlider("Sky Height", 180, maxSkyH, Math.Min(_cfg.SkyHeight, maxSkyH), " px", 0, colW) { Location = new Point(padX + colStep, ly) };
+                var sSkyH = new WonderSlider("Area Height", 180, maxSkyH, Math.Min(_cfg.SkyHeight, maxSkyH), " px", 0, colW) { Location = new Point(padX + colStep, ly) };
                 sSkyH.ValueChanged += v => { _cfg.SkyFullscreen = false; _cfg.SkyHeight = (int)v; _skyEngine.InvalidateLayout(); RepositionAndRedraw(); };
                 sSkyH.ValueCommitted += _ => SaveConfig();
 
@@ -1499,7 +1499,7 @@ public sealed class WonderLyricsAddon : IWidgetAddon
                 layCtrls.AddRange([sPace, sVar, sOp]);
                 ly += 58;
 
-                var tFull = new WonderToggle("Fullscreen Sky", _cfg.SkyFullscreen, colW) { Location = new Point(padX, ly) };
+                var tFull = new WonderToggle("Fullscreen Area", _cfg.SkyFullscreen, colW) { Location = new Point(padX, ly) };
                 tFull.Toggled += v =>
                 {
                     _cfg.SkyFullscreen = v;
@@ -1510,7 +1510,7 @@ public sealed class WonderLyricsAddon : IWidgetAddon
                     RebuildCards(preserveScroll: true);
                 };
 
-                var tFloat = new WonderToggle("Gentle Float Drift", _cfg.SkyFloatMotion, colW) { Location = new Point(padX + colStep, ly) };
+                var tFloat = new WonderToggle("Floating Motion", _cfg.SkyFloatMotion, colW) { Location = new Point(padX + colStep, ly) };
                 tFloat.Toggled += v => { _cfg.SkyFloatMotion = v; SaveConfig(); };
 
                 var tLine = new WonderToggle("Word Guide Line", _cfg.SkyGuideLine, colW) { Location = new Point(padX + colStep * 2, ly) };
@@ -1527,8 +1527,8 @@ public sealed class WonderLyricsAddon : IWidgetAddon
                 int allowCnt = _cfg.SkyZones?.Count(z => !z.IsBlock) ?? 0;
                 int blockCnt = _cfg.SkyZones?.Count(z => z.IsBlock) ?? 0;
                 string zSummary = (allowCnt == 0 && blockCnt == 0)
-                    ? "Sky Area:  Full area"
-                    : $"Sky Area:  {allowCnt} active  •  {blockCnt} excluded";
+                    ? "Active Area:  Full screen"
+                    : $"Active Area:  {allowCnt} allowed  •  {blockCnt} excluded";
 
                 layCtrls.Add(new Label
                 {
@@ -1665,7 +1665,7 @@ public sealed class WonderLyricsAddon : IWidgetAddon
             layCtrls.AddRange([tHdr, tDots, tProg]);
             ly += 38;
 
-            var cLayout = new WonderCard(_cfg.DisplayMode == "Words in the Sky" ? "Words in the Sky Layout" : "Layout, Highlight & Animation", cw, ly + 8);
+            var cLayout = new WonderCard(_cfg.DisplayMode == "Words in the Sky" ? "Floating Lyrics Layout" : "Layout & Animation", cw, ly + 8);
             cLayout.Controls.AddRange([.. layCtrls]);
             cards.Add(cLayout);
 
@@ -1836,7 +1836,7 @@ public sealed class WonderLyricsAddon : IWidgetAddon
 
             if (_cfg.FocusMode == "AI + Local")
             {
-                focusCtrls.Add(MakeFieldLabel("Gemini API Key (optional — analyzes song lyrics once and caches locally)", padX, fy));
+                focusCtrls.Add(MakeFieldLabel("Gemini API Key (optional)", padX, fy));
                 focusCtrls.Add(MakeFieldLabel("Model", padX + innerW - 196, fy));
                 fy += 18;
 
