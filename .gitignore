@@ -1,0 +1,21 @@
+# Build outputs
+bin/
+obj/
+*.dll
+*.exe
+*.pdb
+*.deps.json
+*.runtimeconfig.json
+*.wwa
+
+# User config & caches (may contain API keys, Discord IDs, or personal settings)
+Config/
+.addon_cache/
+
+# IDE & OS
+.vs/
+.vscode/
+*.user
+*.suo
+Thumbs.db
+.DS_Store
