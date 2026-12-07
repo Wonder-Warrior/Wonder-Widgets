@@ -158,7 +158,7 @@ if ($Publish) {
     git push origin "v$newVersion" --force
 
     $relNotes = if ([string]::IsNullOrWhiteSpace($Notes)) {
-        "Wonder Widgets v$newVersion — includes Windows Installer (`.exe`) and Portable (`.zip`) bundles with all 7 addons."
+        "Wonder Widgets v$newVersion - includes Windows Installer (.exe) and Portable (.zip) bundles with all 7 addons."
     } else { $Notes }
 
     gh release create "v$newVersion" $setupExe $portableZip --title "Wonder Widgets v$newVersion" --notes $relNotes
