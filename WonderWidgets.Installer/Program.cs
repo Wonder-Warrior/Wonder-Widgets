@@ -304,13 +304,13 @@ internal sealed class SetupToggle : Control
 
     public SetupToggle(string text, bool initial, int width)
     {
+        SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.SupportsTransparentBackColor, true);
         Text = text;
         _checked = initial;
         _anim = initial ? 1f : 0f;
         Size = new Size(width, 30);
         BackColor = Color.Transparent;
         Cursor = Cursors.Hand;
-        SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.SupportsTransparentBackColor, true);
 
         _timer = new System.Windows.Forms.Timer { Interval = 16 };
         _timer.Tick += (_, _) =>
@@ -382,12 +382,12 @@ internal sealed class SetupButton : Control
 
     public SetupButton(string text, int width, int height, bool primary = false)
     {
+        SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.SupportsTransparentBackColor, true);
         Text = text;
         _primary = primary;
         Size = new Size(width, height);
         BackColor = Color.Transparent;
         Cursor = Cursors.Hand;
-        SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.SupportsTransparentBackColor, true);
     }
 
     protected override void OnMouseEnter(EventArgs e) { _hover = true; Invalidate(); }

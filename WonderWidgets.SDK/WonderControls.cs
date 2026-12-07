@@ -392,13 +392,13 @@ public sealed class WonderToggle : Control
 
     public WonderToggle(string label, bool initial, int width = 200)
     {
+        SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.SupportsTransparentBackColor, true);
         Text = label;
         _checked = initial;
         _anim = initial ? 1f : 0f;
         Size = new Size(width, 28);
         BackColor = Color.Transparent;
         Cursor = Cursors.Hand;
-        SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.SupportsTransparentBackColor, true);
     }
 
     private void StartAnim()
@@ -749,13 +749,13 @@ public sealed class WonderButton : Control
 
     public WonderButton(string text, int width, int height = 34, bool primary = false, bool danger = false)
     {
+        SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.SupportsTransparentBackColor, true);
         Text = text;
         _primary = primary;
         _danger = danger;
         Size = new Size(width, height);
         BackColor = Color.Transparent;
         Cursor = Cursors.Hand;
-        SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.SupportsTransparentBackColor, true);
     }
 
     protected override void OnMouseEnter(EventArgs e) { _hover = true; Invalidate(); }
