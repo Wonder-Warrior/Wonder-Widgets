@@ -1,0 +1,236 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Wonder Widgets — Modular Windows Desktop Widgets</title>
+  <meta name="description" content="Lightweight, modular Windows desktop widgets suite with Clock, Music, Lyrics, Equalizer, Stream Deck, Game Mode, and Discord RPC." />
+  <style>
+    :root {
+      --bg: #070b09;
+      --surface: #0f1612;
+      --surface-2: #141e18;
+      --border: #203227;
+      --brand: #3bff53;
+      --brand-dim: rgba(59, 255, 83, 0.14);
+      --text: #eef6f0;
+      --muted: #8ea598;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font-family: "Segoe UI", -apple-system, BlinkMacSystemFont, Inter, sans-serif;
+      background:
+        radial-gradient(900px 420px at 50% -120px, rgba(59, 255, 83, 0.14), transparent 70%),
+        var(--bg);
+      color: var(--text);
+      line-height: 1.6;
+      min-height: 100vh;
+    }
+    a { color: inherit; text-decoration: none; }
+    .container { max-width: 1080px; margin: 0 auto; padding: 0 24px; }
+
+    /* Nav */
+    nav {
+      display: flex; align-items: center; justify-content: space-between;
+      padding: 22px 0; border-bottom: 1px solid rgba(32, 50, 39, 0.6);
+    }
+    .logo {
+      display: flex; align-items: center; gap: 10px;
+      font-weight: 700; font-size: 1.1rem; letter-spacing: -0.01em;
+    }
+    .logo-glyph { color: var(--brand); font-size: 1.35rem; }
+    .nav-links { display: flex; gap: 22px; align-items: center; font-size: 0.92rem; color: var(--muted); }
+    .nav-links a:hover { color: var(--text); }
+
+    /* Hero */
+    .hero { text-align: center; padding: 84px 0 60px; }
+    .badge {
+      display: inline-flex; align-items: center; gap: 8px;
+      background: var(--brand-dim); color: var(--brand);
+      border: 1px solid rgba(59, 255, 83, 0.35);
+      padding: 6px 14px; border-radius: 999px;
+      font-size: 0.82rem; font-weight: 600; margin-bottom: 24px;
+    }
+    .badge-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--brand); box-shadow: 0 0 8px var(--brand); }
+    h1 {
+      font-size: clamp(2.4rem, 5vw, 3.8rem);
+      font-weight: 800; letter-spacing: -0.03em; line-height: 1.1;
+      margin-bottom: 18px;
+    }
+    h1 span { color: var(--brand); }
+    .subtitle {
+      max-width: 640px; margin: 0 auto 36px;
+      color: var(--muted); font-size: 1.08rem;
+    }
+    .cta-row { display: flex; flex-wrap: wrap; justify-content: center; gap: 14px; margin-bottom: 18px; }
+    .btn {
+      display: inline-flex; align-items: center; gap: 10px;
+      padding: 14px 26px; border-radius: 12px; font-weight: 650; font-size: 0.98rem;
+      transition: transform 0.15s ease, box-shadow 0.15s ease, background 0.15s ease;
+      cursor: pointer; border: 1px solid transparent;
+    }
+    .btn-primary {
+      background: var(--brand); color: #061008;
+      box-shadow: 0 10px 30px rgba(59, 255, 83, 0.22);
+    }
+    .btn-primary:hover { transform: translateY(-2px); box-shadow: 0 14px 36px rgba(59, 255, 83, 0.34); }
+    .btn-secondary {
+      background: var(--surface-2); color: var(--text); border-color: var(--border);
+    }
+    .btn-secondary:hover { background: #1a2720; transform: translateY(-2px); }
+    .meta-note { color: var(--muted); font-size: 0.84rem; }
+
+    /* Bento Grid */
+    .section-title {
+      font-size: 1.55rem; font-weight: 700; letter-spacing: -0.02em;
+      margin: 56px 0 22px; text-align: center;
+    }
+    .grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+      gap: 16px;
+    }
+    .card {
+      background: linear-gradient(180deg, var(--surface-2), var(--surface));
+      border: 1px solid var(--border);
+      border-radius: 16px; padding: 22px;
+      transition: border-color 0.2s ease, transform 0.2s ease;
+    }
+    .card:hover { border-color: rgba(59, 255, 83, 0.45); transform: translateY(-2px); }
+    .card-head { display: flex; align-items: center; gap: 10px; margin-bottom: 10px; }
+    .card-icon {
+      width: 34px; height: 34px; border-radius: 10px;
+      background: var(--brand-dim); color: var(--brand);
+      display: grid; place-items: center; font-size: 1.05rem; font-weight: 700;
+    }
+    .card h3 { font-size: 1.05rem; font-weight: 700; }
+    .card p { color: var(--muted); font-size: 0.9rem; }
+
+    /* Release Notes Box */
+    .release-box {
+      margin-top: 48px; background: var(--surface); border: 1px solid var(--border);
+      border-radius: 16px; padding: 24px;
+    }
+    .release-box h3 { font-size: 1.05rem; margin-bottom: 8px; color: var(--brand); }
+    .release-box pre {
+      white-space: pre-wrap; font-family: inherit; color: var(--muted); font-size: 0.9rem;
+    }
+
+    footer {
+      text-align: center; padding: 48px 0 36px;
+      color: var(--muted); font-size: 0.86rem;
+      border-top: 1px solid rgba(32, 50, 39, 0.6); margin-top: 64px;
+    }
+    footer a { color: var(--brand); }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <nav>
+      <div class="logo"><span class="logo-glyph">✦</span> Wonder Widgets</div>
+      <div class="nav-links">
+        <a href="#addons">Addons</a>
+        <a href="https://github.com/Wonder-Warrior/Wonder-Widgets/releases" target="_blank" rel="noopener">Releases</a>
+        <a href="https://github.com/Wonder-Warrior/Wonder-Widgets" target="_blank" rel="noopener">GitHub ↗</a>
+      </div>
+    </nav>
+
+    <section class="hero">
+      <div class="badge"><span class="badge-dot"></span> <span id="ver-badge">Latest Release</span></div>
+      <h1>Your Desktop, <span>Alive.</span></h1>
+      <p class="subtitle">
+        A fast, zero-bloat modular widget suite for Windows — featuring Words in the Sky lyrics, real-time audio equalizer, music player, custom clocks, Stream Deck macros, universal Game Mode, and Discord RPC.
+      </p>
+      <div class="cta-row">
+        <a id="btn-installer" class="btn btn-primary" href="https://github.com/Wonder-Warrior/Wonder-Widgets/releases/latest">
+          ⬇ Download Installer (.exe)
+        </a>
+        <a id="btn-portable" class="btn btn-secondary" href="https://github.com/Wonder-Warrior/Wonder-Widgets/releases/latest">
+          📦 Portable (.zip)
+        </a>
+      </div>
+      <div class="meta-note" id="meta-note">Windows 10 / 11 (x64) • Built-in Auto-Updater • No Admin Required</div>
+    </section>
+
+    <h2 class="section-title" id="addons">7 Built-In Modular Addons</h2>
+    <div class="grid">
+      <div class="card">
+        <div class="card-head"><div class="card-icon">♪</div><h3>Words in the Sky Lyrics</h3></div>
+        <p>Synced lyrics floating naturally across your wallpaper with AI &amp; local word focus, Ghost Pop effects, curved word-to-word guide arcs, per-song timing offsets, and a live desktop zone painter.</p>
+      </div>
+      <div class="card">
+        <div class="card-head"><div class="card-icon">ılı</div><h3>Audio Equalizer</h3></div>
+        <p>Real-time WASAPI loopback visualizer with Mirrored Bars, Smooth Wave, Segmented LED, and Pulse Ring styles, per-app Whitelist/Blacklist filtering, and zero-CPU silence sleep.</p>
+      </div>
+      <div class="card">
+        <div class="card-head"><div class="card-icon">♫</div><h3>Music Player</h3></div>
+        <p>Sleek media overlay with dynamic album-art colors, spinning vinyl disc, beat-responsive Ghost Echo &amp; glow effects, and smooth song-change toast popups.</p>
+      </div>
+      <div class="card">
+        <div class="card-head"><div class="card-icon">◷</div><h3>Desktop Clock</h3></div>
+        <p>Curated lockscreen &amp; editorial clock presets, 1-click Google Fonts downloads, custom line ordering, soft glow, and shareable <code>.wwc</code> preset files.</p>
+      </div>
+      <div class="card">
+        <div class="card-head"><div class="card-icon">⌘</div><h3>Stream Deck</h3></div>
+        <p>Global keyboard &amp; mouse macro deck with smart window toggling (auto-maximized), per-app Spotify volume control, and sleek OSD flyouts.</p>
+      </div>
+      <div class="card">
+        <div class="card-head"><div class="card-icon">◈</div><h3>Universal Game Mode</h3></div>
+        <p>Automatically detects Direct3D/Vulkan and borderless fullscreen games to pause selected widgets for maximum FPS, then resumes them when you return.</p>
+      </div>
+      <div class="card">
+        <div class="card-head"><div class="card-icon">✦</div><h3>Discord RPC</h3></div>
+        <p>Customize every aspect of your Discord Rich Presence — activity type, details, state, images/GIFs, timers, party size, clickable buttons, and saved profiles.</p>
+      </div>
+    </div>
+
+    <div class="release-box" id="release-box" style="display:none;">
+      <h3 id="release-title">Latest Release Notes</h3>
+      <pre id="release-notes"></pre>
+    </div>
+
+    <footer>
+      Built by <a href="https://github.com/Wonder-Warrior" target="_blank" rel="noopener">Wonder-Warrior</a> •
+      Open Source on <a href="https://github.com/Wonder-Warrior/Wonder-Widgets" target="_blank" rel="noopener">GitHub</a>
+    </footer>
+  </div>
+
+  <script>
+    (async () => {
+      try {
+        const res = await fetch("https://api.github.com/repos/Wonder-Warrior/Wonder-Widgets/releases/latest");
+        if (!res.ok) return;
+        const rel = await res.json();
+        const tag = rel.tag_name || "";
+        if (tag) document.getElementById("ver-badge").textContent = `Latest Release ${tag}`;
+
+        const assets = Array.isArray(rel.assets) ? rel.assets : [];
+        const exe = assets.find(a => a.name && a.name.toLowerCase().endsWith(".exe"));
+        const zip = assets.find(a => a.name && a.name.toLowerCase().endsWith(".zip"));
+
+        if (exe && exe.browser_download_url) {
+          const btn = document.getElementById("btn-installer");
+          btn.href = exe.browser_download_url;
+          const mb = (exe.size / (1024 * 1024)).toFixed(1);
+          btn.textContent = `⬇ Download Installer (${tag} • ${mb} MB)`;
+        }
+        if (zip && zip.browser_download_url) {
+          const btn = document.getElementById("btn-portable");
+          btn.href = zip.browser_download_url;
+          const mb = (zip.size / (1024 * 1024)).toFixed(1);
+          btn.textContent = `📦 Portable ZIP (${mb} MB)`;
+        }
+        if (rel.published_at) {
+          const dt = new Date(rel.published_at).toLocaleDateString(undefined, { year: "numeric", month: "short", day: "numeric" });
+          document.getElementById("meta-note").textContent = `Windows 10 / 11 (x64) • Released ${dt} • Built-in Auto-Updater • No Admin Required`;
+        }
+        if (rel.body && rel.body.trim().length > 0) {
+          document.getElementById("release-title").textContent = `What's New in ${tag}`;
+          document.getElementById("release-notes").textContent = rel.body.trim();
+          document.getElementById("release-box").style.display = "block";
+        }
+      } catch (e) {}
+    })();
+  </script>
+</body>
+</html>

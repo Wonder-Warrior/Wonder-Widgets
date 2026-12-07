@@ -8,7 +8,6 @@
     <AssemblyName>WonderWidgets</AssemblyName>
     <RootNamespace>WonderWidgets.Host</RootNamespace>
     <ApplicationIcon>app.ico</ApplicationIcon>
-    <Version>2.3.0</Version>
     <ApplicationHighDpiMode>PerMonitorV2</ApplicationHighDpiMode>
     <ServerGarbageCollection>false</ServerGarbageCollection>
     <ConcurrentGarbageCollection>false</ConcurrentGarbageCollection>

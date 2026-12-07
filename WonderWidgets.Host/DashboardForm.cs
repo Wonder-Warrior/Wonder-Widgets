@@ -10,10 +10,12 @@ namespace WonderWidgets.Host;
 /// </summary>
 public sealed class DashboardForm : Form
 {
-    public const string AppVersion = "2.4.0";
+    public static string AppVersion => UpdateChecker.CurrentVersion;
 
     private readonly AddonManager _manager;
     private readonly Action _exitAppAction;
+    private UpdateInfo? _latestUpdate;
+    private bool _checkingUpdate;
     private readonly Icon _bigIcon;
     private readonly Icon _smallIcon;
     private readonly Panel _contentHost;
@@ -136,6 +138,100 @@ public sealed class DashboardForm : Form
         };
 
         SelectView(string.IsNullOrEmpty(initialAddonId) ? "home" : initialAddonId);
+        _ = RunUpdateCheckAsync(silent: true);
+    }
+
+    private async Task RunUpdateCheckAsync(bool silent, Label? statusLabel = null, WonderButton? installBtn = null)
+    {
+        if (_checkingUpdate) return;
+        _checkingUpdate = true;
+        if (statusLabel != null && !statusLabel.IsDisposed)
+        {
+            statusLabel.Text = "Checking GitHub for updates...";
+            statusLabel.ForeColor = WonderTheme.TextMuted;
+        }
+
+        var info = await UpdateChecker.CheckAsync();
+        _latestUpdate = info;
+        _checkingUpdate = false;
+
+        if (IsDisposed || !IsHandleCreated) return;
+        try
+        {
+            BeginInvoke(() =>
+            {
+                if (IsDisposed) return;
+                if (statusLabel != null && !statusLabel.IsDisposed)
+                {
+                    if (!string.IsNullOrEmpty(info.ErrorMessage))
+                    {
+                        statusLabel.Text = info.ErrorMessage;
+                        statusLabel.ForeColor = WonderTheme.TextMuted;
+                    }
+                    else if (info.UpdateAvailable)
+                    {
+                        statusLabel.Text = $"Update available: v{info.LatestVersion} (current: v{info.CurrentVersion})";
+                        statusLabel.ForeColor = WonderTheme.Brand400;
+                    }
+                    else
+                    {
+                        statusLabel.Text = $"You're up to date (v{info.CurrentVersion})";
+                        statusLabel.ForeColor = WonderTheme.Brand400;
+                    }
+                }
+                if (installBtn != null && !installBtn.IsDisposed)
+                    installBtn.Visible = info.UpdateAvailable;
+
+                if (silent && info.UpdateAvailable && _currentViewId == "home")
+                    SelectView("home", preserveScroll: true);
+            });
+        }
+        catch { }
+    }
+
+    private async Task DownloadAndInstallUpdateAsync(UpdateInfo info, Label? statusLabel, WonderButton? btn)
+    {
+        if (string.IsNullOrWhiteSpace(info.InstallerDownloadUrl))
+        {
+            try { Process.Start(new ProcessStartInfo(info.ReleaseUrl) { UseShellExecute = true }); } catch { }
+            return;
+        }
+
+        if (btn != null && !btn.IsDisposed) btn.Enabled = false;
+        try
+        {
+            var prog = new Progress<int>(pct =>
+            {
+                if (statusLabel != null && !statusLabel.IsDisposed)
+                    statusLabel.Text = $"Downloading v{info.LatestVersion}... {pct}%";
+            });
+            if (statusLabel != null && !statusLabel.IsDisposed)
+                statusLabel.Text = $"Downloading v{info.LatestVersion}...";
+
+            string? path = await UpdateChecker.DownloadInstallerAsync(info, prog);
+            if (!string.IsNullOrEmpty(path) && File.Exists(path))
+            {
+                if (statusLabel != null && !statusLabel.IsDisposed)
+                    statusLabel.Text = "Launching updater...";
+                UpdateChecker.LaunchInstallerAndExit(path, _exitAppAction);
+            }
+            else
+            {
+                if (statusLabel != null && !statusLabel.IsDisposed)
+                    statusLabel.Text = "Download failed — opening release page...";
+                try { Process.Start(new ProcessStartInfo(info.ReleaseUrl) { UseShellExecute = true }); } catch { }
+            }
+        }
+        catch
+        {
+            if (statusLabel != null && !statusLabel.IsDisposed)
+                statusLabel.Text = "Download failed — opening release page...";
+            try { Process.Start(new ProcessStartInfo(info.ReleaseUrl) { UseShellExecute = true }); } catch { }
+        }
+        finally
+        {
+            if (btn != null && !btn.IsDisposed) btn.Enabled = true;
+        }
     }
 
     private int GetContentWidth()
@@ -321,6 +417,33 @@ public sealed class DashboardForm : Form
         var scroll = new WonderScrollPanel { Dock = DockStyle.Fill };
         var cards = new List<Control>();
 
+        if (_latestUpdate is { UpdateAvailable: true } upd)
+        {
+            var banner = new WonderCard("", cw, 64);
+            var bLbl = new Label
+            {
+                Text = $"✦  Wonder Widgets v{upd.LatestVersion} is available!",
+                Location = new Point(20, 14),
+                AutoSize = true,
+                ForeColor = WonderTheme.Brand400,
+                BackColor = Color.Transparent,
+                Font = WonderTheme.FontTitle
+            };
+            var bSub = new Label
+            {
+                Text = $"You are currently on v{upd.CurrentVersion}. Click to update without losing your settings.",
+                Location = new Point(20, 38),
+                AutoSize = true,
+                ForeColor = WonderTheme.TextMuted,
+                BackColor = Color.Transparent,
+                Font = WonderTheme.FontSmall
+            };
+            var btnUpd = new WonderButton("Download & Install", 150, 32, primary: true) { Location = new Point(cw - 168, 16) };
+            btnUpd.Click += (_, _) => _ = DownloadAndInstallUpdateAsync(upd, bSub, btnUpd);
+            banner.Controls.AddRange([bLbl, bSub, btnUpd]);
+            cards.Add(banner);
+        }
+
         for (int i = 0; i < _manager.Addons.Count; i++)
         {
             var addon = _manager.Addons[i];
@@ -380,8 +503,8 @@ public sealed class DashboardForm : Form
         var scroll = new WonderScrollPanel { Dock = DockStyle.Fill };
         var cards = new List<Control>();
 
-        // Overview card
-        var cVer = new WonderCard("Wonder Widgets Status", cw, 98);
+        // Overview & Updates card
+        var cVer = new WonderCard("Wonder Widgets Status & Updates", cw, 134);
         cVer.Controls.Add(new Label
         {
             Text = $"Version {AppVersion}   •   {_manager.Addons.Count} Addon(s) Installed   •   {_manager.Addons.Count(a => a.IsRunning)} Active",
@@ -400,7 +523,43 @@ public sealed class DashboardForm : Form
             BackColor = Color.Transparent,
             Font = WonderTheme.FontSmall
         };
-        cVer.Controls.Add(_uptimeLabel);
+
+        string initUpdText = _latestUpdate == null
+            ? "Click 'Check for Updates' to check GitHub Releases."
+            : (!string.IsNullOrEmpty(_latestUpdate.ErrorMessage)
+                ? _latestUpdate.ErrorMessage
+                : (_latestUpdate.UpdateAvailable
+                    ? $"Update available: v{_latestUpdate.LatestVersion} (current: v{_latestUpdate.CurrentVersion})"
+                    : $"You're up to date (v{_latestUpdate.CurrentVersion})"));
+
+        var lblUpd = new Label
+        {
+            Text = initUpdText,
+            Location = new Point(18, 96),
+            Size = new Size(cw - 320, 22),
+            ForeColor = _latestUpdate is { UpdateAvailable: true } ? WonderTheme.Brand400 : WonderTheme.TextMuted,
+            BackColor = Color.Transparent,
+            Font = WonderTheme.FontSmall
+        };
+
+        var btnInstallUpd = new WonderButton("Download & Install", 146, 32, primary: true)
+        {
+            Location = new Point(cw - 318, 88),
+            Visible = _latestUpdate is { UpdateAvailable: true }
+        };
+        btnInstallUpd.Click += (_, _) =>
+        {
+            if (_latestUpdate != null)
+                _ = DownloadAndInstallUpdateAsync(_latestUpdate, lblUpd, btnInstallUpd);
+        };
+
+        var btnCheckUpd = new WonderButton("Check for Updates", 146, 32)
+        {
+            Location = new Point(cw - 164, 88)
+        };
+        btnCheckUpd.Click += (_, _) => _ = RunUpdateCheckAsync(silent: false, statusLabel: lblUpd, installBtn: btnInstallUpd);
+
+        cVer.Controls.AddRange([_uptimeLabel, lblUpd, btnInstallUpd, btnCheckUpd]);
         cards.Add(cVer);
 
         // Live Performance Graphs
