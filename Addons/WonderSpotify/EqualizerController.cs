@@ -917,7 +917,6 @@ internal sealed class EqualizerController : IDisposable
 
     public void AppendSettingsCards(List<Control> cards, int cw, WonderScrollPanel scroll, Action<bool> rebuildExternal)
     {
-        int cw = Math.Max(580, contentWidth);
         int innerW = cw - 36;
         int colGap = 14;
         int colW = (innerW - colGap * 2) / 3;
