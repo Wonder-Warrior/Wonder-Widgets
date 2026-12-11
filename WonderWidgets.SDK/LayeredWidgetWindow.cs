@@ -145,6 +145,17 @@ public sealed unsafe class LayeredWidgetWindow : Form
         };
         Win32.UpdateLayeredWindow(Handle, hdcScreen, ref ptDst, ref size, _hdcMem, ref ptSrc, 0, ref blend, Win32.ULW_ALPHA);
         Win32.ReleaseDC(IntPtr.Zero, hdcScreen);
+
+        if (MasterOpacity == 0)
+            ReleaseSurface();
+    }
+
+    /// <summary>Releases the backing GDI DIB surface when hidden so DWM and process memory stay minimal.</summary>
+    public void ReleaseSurface()
+    {
+        DisposeSurface();
+        _surfW = 0;
+        _surfH = 0;
     }
 
     public void Redraw()

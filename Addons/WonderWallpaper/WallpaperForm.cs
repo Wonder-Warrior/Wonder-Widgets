@@ -1,0 +1,727 @@
+using System.Diagnostics;
+using System.Drawing;
+using System.Globalization;
+using System.IO;
+using System.Runtime.InteropServices;
+using System.Security.Cryptography;
+using System.Text;
+using System.Windows.Forms;
+
+namespace WonderWallpaperAddon;
+
+public sealed class WallpaperForm : Form
+{
+    private const int WS_EX_TRANSPARENT = 0x20;
+    private const int WS_EX_TOOLWINDOW = 0x80;
+    private const int WS_EX_NOACTIVATE = 0x08000000;
+    private const int WM_WINDOWPOSCHANGING = 0x0046;
+    private static readonly IntPtr HWND_BOTTOM = new(1);
+    private const uint SWP_NOSIZE = 0x0001;
+    private const uint SWP_NOMOVE = 0x0002;
+    private const uint SWP_NOACTIVATE = 0x0010;
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    private static extern bool SystemParametersInfo(int uAction, int uParam, string lpvParam, int fuWinIni);
+
+    private const int SPI_SETDESKWALLPAPER = 0x0014;
+    private const int SPIF_UPDATEINIFILE = 0x01;
+    private const int SPIF_SENDCHANGE = 0x02;
+
+    [DllImport("kernel32.dll")]
+    private static extern bool SetProcessWorkingSetSize(IntPtr hProcess, IntPtr dwMinimumWorkingSetSize, IntPtr dwMaximumWorkingSetSize);
+
+    [DllImport("user32.dll")]
+    private static extern bool SetWindowPos(IntPtr hWnd, IntPtr hWndInsertAfter, int X, int Y, int cx, int cy, uint uFlags);
+
+    [DllImport("user32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+    private static extern IntPtr FindWindow(string? lpClassName, string? lpWindowName);
+
+    [DllImport("user32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+    private static extern IntPtr FindWindowEx(IntPtr hwndParent, IntPtr hwndChildAfter, string? lpszClass, string? lpszWindow);
+
+    [DllImport("user32.dll")]
+    private static extern IntPtr SetParent(IntPtr hWndChild, IntPtr hWndNewParent);
+
+    [DllImport("user32.dll")]
+    private static extern IntPtr SendMessageTimeout(IntPtr hWnd, uint Msg, IntPtr wParam, IntPtr lParam, uint fuFlags, uint uTimeout, out IntPtr lpdwResult);
+
+    private delegate bool EnumWindowsProc(IntPtr hwnd, IntPtr lParam);
+
+    [DllImport("user32.dll")]
+    private static extern bool EnumWindows(EnumWindowsProc lpEnumFunc, IntPtr lParam);
+
+    [DllImport("user32.dll")]
+    private static extern IntPtr GetForegroundWindow();
+
+    [DllImport("user32.dll")]
+    private static extern bool IsZoomed(IntPtr hWnd);
+
+    [DllImport("user32.dll")]
+    private static extern bool GetWindowRect(IntPtr hWnd, out RECT lpRect);
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct RECT { public int Left, Top, Right, Bottom; }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct WINDOWPOS
+    {
+        public IntPtr hwnd;
+        public IntPtr hwndInsertAfter;
+        public int x, y, cx, cy;
+        public uint flags;
+    }
+
+    // Native Windows Media Foundation MFPlay (hardware DXVA/EVR, minimal iGPU & RAM)
+    [DllImport("mfplay.dll", ExactSpelling = true, CharSet = CharSet.Unicode)]
+    private static extern int MFPCreateMediaPlayer(
+        string? pwszURL,
+        [MarshalAs(UnmanagedType.Bool)] bool fStartPlayback,
+        uint creationOptions,
+        IMFPMediaPlayerCallback? pCallback,
+        IntPtr hWnd,
+        out IMFPMediaPlayer ppMediaPlayer);
+
+    private const int MFP_EVENT_TYPE_MEDIAITEM_SET = 6;
+    private const int MFP_EVENT_TYPE_PLAYBACK_ENDED = 11;
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct MFP_EVENT_HEADER
+    {
+        public int eEventType;
+        public int hrEvent;
+        public IntPtr pMediaPlayer;
+        public int eState;
+        public IntPtr pPropertyStore;
+    }
+
+    [StructLayout(LayoutKind.Explicit, Size = 24)]
+    private struct PropVariant
+    {
+        [FieldOffset(0)] public ushort vt;
+        [FieldOffset(8)] public long hVal;
+    }
+
+    [ComImport, Guid("766C8FFB-5FDB-4fea-A28D-B912996F51BD"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    private interface IMFPMediaPlayerCallback
+    {
+        [PreserveSig]
+        void OnMediaPlayerEvent(ref MFP_EVENT_HEADER pEventHeader);
+    }
+
+    [ComImport, Guid("A714590A-58AF-430a-85BF-44F5EC838D85"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    private interface IMFPMediaPlayer
+    {
+        [PreserveSig] int Play();
+        [PreserveSig] int Pause();
+        [PreserveSig] int Stop();
+        [PreserveSig] int FrameStep();
+        [PreserveSig] int SetPosition(ref Guid guidPositionType, ref PropVariant pvPositionValue);
+        [PreserveSig] int GetPosition(ref Guid guidPositionType, out PropVariant pvPositionValue);
+        [PreserveSig] int GetDuration(ref Guid guidPositionType, out PropVariant pvDurationValue);
+        [PreserveSig] int SetRate(float flRate);
+        [PreserveSig] int GetRate(out float pflRate);
+        [PreserveSig] int GetSupportedRates([MarshalAs(UnmanagedType.Bool)] bool fForwardDirection, out float pflSlowestRate, out float pflFastestRate);
+        [PreserveSig] int GetState(out int peState);
+        [PreserveSig] int CreateMediaItemFromURL([MarshalAs(UnmanagedType.LPWStr)] string pwszURL, [MarshalAs(UnmanagedType.Bool)] bool fSync, IntPtr dwUserData, out IntPtr ppMediaItem);
+        [PreserveSig] int CreateMediaItemFromObject([MarshalAs(UnmanagedType.IUnknown)] object pIUnknownObj, [MarshalAs(UnmanagedType.Bool)] bool fSync, IntPtr dwUserData, out IntPtr ppMediaItem);
+        [PreserveSig] int SetMediaItem(IntPtr pMediaItem);
+        [PreserveSig] int ClearMediaItem();
+        [PreserveSig] int GetMediaItem(out IntPtr ppMediaItem);
+        [PreserveSig] int GetVolume(out float pflVolume);
+        [PreserveSig] int SetVolume(float flVolume);
+        [PreserveSig] int GetBalance(out float pflBalance);
+        [PreserveSig] int SetBalance(float flBalance);
+        [PreserveSig] int GetMute([MarshalAs(UnmanagedType.Bool)] out bool pfMute);
+        [PreserveSig] int SetMute([MarshalAs(UnmanagedType.Bool)] bool fMute);
+        [PreserveSig] int GetNativeVideoSize(out Size pszVideo, out Size pszARVideo);
+        [PreserveSig] int GetIdealVideoSize(out Size pszMin, out Size pszMax);
+        [PreserveSig] int SetVideoSourceRect(ref RECT pnrcSource);
+        [PreserveSig] int GetVideoSourceRect(out RECT pnrcSource);
+        [PreserveSig] int SetAspectRatioMode(uint dwAspectRatioMode);
+        [PreserveSig] int GetAspectRatioMode(out uint pdwAspectRatioMode);
+        [PreserveSig] int GetVideoWindow(out IntPtr phwndVideo);
+        [PreserveSig] int UpdateVideo();
+        [PreserveSig] int SetBorderColor(uint Clr);
+        [PreserveSig] int GetBorderColor(out uint pClr);
+        [PreserveSig] int InsertEffect([MarshalAs(UnmanagedType.IUnknown)] object pEffect, [MarshalAs(UnmanagedType.Bool)] bool fOptional);
+        [PreserveSig] int RemoveEffect([MarshalAs(UnmanagedType.IUnknown)] object pEffect);
+        [PreserveSig] int RemoveAllEffects();
+        [PreserveSig] int Shutdown();
+    }
+
+    private sealed class PlayerCallback(WallpaperForm owner) : IMFPMediaPlayerCallback
+    {
+        public void OnMediaPlayerEvent(ref MFP_EVENT_HEADER pEventHeader)
+        {
+            int evt = pEventHeader.eEventType;
+            if (evt == MFP_EVENT_TYPE_MEDIAITEM_SET)
+            {
+                try
+                {
+                    if (!owner.IsDisposed && owner.IsHandleCreated)
+                        owner.BeginInvoke(owner.OnMediaItemReady);
+                }
+                catch { }
+            }
+            else if (evt == MFP_EVENT_TYPE_PLAYBACK_ENDED)
+            {
+                try
+                {
+                    if (!owner.IsDisposed && owner.IsHandleCreated)
+                        owner.BeginInvoke(owner.LoopVideo);
+                }
+                catch { }
+            }
+        }
+    }
+
+    private WonderWallpaperConfig _cfg;
+    private readonly Action<string>? _statusCallback;
+    private readonly System.Windows.Forms.Timer _pauseCheckTimer;
+    private bool _pausedByFullscreen;
+    private bool _lastSpanAllMonitors;
+    private bool _attachedToDesktop;
+
+    private IMFPMediaPlayer? _player;
+    private PlayerCallback? _callback;
+    private bool _mediaReady;
+    private string _activePlaybackPath = "";
+    private string _activeBakeKey = "";
+
+    private readonly object _bakeLock = new();
+    private CancellationTokenSource? _bakeCts;
+    private Process? _activeFfmpegProc;
+
+    public WallpaperForm(WonderWallpaperConfig cfg, Action<string>? statusCallback = null)
+    {
+        _cfg = cfg;
+        _statusCallback = statusCallback;
+        _lastSpanAllMonitors = cfg.SpanAllMonitors;
+        FormBorderStyle = FormBorderStyle.None;
+        ShowInTaskbar = false;
+        StartPosition = FormStartPosition.Manual;
+        BackColor = Color.Black;
+
+        ApplyBounds();
+
+        _pauseCheckTimer = new System.Windows.Forms.Timer { Interval = 1200 };
+        _pauseCheckTimer.Tick += (_, _) => CheckFullscreenPause();
+    }
+
+    protected override CreateParams CreateParams
+    {
+        get
+        {
+            var cp = base.CreateParams;
+            cp.ExStyle |= WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE;
+            return cp;
+        }
+    }
+
+    protected override bool ShowWithoutActivation => true;
+
+    protected override void OnShown(EventArgs e)
+    {
+        base.OnShown(e);
+        AttachBelowEverything();
+        _ = PrepareAndPlayAsync(forceSyncWallpaper: _cfg.SyncWindowsWallpaper);
+        _pauseCheckTimer.Start();
+    }
+
+    protected override void OnResize(EventArgs e)
+    {
+        base.OnResize(e);
+        try { _player?.UpdateVideo(); } catch { }
+    }
+
+    protected override void WndProc(ref Message m)
+    {
+        if (!_attachedToDesktop && m.Msg == WM_WINDOWPOSCHANGING)
+        {
+            var pos = Marshal.PtrToStructure<WINDOWPOS>(m.LParam);
+            pos.hwndInsertAfter = HWND_BOTTOM;
+            Marshal.StructureToPtr(pos, m.LParam, false);
+        }
+        base.WndProc(ref m);
+    }
+
+    private void ReportStatus(string text)
+    {
+        try { _statusCallback?.Invoke(text); } catch { }
+    }
+
+    /// <summary>Instant update for playback speed or mute without re-encoding.</summary>
+    public void UpdatePlaybackOnly(WonderWallpaperConfig cfg)
+    {
+        _cfg = cfg;
+        ApplyLivePlayerSettings();
+    }
+
+    /// <summary>Full config update (video changed, edits committed, toggles changed).</summary>
+    public void UpdateConfig(WonderWallpaperConfig cfg, bool forceSyncWallpaper = false)
+    {
+        _cfg = cfg;
+        if (_lastSpanAllMonitors != cfg.SpanAllMonitors)
+        {
+            _lastSpanAllMonitors = cfg.SpanAllMonitors;
+            ApplyBounds();
+            PinToBottom();
+            try { _player?.UpdateVideo(); } catch { }
+        }
+
+        ApplyLivePlayerSettings();
+        _ = PrepareAndPlayAsync(forceSyncWallpaper: forceSyncWallpaper || cfg.SyncWindowsWallpaper);
+    }
+
+    private void ApplyLivePlayerSettings()
+    {
+        if (_player == null || !_mediaReady) return;
+        try
+        {
+            _player.SetMute(_cfg.VideoMuted);
+            float rate = Math.Clamp(_cfg.Speed, 0.2f, 2.5f);
+            if (_player.GetSupportedRates(true, out float minRate, out float maxRate) == 0 && maxRate > 0)
+            {
+                rate = Math.Clamp(rate, Math.Max(0.1f, minRate), maxRate);
+            }
+            _player.SetRate(rate);
+            _player.SetAspectRatioMode(0);
+            _player.UpdateVideo();
+        }
+        catch { }
+    }
+
+    private void OnMediaItemReady()
+    {
+        if (IsDisposed || _player == null) return;
+        _mediaReady = true;
+        ApplyLivePlayerSettings();
+        try
+        {
+            if (_pausedByFullscreen) _player.Pause();
+            else _player.Play();
+        }
+        catch { }
+    }
+
+    private void ApplyBounds()
+    {
+        var screenBounds = _cfg.SpanAllMonitors
+            ? SystemInformation.VirtualScreen
+            : (Screen.PrimaryScreen?.Bounds ?? new Rectangle(0, 0, 1920, 1080));
+
+        if (_attachedToDesktop)
+        {
+            var vs = SystemInformation.VirtualScreen;
+            Bounds = new Rectangle(
+                screenBounds.X - vs.X,
+                screenBounds.Y - vs.Y,
+                screenBounds.Width,
+                screenBounds.Height);
+        }
+        else
+        {
+            Bounds = screenBounds;
+        }
+    }
+
+    private void PinToBottom()
+    {
+        if (!_attachedToDesktop && IsHandleCreated)
+            SetWindowPos(Handle, HWND_BOTTOM, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+    }
+
+    private void AttachBelowEverything()
+    {
+        try
+        {
+            IntPtr progman = FindWindow("Progman", null);
+            if (progman != IntPtr.Zero)
+            {
+                SendMessageTimeout(progman, 0x052C, (IntPtr)0xD, (IntPtr)0x1, 0x0000, 1000, out _);
+
+                // Windows 11 24H2+: WorkerW is a direct child of Progman (behind SHELLDLL_DefView)
+                IntPtr workerW = FindWindowEx(progman, IntPtr.Zero, "WorkerW", null);
+
+                // Windows 10 / Windows 11 23H2 fallback: WorkerW is a top-level sibling after the window hosting SHELLDLL_DefView
+                if (workerW == IntPtr.Zero)
+                {
+                    EnumWindows((topHandle, _) =>
+                    {
+                        IntPtr shell = FindWindowEx(topHandle, IntPtr.Zero, "SHELLDLL_DefView", null);
+                        if (shell != IntPtr.Zero)
+                        {
+                            workerW = FindWindowEx(IntPtr.Zero, topHandle, "WorkerW", null);
+                            return false;
+                        }
+                        return true;
+                    }, IntPtr.Zero);
+                }
+
+                if (workerW != IntPtr.Zero)
+                {
+                    SetParent(Handle, workerW);
+                    _attachedToDesktop = true;
+                    ApplyBounds();
+                    return;
+                }
+            }
+        }
+        catch { }
+        _attachedToDesktop = false;
+        PinToBottom();
+    }
+
+    private void CancelActiveBake()
+    {
+        lock (_bakeLock)
+        {
+            if (_bakeCts != null)
+            {
+                try { _bakeCts.Cancel(); } catch { }
+                try { _bakeCts.Dispose(); } catch { }
+                _bakeCts = null;
+            }
+            if (_activeFfmpegProc != null)
+            {
+                try
+                {
+                    if (!_activeFfmpegProc.HasExited)
+                        _activeFfmpegProc.Kill(entireProcessTree: true);
+                }
+                catch { }
+                _activeFfmpegProc = null;
+            }
+        }
+    }
+
+    private async Task PrepareAndPlayAsync(bool forceSyncWallpaper)
+    {
+        if (string.IsNullOrWhiteSpace(_cfg.VideoPath) || !File.Exists(_cfg.VideoPath))
+        {
+            CancelActiveBake();
+            ReleasePlayer();
+            ReportStatus("No video selected");
+            return;
+        }
+
+        bool needsBake = _cfg.Resolution != "Native"
+            || _cfg.FrameRate != "Native"
+            || _cfg.Brightness != 100
+            || _cfg.Contrast != 100
+            || _cfg.Saturation != 100;
+
+        string targetPath = _cfg.VideoPath;
+        string bakeKey = needsBake
+            ? $"v2|{_cfg.VideoPath}|{_cfg.Resolution}|{_cfg.FrameRate}|{_cfg.Brightness}|{_cfg.Contrast}|{_cfg.Saturation}"
+            : _cfg.VideoPath;
+
+        if (needsBake)
+        {
+            string hash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(bakeKey)))[..16];
+            string cacheDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "WonderWidgets", "wallpaper_cache");
+            Directory.CreateDirectory(cacheDir);
+            string cachedPath = Path.Combine(cacheDir, $"wp_{hash}.mp4");
+
+            if (File.Exists(cachedPath) && new FileInfo(cachedPath).Length > 1024)
+            {
+                CancelActiveBake();
+                targetPath = cachedPath;
+            }
+            else
+            {
+                // Play original while encoding if nothing is currently playing
+                if (string.IsNullOrEmpty(_activePlaybackPath))
+                    StartNativePlayer(_cfg.VideoPath);
+
+                CancelActiveBake();
+                CancellationToken ct;
+                lock (_bakeLock)
+                {
+                    _bakeCts = new CancellationTokenSource();
+                    ct = _bakeCts.Token;
+                }
+
+                ReportStatus("Applying edits...");
+                bool ok = await BakeVideoWithFfmpegAsync(_cfg.VideoPath, cachedPath, ct);
+                if (ct.IsCancellationRequested || IsDisposed) return;
+
+                if (ok && File.Exists(cachedPath))
+                {
+                    targetPath = cachedPath;
+                    PruneCache(cacheDir, keepPath: cachedPath, maxFiles: 3);
+                }
+                else
+                {
+                    ReportStatus("Edit failed (check ffmpeg)");
+                    return;
+                }
+            }
+        }
+        else
+        {
+            CancelActiveBake();
+        }
+
+        if (IsDisposed) return;
+
+        bool pathChanged = !string.Equals(_activePlaybackPath, targetPath, StringComparison.OrdinalIgnoreCase);
+        if (pathChanged)
+        {
+            StartNativePlayer(targetPath);
+        }
+
+        _activeBakeKey = bakeKey;
+        ReportStatus(_pausedByFullscreen
+            ? "Paused (covered by app)"
+            : $"Playing • {_cfg.Resolution} • {_cfg.FrameRate}");
+
+        if (_cfg.SyncWindowsWallpaper && (pathChanged || forceSyncWallpaper))
+        {
+            string frameSrc = targetPath;
+            _ = Task.Run(() => ExtractFirstFrameToWindowsWallpaper(frameSrc));
+        }
+    }
+
+    private void StartNativePlayer(string path)
+    {
+        if (IsDisposed || !IsHandleCreated) return;
+        ReleasePlayer();
+
+        try
+        {
+            _callback = new PlayerCallback(this);
+            _mediaReady = false;
+            int hr = MFPCreateMediaPlayer(path, !_pausedByFullscreen, 0, _callback, Handle, out _player);
+            if (hr == 0 && _player != null)
+            {
+                _activePlaybackPath = path;
+            }
+        }
+        catch { }
+    }
+
+    private void LoopVideo()
+    {
+        if (_player == null || _pausedByFullscreen || !_mediaReady) return;
+        try
+        {
+            Guid empty = Guid.Empty;
+            var pv = new PropVariant { vt = 20, hVal = 0 }; // VT_I8 = 20, 0 100ns units
+            _player.SetPosition(ref empty, ref pv);
+            _player.Play();
+        }
+        catch { }
+    }
+
+    private void ReleasePlayer()
+    {
+        _mediaReady = false;
+        if (_player != null)
+        {
+            try { _player.Shutdown(); } catch { }
+            try { Marshal.ReleaseComObject(_player); } catch { }
+            _player = null;
+        }
+        _callback = null;
+        _activePlaybackPath = "";
+    }
+
+    private async Task<bool> BakeVideoWithFfmpegAsync(string inputPath, string outputPath, CancellationToken ct)
+    {
+        string tempOut = outputPath + ".tmp.mp4";
+        try
+        {
+            var filters = new List<string>();
+            string extraFpsFlag = "";
+            // Apply FPS reduction FIRST so scale and color filters process fewer frames
+            if (_cfg.FrameRate is "60 FPS" or "30 FPS" or "24 FPS" or "15 FPS")
+            {
+                int fps = int.Parse(_cfg.FrameRate.Split(' ')[0]);
+                filters.Add($"fps={fps}");
+            }
+            else
+            {
+                // Cap runaway 120/144fps sources to 60fps during bake so H.264 Level 4.2 DXVA never stalls
+                extraFpsFlag = "-fpsmax 60";
+            }
+
+            if (_cfg.Resolution is "1080p" or "720p" or "540p")
+            {
+                int h = _cfg.Resolution switch { "1080p" => 1080, "720p" => 720, _ => 540 };
+                filters.Add($"scale=-2:{h}");
+            }
+
+            if (_cfg.Contrast != 100)
+            {
+                double c = (_cfg.Contrast - 100) / 100.0;
+                if (c > 0)
+                {
+                    double y1 = Math.Clamp(0.15 - 0.09 * c, 0.02, 0.15);
+                    double y2 = Math.Clamp(0.50 + 0.18 * c, 0.50, 0.72);
+                    double y3 = Math.Clamp(0.85 + 0.12 * c, 0.85, 0.98);
+                    filters.Add(string.Format(CultureInfo.InvariantCulture,
+                        "curves=all='0/0 0.15/{0:0.###} 0.5/{1:0.###} 0.85/{2:0.###} 1/1'", y1, y2, y3));
+                }
+                else
+                {
+                    double lift = Math.Clamp(-c * 0.24, 0.0, 0.22);
+                    filters.Add(string.Format(CultureInfo.InvariantCulture,
+                        "curves=all='0/{0:0.###} 0.5/0.5 1/{1:0.###}'", lift, 1.0 - lift));
+                }
+            }
+
+            if (_cfg.Brightness != 100 || _cfg.Saturation != 100)
+            {
+                double b = Math.Clamp((_cfg.Brightness - 100) / 150.0, -0.6, 0.6);
+                double s = Math.Clamp(_cfg.Saturation / 100.0, 0.0, 2.5);
+                filters.Add(string.Format(CultureInfo.InvariantCulture,
+                    "eq=brightness={0:0.###}:saturation={1:0.###}", b, s));
+            }
+
+            string vf = filters.Count > 0 ? $"-vf \"{string.Join(",", filters)}\"" : "";
+            string args = $"-y -loglevel quiet -nostats -i \"{inputPath}\" {vf} {extraFpsFlag} -c:v libx264 -preset veryfast -crf 24 -maxrate 10M -bufsize 20M -profile:v main -level 4.2 -pix_fmt yuv420p -movflags +faststart -c:a copy \"{tempOut}\"";
+
+            using var proc = new Process
+            {
+                StartInfo = new ProcessStartInfo
+                {
+                    FileName = "ffmpeg",
+                    Arguments = args,
+                    UseShellExecute = false,
+                    CreateNoWindow = true
+                }
+            };
+
+            lock (_bakeLock)
+            {
+                if (ct.IsCancellationRequested) return false;
+                _activeFfmpegProc = proc;
+            }
+
+            proc.Start();
+            await proc.WaitForExitAsync(ct);
+
+            lock (_bakeLock)
+            {
+                if (ReferenceEquals(_activeFfmpegProc, proc))
+                    _activeFfmpegProc = null;
+            }
+
+            if (!ct.IsCancellationRequested && proc.ExitCode == 0 && File.Exists(tempOut) && new FileInfo(tempOut).Length > 1024)
+            {
+                File.Move(tempOut, outputPath, overwrite: true);
+                return true;
+            }
+        }
+        catch { }
+        finally
+        {
+            try { if (File.Exists(tempOut)) File.Delete(tempOut); } catch { }
+        }
+        return false;
+    }
+
+    private static void PruneCache(string cacheDir, string keepPath, int maxFiles)
+    {
+        try
+        {
+            var files = new DirectoryInfo(cacheDir)
+                .GetFiles("wp_*.mp4")
+                .Where(f => !string.Equals(f.FullName, keepPath, StringComparison.OrdinalIgnoreCase))
+                .OrderByDescending(f => f.LastWriteTimeUtc)
+                .Skip(Math.Max(0, maxFiles - 1))
+                .ToList();
+            foreach (var f in files)
+            {
+                try { f.Delete(); } catch { }
+            }
+        }
+        catch { }
+    }
+
+    private void ExtractFirstFrameToWindowsWallpaper(string videoPath)
+    {
+        try
+        {
+            string dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "WonderWidgets");
+            Directory.CreateDirectory(dir);
+            string outPath = Path.Combine(dir, "live_wallpaper_frame.bmp");
+
+            using var proc = new Process
+            {
+                StartInfo = new ProcessStartInfo
+                {
+                    FileName = "ffmpeg",
+                    Arguments = $"-y -loglevel quiet -nostats -i \"{videoPath}\" -vframes 1 \"{outPath}\"",
+                    UseShellExecute = false,
+                    CreateNoWindow = true
+                }
+            };
+            proc.Start();
+            proc.WaitForExit(5000);
+
+            if (File.Exists(outPath))
+                SystemParametersInfo(SPI_SETDESKWALLPAPER, 0, outPath, SPIF_UPDATEINIFILE | SPIF_SENDCHANGE);
+        }
+        catch { }
+    }
+
+    private void CheckFullscreenPause()
+    {
+        PinToBottom();
+        bool prevPaused = _pausedByFullscreen;
+        if (!_cfg.PauseWhenCovered)
+        {
+            _pausedByFullscreen = false;
+        }
+        else
+        {
+            IntPtr fg = GetForegroundWindow();
+            if (fg == IntPtr.Zero || fg == Handle)
+            {
+                _pausedByFullscreen = false;
+            }
+            else if (IsZoomed(fg))
+            {
+                _pausedByFullscreen = true;
+            }
+            else if (GetWindowRect(fg, out var r))
+            {
+                var scr = Screen.FromHandle(fg).Bounds;
+                _pausedByFullscreen = (r.Right - r.Left) >= scr.Width - 4 && (r.Bottom - r.Top) >= scr.Height - 4;
+            }
+        }
+
+        if (_player != null && _mediaReady && prevPaused != _pausedByFullscreen)
+        {
+            try
+            {
+                if (_pausedByFullscreen)
+                {
+                    _player.Pause();
+                    ReportStatus("Paused (covered by app)");
+                    try { SetProcessWorkingSetSize(Process.GetCurrentProcess().Handle, (IntPtr)(-1), (IntPtr)(-1)); } catch { }
+                }
+                else
+                {
+                    _player.Play();
+                    ReportStatus($"Playing • {_cfg.Resolution} • {_cfg.FrameRate}");
+                }
+            }
+            catch { }
+        }
+    }
+
+    protected override void Dispose(bool disposing)
+    {
+        if (disposing)
+        {
+            CancelActiveBake();
+            _pauseCheckTimer.Stop();
+            _pauseCheckTimer.Dispose();
+            ReleasePlayer();
+        }
+        base.Dispose(disposing);
+    }
+}

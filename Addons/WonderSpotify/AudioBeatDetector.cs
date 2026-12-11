@@ -262,7 +262,7 @@ internal sealed unsafe class AudioBeatDetector : IDisposable
                 {
                     // Detect Windows default audio output switch (e.g. Speakers <-> Headphones) every 600ms!
                     long chkTick = Environment.TickCount64;
-                    if (chkTick - lastDevCheckTick >= 600)
+                    if (chkTick - lastDevCheckTick >= 3000)
                     {
                         lastDevCheckTick = chkTick;
                         string curDefId = GetDefaultDeviceId(pEnum);
@@ -287,7 +287,7 @@ internal sealed unsafe class AudioBeatDetector : IDisposable
                         }
                         Volatile.Write(ref _bassLevel, envBass);
                         Volatile.Write(ref _beatPulse, envPulse);
-                        Thread.Sleep(8);
+                        Thread.Sleep(silentPackets >= 22 ? 25 : 8);
                         continue;
                     }
 

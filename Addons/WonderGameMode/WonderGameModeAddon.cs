@@ -34,6 +34,9 @@ public sealed class WonderGameModeAddon : IWidgetAddon
     private bool _isPaused;
     private string _statusText = "Monitoring";
     private Action<string, bool>? _statusUiCallback;
+    private IntPtr _cachedFgHwnd;
+    private uint _cachedFgPid;
+    private string _cachedFgProcName = "";
 
     private static readonly HashSet<string> ShellProcesses = new(StringComparer.OrdinalIgnoreCase)
     {
@@ -54,7 +57,7 @@ public sealed class WonderGameModeAddon : IWidgetAddon
         _isPaused = false;
         _statusText = _cfg.Enabled ? "Monitoring" : "Disabled";
 
-        _timer = new System.Windows.Forms.Timer { Interval = 700 };
+        _timer = new System.Windows.Forms.Timer { Interval = 1500 };
         _timer.Tick += (_, _) => EvaluateForegroundApp();
         _timer.Start();
         EvaluateForegroundApp();
@@ -114,8 +117,17 @@ public sealed class WonderGameModeAddon : IWidgetAddon
                 GetWindowThreadProcessId(fg, out uint pid);
                 if (pid != 0)
                 {
-                    try { procName = Process.GetProcessById((int)pid).ProcessName; }
-                    catch { }
+                    if (fg == _cachedFgHwnd && pid == _cachedFgPid)
+                    {
+                        procName = _cachedFgProcName;
+                    }
+                    else
+                    {
+                        procName = QueryProcessNameFast(pid);
+                        _cachedFgHwnd = fg;
+                        _cachedFgPid = pid;
+                        _cachedFgProcName = procName;
+                    }
                 }
             }
 
@@ -480,6 +492,35 @@ public sealed class WonderGameModeAddon : IWidgetAddon
 
     [DllImport("user32.dll")]
     private static extern bool GetWindowRect(IntPtr hWnd, out RECT lpRect);
+
+    private static string QueryProcessNameFast(uint pid)
+    {
+        const uint PROCESS_QUERY_LIMITED_INFORMATION = 0x1000;
+        IntPtr hProc = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid);
+        if (hProc == IntPtr.Zero) return "";
+        try
+        {
+            var sb = new System.Text.StringBuilder(260);
+            int cap = sb.Capacity;
+            if (QueryFullProcessImageName(hProc, 0, sb, ref cap) && cap > 0)
+                return Path.GetFileNameWithoutExtension(sb.ToString(0, cap));
+        }
+        catch { }
+        finally
+        {
+            CloseHandle(hProc);
+        }
+        return "";
+    }
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern IntPtr OpenProcess(uint dwDesiredAccess, bool bInheritHandle, uint dwProcessId);
+
+    [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+    private static extern bool QueryFullProcessImageName(IntPtr hProcess, int dwFlags, System.Text.StringBuilder lpExeName, ref int lpdwSize);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool CloseHandle(IntPtr hObject);
 
     [DllImport("shell32.dll")]
     private static extern int SHQueryUserNotificationState(out int pquns);

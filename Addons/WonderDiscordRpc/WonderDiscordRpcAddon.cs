@@ -155,7 +155,7 @@ public sealed class WonderDiscordRpcAddon : IWidgetAddon
         _countdownEndUnix = DateTimeOffset.UtcNow.AddMinutes(Math.Clamp(_cfg.Active.CustomMinutes, 1, 720)).ToUnixTimeSeconds();
         _lastReconnectAttemptTick = 0;
 
-        _timer = new System.Windows.Forms.Timer { Interval = 250 };
+        _timer = new System.Windows.Forms.Timer { Interval = 1000 };
         _timer.Tick += OnTick;
         _timer.Start();
 
@@ -205,6 +205,7 @@ public sealed class WonderDiscordRpcAddon : IWidgetAddon
     {
         _hasPendingPush = true;
         _pendingPushTick = immediate ? 0 : Environment.TickCount64 + 450;
+        if (_timer != null && _timer.Interval != 250) _timer.Interval = 250;
         _previewRedrawCallback?.Invoke();
     }
 
@@ -215,6 +216,14 @@ public sealed class WonderDiscordRpcAddon : IWidgetAddon
         // Refresh preview timer smoothly every second if open
         if (_previewRedrawCallback != null && (now % 1000) < 260)
             _previewRedrawCallback.Invoke();
+
+        // Throttle timer when idle and no dashboard preview or pending push needs fast ticks
+        if (_timer != null)
+        {
+            int wantInterval = (_hasPendingPush || _previewRedrawCallback != null) ? 250 : 2000;
+            if (_timer.Interval != wantInterval)
+                _timer.Interval = wantInterval;
+        }
 
         if (!_cfg.Enabled)
         {

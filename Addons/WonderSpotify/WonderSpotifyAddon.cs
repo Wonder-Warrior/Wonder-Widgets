@@ -275,6 +275,8 @@ public sealed class WonderSpotifyAddon : IWidgetAddon
     private double _anchorX, _anchorY;
     private bool _anchorInit;
     private float _visProgress = 1f;
+    private long _lastActivePlaybackTick;
+    private string _lastStaticRenderKey = "";
     private WonderPixelInput? _posXInput, _posYInput;
     private Action<MediaSnapshot>? _nowPlayingUiCallback;
     private readonly EqualizerController _eq = new();
@@ -447,16 +449,18 @@ public sealed class WonderSpotifyAddon : IWidgetAddon
         _reader.Start();
 
         _lastAnimTs = Stopwatch.GetTimestamp();
+        _lastActivePlaybackTick = 0;
+        _lastStaticRenderKey = "";
         _uiTimer = new System.Windows.Forms.Timer { Interval = 250 };
         _uiTimer.Tick += OnUiTick;
         _uiTimer.Start();
-        SyncBeatDetector();
-        _eq.EnsureCaptureRunning(HasModule("Equalizer"));
+        SyncBeatDetector(activePlayback: false);
+        _eq.EnsureCaptureRunning(false);
     }
 
-    private void SyncBeatDetector()
+    private void SyncBeatDetector(bool activePlayback = true)
     {
-        bool needBeat = IsRunning && _cfg.PlayerEffect != "None" && _cfg.BeatResponsive;
+        bool needBeat = IsRunning && activePlayback && _cfg.PlayerEffect != "None" && _cfg.BeatResponsive;
         if (needBeat)
         {
             if (_beatDetector != null) _beatDetector.Sensitivity = _cfg.BeatSensitivity;
@@ -943,6 +947,7 @@ public sealed class WonderSpotifyAddon : IWidgetAddon
         _window.LockPosition = _cfg.LockPosition;
         float easedVis = _visProgress * _visProgress * (3f - 2f * _visProgress);
         _window.MasterOpacity = (byte)Math.Clamp((int)MathF.Round(Math.Clamp(_cfg.Opacity, 30, 255) * easedVis), 0, 255);
+        _lastStaticRenderKey = "";
         _window.UpdateBoundsAndRedraw(_cfg.PosX, _cfg.PosY, _calcW, _calcH);
     }
 
@@ -995,6 +1000,28 @@ public sealed class WonderSpotifyAddon : IWidgetAddon
         bool popupActive = _popupWindow != null && !_popupWindow.IsDisposed;
         if (popupActive) UpdatePopupAnimation(now);
 
+        bool occluded = _cfg.LayerMode == "Desktop Wallpaper"
+            && !popupActive
+            && _beatMeterUiCallback == null
+            && _nowPlayingUiCallback == null
+            && Win32.IsDesktopOccluded(_window.Handle);
+
+        if (snap.HasSession && snap.IsPlaying)
+            _lastActivePlaybackTick = now;
+
+        bool audioCaptureAllowed = !occluded && (snap.IsPlaying || (now - _lastActivePlaybackTick) < 3500);
+        SyncBeatDetector(audioCaptureAllowed);
+
+        bool eqInLayout = HasModule("Equalizer");
+        _eq.EnsureCaptureRunning(eqInLayout && audioCaptureAllowed);
+
+        if (occluded)
+        {
+            if (_uiTimer != null && _uiTimer.Interval != 900)
+                _uiTimer.Interval = 900;
+            return;
+        }
+
         bool audioLive = _beatDetector != null && _beatDetector.HasActiveAudio;
         bool playing = (snap.HasSession && snap.IsPlaying) || (snap.HasSession && _cfg.BeatResponsive && audioLive);
         bool spinning = _cfg.ArtPosition != "None" && _cfg.ArtShape == "Vinyl Disc" && _cfg.SpinVinyl && playing;
@@ -1010,16 +1037,30 @@ public sealed class WonderSpotifyAddon : IWidgetAddon
             _visProgress = MathF.Max(targetVis, _visProgress - dt / 0.45f);
         float easedVis = _visProgress * _visProgress * (3f - 2f * _visProgress);
         bool visTransitioning = _visProgress > 0f && _visProgress < 1f;
-        _window.MasterOpacity = (byte)Math.Clamp((int)MathF.Round(Math.Clamp(_cfg.Opacity, 30, 255) * easedVis), 0, 255);
+        byte targetOpacity = (byte)Math.Clamp((int)MathF.Round(Math.Clamp(_cfg.Opacity, 30, 255) * easedVis), 0, 255);
 
-        bool eqInLayout = HasModule("Equalizer");
-        _eq.EnsureCaptureRunning(eqInLayout);
-        bool eqActive = eqInLayout && _eq.StepAudio();
+        if (_visProgress <= 0f)
+        {
+            if (_window.MasterOpacity != 0)
+            {
+                _window.MasterOpacity = 0;
+                _window.UpdateBoundsAndRedraw(_cfg.PosX, _cfg.PosY, _calcW, _calcH);
+                _lastStaticRenderKey = "";
+            }
+            if (_uiTimer != null && _uiTimer.Interval != 900)
+                _uiTimer.Interval = 900;
+            return;
+        }
 
-        // Only update Timer.Interval when it actually changes (setting Interval every tick calls KillTimer+SetTimer and causes freezes!)
+        _window.MasterOpacity = targetOpacity;
+        bool eqActive = eqInLayout && audioCaptureAllowed && _eq.StepAudio();
+
+        bool meterActive = _beatMeterUiCallback != null && audioLive;
         if (_uiTimer != null)
         {
-            int wantInterval = (visTransitioning || eqActive || spinning || hasEffect || popupActive || _beatMeterUiCallback != null) ? 16 : (animatingBars ? 100 : 220);
+            int wantInterval = (visTransitioning || eqActive || spinning || hasEffect || popupActive || meterActive)
+                ? 16
+                : (animatingBars || playing ? 150 : 500);
             if (_uiTimer.Interval != wantInterval)
                 _uiTimer.Interval = wantInterval;
         }
@@ -1102,6 +1143,19 @@ public sealed class WonderSpotifyAddon : IWidgetAddon
         {
             _lastUiSyncTick = now;
             _nowPlayingUiCallback.Invoke(snap);
+        }
+
+        bool needsRedraw = visTransitioning || eqActive || spinning || hasEffect || animatingBars || playing;
+        if (!needsRedraw)
+        {
+            string staticKey = $"{snap.HasSession}|{snap.IsPlaying}|{snap.Title}|{snap.Artist}|{(int)snap.Position.TotalSeconds}|{_window.MasterOpacity}|{_cfg.PosX}|{_cfg.PosY}|{_calcW}|{_calcH}";
+            if (staticKey.Equals(_lastStaticRenderKey, StringComparison.Ordinal))
+                return;
+            _lastStaticRenderKey = staticKey;
+        }
+        else
+        {
+            _lastStaticRenderKey = "";
         }
 
         _window.UpdateBoundsAndRedraw(_cfg.PosX, _cfg.PosY, _calcW, _calcH);

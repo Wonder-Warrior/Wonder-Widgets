@@ -185,6 +185,86 @@ public static class Win32
         catch { }
     }
 
+    [DllImport("user32.dll")]
+    private static extern IntPtr GetForegroundWindow();
+
+    [DllImport("user32.dll")]
+    private static extern bool IsZoomed(IntPtr hWnd);
+
+    [DllImport("user32.dll")]
+    private static extern bool GetWindowRect(IntPtr hWnd, out RECT lpRect);
+
+    [DllImport("user32.dll")]
+    private static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId);
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    private static extern int GetClassName(IntPtr hWnd, System.Text.StringBuilder lpClassName, int nMaxCount);
+
+    [StructLayout(LayoutKind.Sequential)]
+    public struct RECT { public int Left, Top, Right, Bottom; }
+
+    private static long _lastOcclusionTick;
+    private static bool _lastOcclusionResult;
+    private static readonly int CurrentPid = Environment.ProcessId;
+
+    /// <summary>
+    /// Returns true when a maximized or fullscreen foreground window from another process covers the widget's monitor.
+    /// Cached briefly so multiple widgets can query occlusion with negligible overhead.
+    /// </summary>
+    public static bool IsDesktopOccluded(IntPtr widgetHandle)
+    {
+        long now = Environment.TickCount64;
+        if (now - _lastOcclusionTick < 400) return _lastOcclusionResult;
+        _lastOcclusionTick = now;
+
+        try
+        {
+            IntPtr fg = GetForegroundWindow();
+            if (fg == IntPtr.Zero || fg == widgetHandle)
+            {
+                _lastOcclusionResult = false;
+                return false;
+            }
+
+            GetWindowThreadProcessId(fg, out uint pid);
+            if (pid == 0 || (int)pid == CurrentPid)
+            {
+                _lastOcclusionResult = false;
+                return false;
+            }
+
+            var cls = new System.Text.StringBuilder(64);
+            GetClassName(fg, cls, cls.Capacity);
+            string className = cls.ToString();
+            if (className is "Progman" or "WorkerW" or "Shell_TrayWnd" or "Shell_SecondaryTrayWnd" or "Windows.UI.Core.CoreWindow")
+            {
+                _lastOcclusionResult = false;
+                return false;
+            }
+
+            var widgetMon = (widgetHandle != IntPtr.Zero ? Screen.FromHandle(widgetHandle) : Screen.PrimaryScreen)?.Bounds
+                ?? new Rectangle(0, 0, 1920, 1080);
+
+            if (IsZoomed(fg))
+            {
+                var fgMon = Screen.FromHandle(fg).Bounds;
+                _lastOcclusionResult = fgMon.IntersectsWith(widgetMon);
+                return _lastOcclusionResult;
+            }
+
+            if (GetWindowRect(fg, out var r))
+            {
+                _lastOcclusionResult = r.Left <= widgetMon.Left + 4 && r.Top <= widgetMon.Top + 4
+                    && r.Right >= widgetMon.Right - 4 && r.Bottom >= widgetMon.Bottom - 4;
+                return _lastOcclusionResult;
+            }
+        }
+        catch { }
+
+        _lastOcclusionResult = false;
+        return false;
+    }
+
     public static void TrimWorkingSet()
     {
         try

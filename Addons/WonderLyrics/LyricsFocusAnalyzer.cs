@@ -226,10 +226,13 @@ internal static class LyricsFocusAnalyzer
         string model,
         CancellationToken ct)
     {
-        if (string.IsNullOrWhiteSpace(apiKey) || lyrics.Lines.Count == 0) return (null, "No API key");
+        const string DefaultProxyUrl = ""; // Set to your deployed Cloudflare Worker URL (e.g. https://wonder-widgets-ai-proxy.xxx.workers.dev)
+        bool hasKey = !string.IsNullOrWhiteSpace(apiKey);
+        bool hasProxy = !string.IsNullOrWhiteSpace(DefaultProxyUrl);
+        if ((!hasKey && !hasProxy) || lyrics.Lines.Count == 0) return (null, "No API key or proxy configured");
         string[] modelsToTry = string.IsNullOrWhiteSpace(model)
-            ? ["gemini-2.5-flash-lite", "gemini-2.5-flash"]
-            : [model.Trim(), "gemini-2.5-flash-lite", "gemini-2.5-flash"];
+            ? ["gemini-flash-latest", "gemini-flash-lite-latest", "gemini-3.5-flash-lite", "gemini-3.6-flash", "gemini-3.8-flash"]
+            : [model.Trim(), "gemini-flash-latest", "gemini-flash-lite-latest", "gemini-3.5-flash-lite", "gemini-3.6-flash", "gemini-3.8-flash"];
 
         var sb = new StringBuilder();
         sb.AppendLine($"Song: \"{lyrics.Title}\" by {lyrics.Artist}");
@@ -270,7 +273,9 @@ internal static class LyricsFocusAnalyzer
                     }
                 };
 
-                string url = $"https://generativelanguage.googleapis.com/v1beta/models/{Uri.EscapeDataString(modelId)}:generateContent?key={Uri.EscapeDataString(apiKey.Trim())}";
+                string url = hasKey
+                    ? $"https://generativelanguage.googleapis.com/v1beta/models/{Uri.EscapeDataString(modelId)}:generateContent?key={Uri.EscapeDataString(apiKey.Trim())}"
+                    : $"{DefaultProxyUrl.TrimEnd('/')}?model={Uri.EscapeDataString(modelId)}";
                 using var req = new HttpRequestMessage(HttpMethod.Post, url)
                 {
                     Content = new StringContent(JsonSerializer.Serialize(payload), Encoding.UTF8, "application/json")

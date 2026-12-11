@@ -43,6 +43,7 @@ internal sealed unsafe class SpotifyMediaReader : IDisposable
     private volatile string _sourceMode = "All Players"; // All Players | Spotify Priority | Spotify Only
     private string _cachedThumbTrackKey = "";
     private byte[]? _cachedThumbBytes;
+    private readonly AutoResetEvent _wakeEvent = new(false);
 
     public event Action<MediaSnapshot>? SnapshotUpdated;
 
@@ -55,6 +56,7 @@ internal sealed unsafe class SpotifyMediaReader : IDisposable
             if (_pendingCommands.Count < 8)
                 _pendingCommands.Enqueue((cmd, arg));
         }
+        try { _wakeEvent.Set(); } catch { }
     }
 
     public void SeekTo(TimeSpan position) => SendCommand("seek", Math.Max(0L, position.Ticks));
@@ -75,6 +77,7 @@ internal sealed unsafe class SpotifyMediaReader : IDisposable
     public void Stop()
     {
         _running = false;
+        try { _wakeEvent.Set(); } catch { }
         try { _thread?.Join(600); } catch { }
         _thread = null;
     }
@@ -114,14 +117,8 @@ internal sealed unsafe class SpotifyMediaReader : IDisposable
                 var snap = PollSnapshot(manager);
                 SnapshotUpdated?.Invoke(snap);
 
-                // Responsive 200ms slices so queued media commands fire almost instantly (~20-50ms)
-                for (int i = 0; i < 4 && _running; i++)
-                {
-                    bool hasCmd;
-                    lock (_cmdLock) { hasCmd = _pendingCommands.Count > 0; }
-                    if (hasCmd) break;
-                    Thread.Sleep(200);
-                }
+                int waitMs = snap.IsPlaying ? 800 : (snap.HasSession ? 2000 : 2500);
+                if (_running) _wakeEvent.WaitOne(waitMs);
             }
         }
         catch { }
@@ -627,7 +624,11 @@ internal sealed unsafe class SpotifyMediaReader : IDisposable
         catch { return fallback; }
     }
 
-    public void Dispose() => Stop();
+    public void Dispose()
+    {
+        Stop();
+        _wakeEvent.Dispose();
+    }
 
     [DllImport("combase.dll")]
     private static extern int RoInitialize(int initType);

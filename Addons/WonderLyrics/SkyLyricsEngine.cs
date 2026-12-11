@@ -923,7 +923,8 @@ internal sealed class SkyLyricsEngine : IDisposable
             using var pBr = new SolidBrush(Color.FromArgb(alpha255, inactiveBase));
             g.DrawString(w.Text, font, pBr, drawRect, SharedCenterFmt);
         }
-        else if (cfg.HighlightStyle == "Gradient Fill" || (isNewest && cfg.HighlightStyle == "Karaoke Fill") || dropFocus > 0.35f)
+        else if ((cfg.HighlightStyle == "Gradient Fill" || (isNewest && cfg.HighlightStyle == "Karaoke Fill") || dropFocus > 0.35f)
+                 && drawRect.Width >= 1f && drawRect.Height >= 1f)
         {
             using var gradBr = new LinearGradientBrush(drawRect,
                 Color.FromArgb(alpha255, activeColor),

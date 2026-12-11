@@ -37,13 +37,27 @@ internal sealed class HostApplicationContext : ApplicationContext
     private readonly Icon _appIcon;
     private readonly Icon _traySmallIcon;
     private readonly HotkeyMessageWindow _hotkeyWnd;
+    private readonly SynchronizationContext? _uiSync;
     private DashboardForm? _dashboard;
+    private bool _sessionLocked;
+    private bool _systemSuspended;
+    private bool _displayOff;
 
     public HostApplicationContext()
     {
+        _uiSync = SynchronizationContext.Current;
         _manager = new AddonManager(OpenDashboard);
-        _hotkeyWnd = new HotkeyMessageWindow(() => ToggleDashboard(), () => EnsureTrayIconVisible());
+        _hotkeyWnd = new HotkeyMessageWindow(
+            () => ToggleDashboard(),
+            () => EnsureTrayIconVisible(),
+            isDisplayOff =>
+            {
+                _displayOff = isDisplayOff;
+                SyncPowerSuspendState();
+            });
         Win32.RegisterHotKey(_hotkeyWnd.Handle, HotkeyId, Win32.MOD_CONTROL | Win32.MOD_ALT | Win32.MOD_NOREPEAT, (uint)Keys.M);
+        SystemEvents.SessionSwitch += OnSessionSwitch;
+        SystemEvents.PowerModeChanged += OnPowerModeChanged;
 
         _appIcon = LoadAppIcon();
         _traySmallIcon = new Icon(_appIcon, 32, 32);
@@ -205,9 +219,53 @@ internal sealed class HostApplicationContext : ApplicationContext
         return Icon.FromHandle(bmp.GetHicon());
     }
 
+    private void OnSessionSwitch(object? sender, SessionSwitchEventArgs e)
+    {
+        if (e.Reason == SessionSwitchReason.SessionLock) _sessionLocked = true;
+        else if (e.Reason == SessionSwitchReason.SessionUnlock) _sessionLocked = false;
+        else return;
+        SyncPowerSuspendState();
+    }
+
+    private void OnPowerModeChanged(object? sender, PowerModeChangedEventArgs e)
+    {
+        if (e.Mode == PowerModes.Suspend) _systemSuspended = true;
+        else if (e.Mode == PowerModes.Resume) _systemSuspended = false;
+        else return;
+        SyncPowerSuspendState();
+    }
+
+    private void SyncPowerSuspendState()
+    {
+        bool shouldSuspend = _sessionLocked || _systemSuspended || _displayOff;
+        void Apply()
+        {
+            if (shouldSuspend)
+            {
+                var toSuspend = _manager.GetInstalledAddons()
+                    .Where(a => !a.Id.Equals("wonder-streamdeck", StringComparison.OrdinalIgnoreCase))
+                    .Select(a => a.Id)
+                    .ToList();
+                _manager.SetTemporarySuspend("host-power-state", toSuspend);
+            }
+            else
+            {
+                _manager.SetTemporarySuspend("host-power-state", null);
+            }
+        }
+
+        if (_uiSync != null && SynchronizationContext.Current != _uiSync)
+            _uiSync.Post(_ => Apply(), null);
+        else
+            Apply();
+    }
+
     protected override void ExitThreadCore()
     {
+        SystemEvents.SessionSwitch -= OnSessionSwitch;
+        SystemEvents.PowerModeChanged -= OnPowerModeChanged;
         Win32.UnregisterHotKey(_hotkeyWnd.Handle, HotkeyId);
+        _hotkeyWnd.DisposePowerNotification();
         _hotkeyWnd.DestroyHandle();
         _dashboard?.Close();
         _trayIcon.Visible = false;
@@ -220,19 +278,52 @@ internal sealed class HostApplicationContext : ApplicationContext
 
     private sealed class HotkeyMessageWindow : NativeWindow
     {
+        private const int WM_POWERBROADCAST = 0x0218;
+        private const int PBT_POWERSETTINGCHANGE = 0x8013;
+        private const uint DEVICE_NOTIFY_WINDOW_HANDLE = 0x00000000;
+        private static readonly Guid GUID_CONSOLE_DISPLAY_STATE = new("6FE69556-704A-47A0-8F24-C28D936FDA47");
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct POWERBROADCAST_SETTING
+        {
+            public Guid PowerSetting;
+            public uint DataLength;
+            public byte Data;
+        }
+
         [DllImport("user32.dll", CharSet = CharSet.Unicode)]
         private static extern uint RegisterWindowMessage(string lpString);
 
+        [DllImport("user32.dll")]
+        private static extern IntPtr RegisterPowerSettingNotification(IntPtr hRecipient, ref Guid PowerSettingGuid, uint Flags);
+
+        [DllImport("user32.dll")]
+        private static extern bool UnregisterPowerSettingNotification(IntPtr Handle);
+
         private readonly Action _onHotkey;
         private readonly Action _onTaskbarCreated;
+        private readonly Action<bool> _onDisplayOffChanged;
         private readonly uint _wmTaskbarCreated;
+        private IntPtr _powerNotifyHandle;
 
-        public HotkeyMessageWindow(Action onHotkey, Action onTaskbarCreated)
+        public HotkeyMessageWindow(Action onHotkey, Action onTaskbarCreated, Action<bool> onDisplayOffChanged)
         {
             _onHotkey = onHotkey;
             _onTaskbarCreated = onTaskbarCreated;
+            _onDisplayOffChanged = onDisplayOffChanged;
             _wmTaskbarCreated = RegisterWindowMessage("TaskbarCreated");
             CreateHandle(new CreateParams());
+            Guid guid = GUID_CONSOLE_DISPLAY_STATE;
+            _powerNotifyHandle = RegisterPowerSettingNotification(Handle, ref guid, DEVICE_NOTIFY_WINDOW_HANDLE);
+        }
+
+        public void DisposePowerNotification()
+        {
+            if (_powerNotifyHandle != IntPtr.Zero)
+            {
+                UnregisterPowerSettingNotification(_powerNotifyHandle);
+                _powerNotifyHandle = IntPtr.Zero;
+            }
         }
 
         protected override void WndProc(ref Message m)
@@ -246,6 +337,14 @@ internal sealed class HostApplicationContext : ApplicationContext
             {
                 _onTaskbarCreated();
                 return;
+            }
+            if (m.Msg == WM_POWERBROADCAST && m.WParam.ToInt32() == PBT_POWERSETTINGCHANGE && m.LParam != IntPtr.Zero)
+            {
+                var setting = Marshal.PtrToStructure<POWERBROADCAST_SETTING>(m.LParam);
+                if (setting.PowerSetting == GUID_CONSOLE_DISPLAY_STATE && setting.DataLength >= 1)
+                {
+                    _onDisplayOffChanged(setting.Data == 0);
+                }
             }
             base.WndProc(ref m);
         }

@@ -129,6 +129,14 @@ internal static class InstallEngine
 
         Directory.CreateDirectory(targetDir);
 
+        // Remove legacy standalone Equalizer.wwa (now merged into Music & Equalizer)
+        try
+        {
+            string legacyEq = Path.Combine(targetDir, "Addons", "Equalizer.wwa");
+            if (File.Exists(legacyEq)) File.Delete(legacyEq);
+        }
+        catch { }
+
         progress?.Invoke(22, "Extracting Wonder Widgets & addons...");
         using Stream? resStream = Assembly.GetExecutingAssembly().GetManifestResourceStream(PayloadResourceName);
         if (resStream == null)

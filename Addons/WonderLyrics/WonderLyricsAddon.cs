@@ -281,6 +281,7 @@ public sealed class WonderLyricsAddon : IWidgetAddon
     private long _lastFrameTs;
     private int _lastWinW, _lastWinH;
     private float _visProgress = 1f;
+    private string _lastStaticRenderKey = "";
     private Label? _liveStatusLbl;
     private Label? _liveFocusLbl;
     private Label? _songOffsetLbl;
@@ -377,10 +378,10 @@ public sealed class WonderLyricsAddon : IWidgetAddon
         _reader.Start();
 
         _beatReactor = new SkyBeatReactor();
-        if (_cfg.FocusMode is "AI + Local" or "Audio Drop") _beatReactor.Start();
 
         _lastFrameTs = Stopwatch.GetTimestamp();
-        _uiTimer = new System.Windows.Forms.Timer { Interval = 16 };
+        _lastStaticRenderKey = "";
+        _uiTimer = new System.Windows.Forms.Timer { Interval = 200 };
         _uiTimer.Tick += OnFrameTick;
         _uiTimer.Start();
     }
@@ -537,7 +538,7 @@ public sealed class WonderLyricsAddon : IWidgetAddon
                     }
                     else
                     {
-                        fetched.FocusSummary = $"{LyricsFocusAnalyzer.BuildFocusPreview(fetched, "Local")}  •  {diag}";
+                        fetched.FocusSummary = $"{LyricsFocusAnalyzer.BuildFocusPreview(fetched, $"Local ({diag})")}";
                     }
                     lock (_snapLock)
                     {
@@ -629,6 +630,20 @@ public sealed class WonderLyricsAddon : IWidgetAddon
             }
         }
 
+        bool occluded = _cfg.LayerMode == "Desktop Wallpaper"
+            && !_previewMode
+            && Win32.IsDesktopOccluded(_window.Handle);
+
+        bool needAudioDrop = !occluded && isPlaying && _cfg.FocusMode == "Audio Drop";
+        if (needAudioDrop) _beatReactor?.Start();
+        else _beatReactor?.Stop();
+
+        if (occluded)
+        {
+            if (_uiTimer != null && _uiTimer.Interval != 900) _uiTimer.Interval = 900;
+            return;
+        }
+
         bool shouldHide = !_previewMode && ((!hasSession && _cfg.HideWhenIdle) || (hasSession && !isPlaying && _cfg.HideWhenPaused));
         float targetVis = shouldHide ? 0f : 1f;
         if (_visProgress < targetVis)
@@ -644,8 +659,9 @@ public sealed class WonderLyricsAddon : IWidgetAddon
             {
                 _window.MasterOpacity = 0;
                 _window.Redraw();
+                _lastStaticRenderKey = "";
             }
-            if (_uiTimer != null && _uiTimer.Interval != 220) _uiTimer.Interval = 220;
+            if (_uiTimer != null && _uiTimer.Interval != 900) _uiTimer.Interval = 900;
             return;
         }
 
@@ -671,11 +687,24 @@ public sealed class WonderLyricsAddon : IWidgetAddon
 
         bool needsFast = isPlaying || visTransitioning || MathF.Abs(activeIdx - _smoothScrollIdx) > 0.005f || _previewMode;
         bool isLargeSky = _cfg.DisplayMode == "Floating Lyrics" && (_cfg.SkyFullscreen || _lastWinW * _lastWinH > 800_000);
-        int targetInterval = visTransitioning ? 16 : (needsFast ? (isLargeSky ? 24 : 16) : 200);
+        int targetInterval = visTransitioning ? 16 : (needsFast ? (isLargeSky ? 24 : 16) : 500);
         if (_uiTimer != null && _uiTimer.Interval != targetInterval)
             _uiTimer.Interval = targetInterval;
 
         _window.MasterOpacity = (byte)Math.Clamp((int)MathF.Round(Math.Clamp(_cfg.Opacity, 40, 255) * easedVis), 0, 255);
+
+        if (!needsFast)
+        {
+            string staticKey = $"{_lastTrackKey}|{activeIdx}|{lyrics.Lines.Count}|{_window.MasterOpacity}|{_cfg.DisplayMode}|{_cfg.SkyShowGuide}";
+            if (staticKey.Equals(_lastStaticRenderKey, StringComparison.Ordinal))
+                return;
+            _lastStaticRenderKey = staticKey;
+        }
+        else
+        {
+            _lastStaticRenderKey = "";
+        }
+
         _window.Redraw();
     }
 
@@ -757,6 +786,7 @@ public sealed class WonderLyricsAddon : IWidgetAddon
         _window.LockPosition = _cfg.LockPosition;
         float easedVis = _visProgress * _visProgress * (3f - 2f * _visProgress);
         _window.MasterOpacity = (byte)Math.Clamp((int)MathF.Round(Math.Clamp(_cfg.Opacity, 40, 255) * easedVis), 0, 255);
+        _lastStaticRenderKey = "";
         if (reapplyLayer)
             _window.ApplyLayerMode(x, y, w, h);
         else
@@ -1238,7 +1268,7 @@ public sealed class WonderLyricsAddon : IWidgetAddon
     public Control CreateSettingsView(int contentWidth)
     {
         var scroll = new WonderScrollPanel { Dock = DockStyle.Fill };
-        scroll.Disposed += (_, _) => { _liveStatusLbl = null; _liveFocusLbl = null; };
+        scroll.Disposed += (_, _) => { _liveStatusLbl = null; _liveFocusLbl = null; _songOffsetLbl = null; _songOffsetSlider = null; };
 
         int cw = Math.Max(580, contentWidth);
         const int padX = 18;
@@ -1791,8 +1821,7 @@ public sealed class WonderLyricsAddon : IWidgetAddon
             pFocusMode.SelectionChanged += v =>
             {
                 _cfg.FocusMode = v;
-                if (v is "AI + Local" or "Audio Drop") _beatReactor?.Start();
-                else _beatReactor?.Stop();
+                if (v != "Audio Drop") _beatReactor?.Stop();
                 SaveConfig();
                 RebuildCards(preserveScroll: true);
             };
@@ -1816,13 +1845,13 @@ public sealed class WonderLyricsAddon : IWidgetAddon
                 {
                     Text = "Focused words: waiting for track...",
                     Location = new Point(padX, fy),
-                    Size = new Size(innerW, 20),
+                    Size = new Size(innerW, 38),
                     ForeColor = WonderTheme.Brand400,
                     BackColor = Color.Transparent,
                     Font = WonderTheme.FontSmall
                 };
                 focusCtrls.Add(_liveFocusLbl);
-                fy += 26;
+                fy += 44;
             }
 
             if (_cfg.FocusMode == "AI + Local")
@@ -1834,15 +1863,29 @@ public sealed class WonderLyricsAddon : IWidgetAddon
                 var tbApi = MakeDarkTextBox(_cfg.GeminiApiKey, innerW - 208, v => { _cfg.GeminiApiKey = v.Trim(); SaveConfig(); }, password: true);
                 tbApi.Location = new Point(padX, fy);
 
-                string[] modelOpts = ["gemini-2.5-flash-lite", "gemini-2.5-flash", "gemini-2.0-flash"];
+                string[] modelOpts = ["gemini-flash-latest", "gemini-flash-lite-latest", "gemini-3.5-flash-lite", "gemini-3.6-flash", "gemini-3.8-flash"];
                 string curModel = modelOpts.Contains(_cfg.GeminiModel, StringComparer.OrdinalIgnoreCase)
                     ? _cfg.GeminiModel
                     : modelOpts[0];
+                _cfg.GeminiModel = curModel;
                 var ddModel = new WonderDropdown(modelOpts, curModel, 196, 32)
                 {
                     Location = new Point(cw - padX - 196, fy)
                 };
-                ddModel.SelectionChanged += v => { _cfg.GeminiModel = v; SaveConfig(); };
+                ddModel.SelectionChanged += v =>
+                {
+                    _cfg.GeminiModel = v;
+                    SaveConfig();
+                    LyricsMediaSnapshot snapCopy;
+                    lock (_snapLock)
+                    {
+                        snapCopy = _snapshot;
+                        _lyrics.FocusSource = "";
+                        _lyrics.FocusWords = new();
+                    }
+                    if (snapCopy.HasSession)
+                        _ = LoadLyricsForTrackAsync(snapCopy);
+                };
                 focusCtrls.AddRange([tbApi, ddModel]);
                 fy += 44;
 

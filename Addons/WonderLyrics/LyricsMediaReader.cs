@@ -109,8 +109,8 @@ internal sealed unsafe class LyricsMediaReader : IDisposable
                 var snap = PollSnapshot(manager);
                 SnapshotUpdated?.Invoke(snap);
 
-                // Poll every 400ms when playing (keeps seeks & song changes ultra-snappy), 1000ms when idle
-                int waitMs = snap.IsPlaying ? 400 : 1000;
+                // Poll frequently while playing for snappy track/seek updates; back off when paused or idle
+                int waitMs = snap.IsPlaying ? 500 : (snap.HasSession ? 1800 : 2500);
                 for (int i = 0; i < waitMs / 100 && _running; i++)
                     Thread.Sleep(100);
             }

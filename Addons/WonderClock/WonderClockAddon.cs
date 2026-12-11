@@ -257,7 +257,7 @@ public sealed class WonderClockAddon : IWidgetAddon
             CreateWidgetWindow();
 
             _lastKey = "";
-            _timer = new System.Windows.Forms.Timer { Interval = 1000 };
+            _timer = new System.Windows.Forms.Timer { Interval = _cfg.ShowSeconds ? 1000 : 2500 };
             _timer.Tick += (_, _) => CheckClockTick();
             _timer.Start();
         }
@@ -437,6 +437,9 @@ public sealed class WonderClockAddon : IWidgetAddon
 
     private void CheckClockTick()
     {
+        if (_cfg.LayerMode == "Desktop Wallpaper" && _window != null && Win32.IsDesktopOccluded(_window.Handle))
+            return;
+
         string key = _cfg.ShowSeconds ? DateTime.Now.ToString("yyyyMMddHHmmss") : DateTime.Now.ToString("yyyyMMddHHmm");
         if (key != _lastKey)
         {
@@ -470,6 +473,7 @@ public sealed class WonderClockAddon : IWidgetAddon
             return;
         }
 
+        if (_timer != null) _timer.Interval = _cfg.ShowSeconds ? 1000 : 2500;
         _window.LockPosition = _cfg.LockPosition;
         _window.MasterOpacity = (byte)Math.Clamp(_cfg.Opacity, 25, 255);
         _window.UpdateBoundsAndRedraw(_cfg.PosX, _cfg.PosY, _calcW, _calcH);
@@ -658,7 +662,25 @@ public sealed class WonderClockAddon : IWidgetAddon
         for (int i = 0; i < lines.Count; i++)
         {
             var (text, font, col, fauxBold) = lines[i];
-            var rect = new RectangleF(padX, y, MathF.Max(20f, w - padX * 2f), heights[i]);
+            float opticalShiftX = 0f;
+            if (_cfg.Alignment == "Center" && !string.IsNullOrWhiteSpace(text))
+            {
+                try
+                {
+                    using var path = new GraphicsPath();
+                    float emSize = font.SizeInPoints * g.DpiY / 72f;
+                    path.AddString(text, font.FontFamily, (int)font.Style, emSize, PointF.Empty, StringFormat.GenericTypographic);
+                    var ink = path.GetBounds();
+                    if (ink.Width > 1f)
+                    {
+                        float advW = g.MeasureString(text, font, 4000, StringFormat.GenericTypographic).Width;
+                        opticalShiftX = (advW * 0.5f) - (ink.X + ink.Width * 0.5f);
+                    }
+                }
+                catch { }
+            }
+
+            var rect = new RectangleF(padX + opticalShiftX, y, MathF.Max(20f, w - padX * 2f), heights[i]);
 
             if (_cfg.TextGlow)
             {

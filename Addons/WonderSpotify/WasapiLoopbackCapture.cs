@@ -302,7 +302,7 @@ internal sealed class WasapiLoopbackCapture : IDisposable
                 while (_running)
                 {
                     long nowTick = Environment.TickCount64;
-                    if (nowTick - lastDevCheckTick >= 1200)
+                    if (nowTick - lastDevCheckTick >= 3000)
                     {
                         lastDevCheckTick = nowTick;
                         if (enumerator.GetDefaultAudioEndpoint(0, 0, out IMMDevice? curDev) == 0 && curDev != null)
@@ -317,7 +317,7 @@ internal sealed class WasapiLoopbackCapture : IDisposable
                         }
                     }
 
-                    if (nowTick - _lastSessionCheckTick >= 200)
+                    if (nowTick - _lastSessionCheckTick >= 2000)
                     {
                         _lastSessionCheckTick = nowTick;
                         EvaluateAudioSessionFilter(device);
@@ -337,7 +337,7 @@ internal sealed class WasapiLoopbackCapture : IDisposable
                                 for (int i = 0; i < FftBins; i++) _magnitudes[i] *= 0.72f;
                             }
                         }
-                        Thread.Sleep(10);
+                        Thread.Sleep(silentTicks >= 15 ? 25 : 10);
                         continue;
                     }
 
