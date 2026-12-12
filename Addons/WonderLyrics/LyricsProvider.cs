@@ -37,9 +37,6 @@ internal sealed class LyricsProvider
     private static readonly Regex UnwantedVariantRx = new(@"\b(?:remix|mashup|bootleg|acoustic|live|karaoke|cover|parody|8d|nightcore|slowed|sped\s*up|speed\s*up)\b", RegexOptions.IgnoreCase | RegexOptions.Compiled);
 
     private static readonly Regex NetEaseCreditRx = new(@"^\s*(?:作词|作曲|编曲|制作人|混音|母带|录音|吉他|贝斯|鼓|和声|监制|词|曲)\s*[:：]", RegexOptions.Compiled);
-    private static string _cachedSpDc = "";
-    private static string _cachedSpToken = "";
-    private static long _cachedSpTokenExpiryMs;
 
     private readonly string _cacheDir;
 
@@ -94,15 +91,16 @@ internal sealed class LyricsProvider
         string album,
         double durationSec,
         CancellationToken ct,
-        string providerMode = "Auto (Best Synced)",
-        string spotifySpDc = "")
+        string providerMode = "Auto (Best Synced)")
     {
         if (string.IsNullOrWhiteSpace(title))
             return new TrackLyrics { StatusNote = "No track playing" };
 
         string cleanTitle = CleanTrackTitle(title);
         string cleanArtist = CleanArtist(artist);
-        string mode = string.IsNullOrWhiteSpace(providerMode) ? "Auto (Best Synced)" : providerMode.Trim();
+        string mode = string.IsNullOrWhiteSpace(providerMode) || providerMode == "Spotify (sp_dc)"
+            ? "Auto (Best Synced)"
+            : providerMode.Trim();
         string cacheFile = GetCacheFilePath(title, artist, mode);
 
         // 1. Fast disk cache lookup (<1 ms offline!)
@@ -119,13 +117,19 @@ internal sealed class LyricsProvider
 
         TrackLyrics? fallbackPlain = null;
 
-        // Provider: Spotify (optional sp_dc cookie)
-        if ((mode == "Spotify (sp_dc)" || mode == "Auto (Best Synced)") && !string.IsNullOrWhiteSpace(spotifySpDc))
+        // Provider: LyricsPlus (Apple Music / Musixmatch word-synced)
+        if (mode is "Auto (Best Synced)" or "LyricsPlus (Word-Synced)")
         {
-            var spRes = await TryFetchSpotifyAsync(title, cleanTitle, cleanArtist, spotifySpDc.Trim(), ct).ConfigureAwait(false);
-            if (spRes != null && spRes.IsSynced)
-                return await CacheAndReturnAsync(cacheFile, spRes, ct).ConfigureAwait(false);
-            if (spRes != null) fallbackPlain ??= spRes;
+            var lpRes = await TryFetchLyricsPlusAsync(title, cleanTitle, cleanArtist, album, durationSec, ct).ConfigureAwait(false);
+            if (lpRes != null && lpRes.IsSynced)
+                return await CacheAndReturnAsync(cacheFile, lpRes, ct).ConfigureAwait(false);
+            if (lpRes != null) fallbackPlain ??= lpRes;
+            if (mode == "LyricsPlus (Word-Synced)")
+            {
+                if (fallbackPlain != null && fallbackPlain.Lines.Count > 0)
+                    return await CacheAndReturnAsync(cacheFile, fallbackPlain, ct).ConfigureAwait(false);
+                return new TrackLyrics { Title = title, Artist = artist, StatusNote = "No lyrics found (LyricsPlus)" };
+            }
         }
 
         // Provider: NetEase only
@@ -137,14 +141,14 @@ internal sealed class LyricsProvider
             return new TrackLyrics { Title = title, Artist = artist, StatusNote = "No lyrics found (NetEase)" };
         }
 
-        // Provider: LRCLIB (used for LRCLIB, Auto, or fallback if Spotify sp_dc missed)
+        // Provider: LRCLIB (used for LRCLIB or Auto fallback)
         var (lrclibRes, lrclibPlain) = await FetchLrclibAsync(title, artist, album, cleanTitle, cleanArtist, durationSec, ct).ConfigureAwait(false);
         if (lrclibRes != null && (lrclibRes.IsSynced || lrclibRes.IsInstrumental))
             return await CacheAndReturnAsync(cacheFile, lrclibRes, ct).ConfigureAwait(false);
         fallbackPlain ??= lrclibPlain;
 
-        // Auto fallback to NetEase when LRCLIB had no synced lyrics
-        if (mode == "Auto (Best Synced)" || mode == "Spotify (sp_dc)")
+        // Auto fallback to NetEase when LyricsPlus + LRCLIB had no synced lyrics
+        if (mode == "Auto (Best Synced)")
         {
             var neRes = await TryFetchNetEaseAsync(title, cleanTitle, cleanArtist, durationSec, ct).ConfigureAwait(false);
             if (neRes != null && neRes.IsSynced)
@@ -161,6 +165,123 @@ internal sealed class LyricsProvider
             Artist = artist,
             StatusNote = "No lyrics found"
         };
+    }
+
+    private static async Task<TrackLyrics?> TryFetchLyricsPlusAsync(
+        string originalTitle, string cleanTitle, string cleanArtist, string album, double durationSec, CancellationToken ct)
+    {
+        // Try exact title first (great for TikTok/custom edits), then cleaned title if needed
+        var res = await QueryLyricsPlusOnceAsync(originalTitle, cleanArtist, album, durationSec, originalTitle, ct).ConfigureAwait(false);
+        if (res != null && res.IsSynced) return res;
+
+        if (!cleanTitle.Equals(originalTitle, StringComparison.OrdinalIgnoreCase))
+        {
+            var cleanRes = await QueryLyricsPlusOnceAsync(cleanTitle, cleanArtist, "", durationSec, originalTitle, ct).ConfigureAwait(false);
+            if (cleanRes != null && cleanRes.IsSynced) return cleanRes;
+            return res ?? cleanRes;
+        }
+        return res;
+    }
+
+    private static async Task<TrackLyrics?> QueryLyricsPlusOnceAsync(
+        string queryTitle, string artist, string album, double durationSec, string displayTitle, CancellationToken ct)
+    {
+        try
+        {
+            var sb = new StringBuilder("https://lyricsplus.binimum.org/v2/lyrics/get?title=");
+            sb.Append(Uri.EscapeDataString(queryTitle));
+            if (!string.IsNullOrWhiteSpace(artist))
+                sb.Append("&artist=").Append(Uri.EscapeDataString(artist));
+            if (!string.IsNullOrWhiteSpace(album))
+                sb.Append("&album=").Append(Uri.EscapeDataString(album));
+            if (durationSec is > 10 and < 3600)
+                sb.Append("&duration=").Append((int)Math.Round(durationSec));
+
+            using var resp = await Http.GetAsync(sb.ToString(), ct).ConfigureAwait(false);
+            if (!resp.IsSuccessStatusCode) return null;
+            string json = await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
+            using var doc = JsonDocument.Parse(json);
+            if (!doc.RootElement.TryGetProperty("lyrics", out var lyricsEl) || lyricsEl.ValueKind != JsonValueKind.Array)
+                return null;
+
+            string typeStr = doc.RootElement.TryGetProperty("type", out var tEl) && tEl.ValueKind == JsonValueKind.String
+                ? (tEl.GetString() ?? "") : "";
+            bool hasWordSync = typeStr.Equals("Word", StringComparison.OrdinalIgnoreCase);
+
+            var lines = new List<LyricLine>();
+            bool anyTimed = false;
+            foreach (var item in lyricsEl.EnumerateArray())
+            {
+                string text = item.TryGetProperty("text", out var txEl) && txEl.ValueKind == JsonValueKind.String
+                    ? (txEl.GetString() ?? "").Trim() : "";
+                double timeSec = item.TryGetProperty("time", out var tmEl) && tmEl.ValueKind == JsonValueKind.Number
+                    ? tmEl.GetDouble() / 1000.0 : 0;
+                if (timeSec > 0) anyTimed = true;
+
+                LyricWord[]? words = null;
+                if (item.TryGetProperty("syllabus", out var sylEl) && sylEl.ValueKind == JsonValueKind.Array && sylEl.GetArrayLength() > 0)
+                {
+                    var merged = new List<LyricWord>();
+                    var curWord = new StringBuilder();
+                    double curWordStart = timeSec;
+                    bool hasStart = false;
+
+                    foreach (var syl in sylEl.EnumerateArray())
+                    {
+                        string st = syl.TryGetProperty("text", out var stEl) && stEl.ValueKind == JsonValueKind.String
+                            ? (stEl.GetString() ?? "") : "";
+                        double sTime = syl.TryGetProperty("time", out var stmEl) && stmEl.ValueKind == JsonValueKind.Number
+                            ? stmEl.GetDouble() / 1000.0 : curWordStart;
+
+                        if (st.Length == 0) continue;
+                        if (!hasStart && !string.IsNullOrWhiteSpace(st))
+                        {
+                            curWordStart = sTime;
+                            hasStart = true;
+                        }
+
+                        curWord.Append(st);
+                        if (char.IsWhiteSpace(st[^1]))
+                        {
+                            string wText = curWord.ToString().Trim();
+                            if (wText.Length > 0)
+                                merged.Add(new LyricWord(curWordStart, wText));
+                            curWord.Clear();
+                            hasStart = false;
+                        }
+                    }
+
+                    if (curWord.Length > 0)
+                    {
+                        string wText = curWord.ToString().Trim();
+                        if (wText.Length > 0)
+                            merged.Add(new LyricWord(curWordStart, wText));
+                    }
+
+                    if (merged.Count > 0)
+                    {
+                        words = merged.ToArray();
+                        hasWordSync = true;
+                    }
+                }
+
+                lines.Add(new LyricLine(timeSec, text, words));
+            }
+
+            if (lines.Count == 0) return null;
+            bool isSynced = anyTimed || lines.Count == 1;
+            return new TrackLyrics
+            {
+                Title = displayTitle,
+                Artist = artist,
+                IsSynced = isSynced,
+                StatusNote = hasWordSync
+                    ? $"LyricsPlus Word-Synced ({lines.Count} lines)"
+                    : (isSynced ? $"LyricsPlus Synced ({lines.Count} lines)" : $"LyricsPlus Unsynced ({lines.Count} lines)"),
+                Lines = lines
+            };
+        }
+        catch { return null; }
     }
 
     private static async Task<(TrackLyrics? SyncedOrInst, TrackLyrics? PlainFallback)> FetchLrclibAsync(
@@ -290,96 +411,6 @@ internal sealed class LyricsProvider
         }
         catch { }
         return null;
-    }
-
-    private static async Task<TrackLyrics?> TryFetchSpotifyAsync(string originalTitle, string cleanTitle, string cleanArtist, string spDc, CancellationToken ct)
-    {
-        try
-        {
-            string token = await GetSpotifyWebTokenAsync(spDc, ct).ConfigureAwait(false);
-            if (string.IsNullOrEmpty(token)) return null;
-
-            string q = string.IsNullOrWhiteSpace(cleanArtist) ? cleanTitle : $"track:{cleanTitle} artist:{cleanArtist}";
-            using var sreq = new HttpRequestMessage(HttpMethod.Get, $"https://api.spotify.com/v1/search?q={Uri.EscapeDataString(q)}&type=track&limit=3");
-            sreq.Headers.TryAddWithoutValidation("Authorization", $"Bearer {token}");
-            using var sresp = await Http.SendAsync(sreq, ct).ConfigureAwait(false);
-            if (!sresp.IsSuccessStatusCode) return null;
-
-            string sjson = await sresp.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
-            using var sdoc = JsonDocument.Parse(sjson);
-            if (!sdoc.RootElement.TryGetProperty("tracks", out var tracks) ||
-                !tracks.TryGetProperty("items", out var items) ||
-                items.ValueKind != JsonValueKind.Array || items.GetArrayLength() == 0)
-                return null;
-
-            string? trackId = items[0].TryGetProperty("id", out var idEl) ? idEl.GetString() : null;
-            if (string.IsNullOrEmpty(trackId)) return null;
-
-            using var lreq = new HttpRequestMessage(HttpMethod.Get, $"https://spclient.wg.spotify.com/color-lyrics/v2/track/{trackId}?format=json&market=from_token");
-            lreq.Headers.TryAddWithoutValidation("Authorization", $"Bearer {token}");
-            lreq.Headers.TryAddWithoutValidation("app-platform", "WebPlayer");
-            using var lresp = await Http.SendAsync(lreq, ct).ConfigureAwait(false);
-            if (!lresp.IsSuccessStatusCode) return null;
-
-            string ljson = await lresp.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
-            using var ldoc = JsonDocument.Parse(ljson);
-            if (!ldoc.RootElement.TryGetProperty("lyrics", out var lyr) ||
-                !lyr.TryGetProperty("lines", out var linesEl) ||
-                linesEl.ValueKind != JsonValueKind.Array)
-                return null;
-
-            bool isSynced = lyr.TryGetProperty("syncType", out var st) && string.Equals(st.GetString(), "LINE_SYNCED", StringComparison.OrdinalIgnoreCase);
-            var lines = new List<LyricLine>();
-            int idx = 0;
-            foreach (var item in linesEl.EnumerateArray())
-            {
-                string words = item.TryGetProperty("words", out var wEl) ? (wEl.GetString() ?? "").Trim() : "";
-                double timeSec = idx * 3.0;
-                if (isSynced && item.TryGetProperty("startTimeMs", out var msEl) && double.TryParse(msEl.GetString(), out double ms))
-                    timeSec = ms / 1000.0;
-                lines.Add(new LyricLine(timeSec, words == "♪" ? "" : words));
-                idx++;
-            }
-
-            if (lines.Count == 0) return null;
-            return new TrackLyrics
-            {
-                Title = originalTitle,
-                Artist = cleanArtist,
-                IsSynced = isSynced,
-                StatusNote = isSynced ? $"Spotify Synced ({lines.Count} lines)" : $"Spotify Unsynced ({lines.Count} lines)",
-                Lines = lines
-            };
-        }
-        catch { return null; }
-    }
-
-    private static async Task<string> GetSpotifyWebTokenAsync(string spDc, CancellationToken ct)
-    {
-        long now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
-        if (spDc == _cachedSpDc && !string.IsNullOrEmpty(_cachedSpToken) && now < _cachedSpTokenExpiryMs - 60_000)
-            return _cachedSpToken;
-
-        try
-        {
-            using var req = new HttpRequestMessage(HttpMethod.Get, "https://open.spotify.com/get_access_token?reason=transport&productType=web_player");
-            req.Headers.TryAddWithoutValidation("Cookie", $"sp_dc={spDc}");
-            req.Headers.TryAddWithoutValidation("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36");
-            using var resp = await Http.SendAsync(req, ct).ConfigureAwait(false);
-            if (!resp.IsSuccessStatusCode) return "";
-            string json = await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
-            using var doc = JsonDocument.Parse(json);
-            string tok = doc.RootElement.TryGetProperty("accessToken", out var tEl) ? (tEl.GetString() ?? "") : "";
-            long exp = doc.RootElement.TryGetProperty("accessTokenExpirationTimestampMs", out var eEl) ? eEl.GetInt64() : now + 1800_000;
-            if (!string.IsNullOrEmpty(tok))
-            {
-                _cachedSpDc = spDc;
-                _cachedSpToken = tok;
-                _cachedSpTokenExpiryMs = exp;
-            }
-            return tok;
-        }
-        catch { return ""; }
     }
 
     private static async Task<TrackLyrics> CacheAndReturnAsync(string cacheFile, TrackLyrics result, CancellationToken ct)
