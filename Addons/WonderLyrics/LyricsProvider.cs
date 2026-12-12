@@ -102,46 +102,44 @@ internal sealed class LyricsProvider
             catch { }
         }
 
-        // 2. Exact LRCLIB /api/get lookup (keep plain fallback, but keep searching for a synced version!)
-        TrackLyrics? fallbackPlain = null;
-        var (exactRes, exactDur) = await TryFetchExactAsync(title, artist, album, durationSec, ct).ConfigureAwait(false);
-        if (exactRes != null)
-        {
-            if (exactRes.IsSynced || exactRes.IsInstrumental)
-                return await CacheAndReturnAsync(cacheFile, exactRes, ct).ConfigureAwait(false);
-            fallbackPlain = exactRes;
-        }
-
-        // 3. Cleaned title exact lookup (strips "- TikTok", "(Sped Up)", "(Slowed + Reverb)", remaster tags, etc.)
+        // 2. Query LRCLIB in parallel so variant/TikTok tracks upgrade to synced lyrics without sequential timeouts
         bool titleOrArtistCleaned = !cleanTitle.Equals(title, StringComparison.OrdinalIgnoreCase)
                                  || !cleanArtist.Equals(artist, StringComparison.OrdinalIgnoreCase);
-        if (titleOrArtistCleaned)
-        {
-            var (cleanExact, cleanDur) = await TryFetchExactAsync(cleanTitle, cleanArtist, "", durationSec, ct).ConfigureAwait(false);
-            if (cleanExact != null)
-            {
-                if (cleanExact.IsSynced)
-                    return await CacheAndReturnAsync(cacheFile, MaybeScaleTempoVariant(cleanExact, title, cleanDur, durationSec), ct).ConfigureAwait(false);
-                if (cleanExact.IsInstrumental)
-                    return await CacheAndReturnAsync(cacheFile, cleanExact, ct).ConfigureAwait(false);
-                fallbackPlain ??= cleanExact;
-            }
-        }
 
-        // 4. Fuzzy /api/search lookup preferring synced matches closest in duration
-        var (searchRes, searchDur) = await TryFetchSearchAsync(title, cleanArtist, durationSec, ct).ConfigureAwait(false);
-        if (searchRes != null && searchRes.IsSynced)
-            return await CacheAndReturnAsync(cacheFile, MaybeScaleTempoVariant(searchRes, title, searchDur, durationSec), ct).ConfigureAwait(false);
-        if (searchRes != null) fallbackPlain ??= searchRes;
+        var exactTask = TryFetchExactAsync(title, artist, album, durationSec, ct);
+        var cleanExactTask = titleOrArtistCleaned
+            ? TryFetchExactAsync(cleanTitle, cleanArtist, "", durationSec, ct)
+            : Task.FromResult<(TrackLyrics?, double)>((null, 0));
 
-        // 5. Fuzzy search with cleaned title (upgrades TikTok / Sped Up / Remix entries that only have plain lyrics)
-        if (titleOrArtistCleaned)
-        {
-            var (cleanSearch, cleanSearchDur) = await TryFetchSearchAsync(cleanTitle, cleanArtist, durationSec, ct).ConfigureAwait(false);
-            if (cleanSearch != null && cleanSearch.IsSynced)
-                return await CacheAndReturnAsync(cacheFile, MaybeScaleTempoVariant(cleanSearch, title, cleanSearchDur, durationSec), ct).ConfigureAwait(false);
-            if (cleanSearch != null) fallbackPlain ??= cleanSearch;
-        }
+        await Task.WhenAll(exactTask, cleanExactTask).ConfigureAwait(false);
+        var (exactRes, _) = exactTask.Result;
+        var (cleanExact, cleanDur) = cleanExactTask.Result;
+
+        if (exactRes != null && (exactRes.IsSynced || exactRes.IsInstrumental))
+            return await CacheAndReturnAsync(cacheFile, exactRes, ct).ConfigureAwait(false);
+
+        if (cleanExact != null && cleanExact.IsSynced)
+            return await CacheAndReturnAsync(cacheFile, MaybeScaleTempoVariant(cleanExact, title, cleanDur, durationSec), ct).ConfigureAwait(false);
+
+        TrackLyrics? fallbackPlain = exactRes ?? cleanExact;
+
+        // 3. Fuzzy /api/search lookup (in parallel for original + cleaned title if different)
+        var searchTask = TryFetchSearchAsync(cleanTitle, cleanArtist, durationSec, ct);
+        var origSearchTask = titleOrArtistCleaned
+            ? TryFetchSearchAsync(title, cleanArtist, durationSec, ct)
+            : Task.FromResult<(TrackLyrics?, double)>((null, 0));
+
+        await Task.WhenAll(searchTask, origSearchTask).ConfigureAwait(false);
+        var (origSearch, origSearchDur) = origSearchTask.Result;
+        var (cleanSearch, cleanSearchDur) = searchTask.Result;
+
+        if (origSearch != null && origSearch.IsSynced)
+            return await CacheAndReturnAsync(cacheFile, MaybeScaleTempoVariant(origSearch, title, origSearchDur, durationSec), ct).ConfigureAwait(false);
+
+        if (cleanSearch != null && cleanSearch.IsSynced)
+            return await CacheAndReturnAsync(cacheFile, MaybeScaleTempoVariant(cleanSearch, title, cleanSearchDur, durationSec), ct).ConfigureAwait(false);
+
+        fallbackPlain ??= origSearch ?? cleanSearch;
 
         if (fallbackPlain != null && (fallbackPlain.Lines.Count > 0 || fallbackPlain.IsInstrumental))
             return await CacheAndReturnAsync(cacheFile, fallbackPlain, ct).ConfigureAwait(false);
