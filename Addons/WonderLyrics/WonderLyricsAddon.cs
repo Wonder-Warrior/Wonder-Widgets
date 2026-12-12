@@ -285,10 +285,23 @@ public sealed class WonderLyricsAddon : IWidgetAddon
     private float _visProgress = 1f;
     private string _lastStaticRenderKey = "";
     private Label? _liveStatusLbl;
+    private Label? _liveProviderLbl;
     private Label? _liveFocusLbl;
     private Label? _songOffsetLbl;
     private WonderSlider? _songOffsetSlider;
     private string _shownOffsetTrackKey = "";
+
+    private (string Text, Color Color) FormatActiveSource(TrackLyrics lyrics, bool hasSession)
+    {
+        if (_previewMode)
+            return ("Currently using: Preview Demo", WonderTheme.Brand400);
+        if (!hasSession)
+            return ("Currently using: Waiting for music...", WonderTheme.TextMuted);
+        if (string.IsNullOrWhiteSpace(lyrics.StatusNote) || lyrics.StatusNote == "Fetching lyrics...")
+            return ("Currently using: Searching providers...", WonderTheme.TextMuted);
+        Color col = (lyrics.IsSynced || lyrics.IsInstrumental) ? WonderTheme.Brand400 : WonderTheme.TextMuted;
+        return ($"Currently using: {lyrics.StatusNote}", col);
+    }
 
     private int GetCurrentSongOffsetMs()
     {
@@ -644,6 +657,13 @@ public sealed class WonderLyricsAddon : IWidgetAddon
                     ? $"●  {title}{(string.IsNullOrWhiteSpace(artist) ? "" : $" — {artist}")}   •   {(string.IsNullOrWhiteSpace(lyrics.StatusNote) ? "Ready" : lyrics.StatusNote)}"
                     : "●  Waiting for music...";
             if (_liveStatusLbl.Text != st) _liveStatusLbl.Text = st;
+        }
+
+        if (_liveProviderLbl != null && !_liveProviderLbl.IsDisposed)
+        {
+            var (provText, provColor) = FormatActiveSource(lyrics, hasSession);
+            if (_liveProviderLbl.Text != provText) _liveProviderLbl.Text = provText;
+            if (_liveProviderLbl.ForeColor != provColor) _liveProviderLbl.ForeColor = provColor;
         }
 
         if (_liveFocusLbl != null && !_liveFocusLbl.IsDisposed)
@@ -1323,7 +1343,7 @@ public sealed class WonderLyricsAddon : IWidgetAddon
     public Control CreateSettingsView(int contentWidth)
     {
         var scroll = new WonderScrollPanel { Dock = DockStyle.Fill };
-        scroll.Disposed += (_, _) => { _liveStatusLbl = null; _liveFocusLbl = null; _songOffsetLbl = null; _songOffsetSlider = null; };
+        scroll.Disposed += (_, _) => { _liveStatusLbl = null; _liveProviderLbl = null; _liveFocusLbl = null; _songOffsetLbl = null; _songOffsetSlider = null; };
 
         int cw = Math.Max(580, contentWidth);
         const int padX = 18;
@@ -1974,7 +1994,7 @@ public sealed class WonderLyricsAddon : IWidgetAddon
             syncCtrls.Add(pSrc);
             sy += 42;
 
-            syncCtrls.Add(MakeFieldLabel("Lyrics Provider", padX, sy));
+            syncCtrls.Add(MakeFieldLabel("Lyrics Provider  (Auto priority: LyricsPlus → LRCLIB → NetEase)", padX, sy));
             sy += 18;
             string currentProv = _cfg.LyricsProvider is "LyricsPlus (Word-Synced)" or "LRCLIB" or "NetEase"
                 ? _cfg.LyricsProvider
@@ -1994,7 +2014,22 @@ public sealed class WonderLyricsAddon : IWidgetAddon
                     _ = LoadLyricsForTrackAsync(curSnap);
             };
             syncCtrls.Add(ddProv);
-            sy += 44;
+            sy += 38;
+
+            var (initProvText, initProvColor) = GetLiveState() is var liveNow
+                ? FormatActiveSource(liveNow.Lyrics, liveNow.HasSession)
+                : ("Currently using: Waiting for music...", WonderTheme.TextMuted);
+            _liveProviderLbl = new Label
+            {
+                Text = initProvText,
+                Location = new Point(padX, sy),
+                Size = new Size(innerW, 20),
+                ForeColor = initProvColor,
+                BackColor = Color.Transparent,
+                Font = WonderTheme.FontSmall
+            };
+            syncCtrls.Add(_liveProviderLbl);
+            sy += 26;
 
             // Song-specific timing offset (saved per song!)
             string curTrackTitle = "";

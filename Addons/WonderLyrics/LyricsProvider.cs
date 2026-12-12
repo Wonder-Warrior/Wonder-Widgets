@@ -15,6 +15,7 @@ public sealed class TrackLyrics
     public string Artist { get; set; } = "";
     public bool IsSynced { get; set; }
     public bool IsInstrumental { get; set; }
+    public string SourceName { get; set; } = "";
     public string StatusNote { get; set; } = "";
     public string FocusSource { get; set; } = ""; // "" | "Local" | "AI"
     public string FocusSummary { get; set; } = ""; // Human-readable summary of chosen words / AI status
@@ -23,8 +24,8 @@ public sealed class TrackLyrics
 }
 
 /// <summary>
-/// Zero-dependency synced lyrics engine backed by LRCLIB (exact /api/get + fuzzy /api/search fallback),
-/// enhanced LRC word-timestamp parsing, and fast local disk caching in Config\LyricsCache\.
+/// Multi-provider synced lyrics engine prioritizing LyricsPlus (word-synced),
+/// then LRCLIB (exact + fuzzy search), then NetEase, with disk caching in Config\LyricsCache\.
 /// </summary>
 internal sealed class LyricsProvider
 {
@@ -109,30 +110,60 @@ internal sealed class LyricsProvider
             try
             {
                 var cached = JsonSerializer.Deserialize<TrackLyrics>(await File.ReadAllTextAsync(cacheFile, ct).ConfigureAwait(false));
-                if (cached != null && (cached.Lines.Count > 0 || cached.IsInstrumental))
+                if (cached != null
+                    && (cached.Lines.Count > 0 || cached.IsInstrumental)
+                    && !string.IsNullOrWhiteSpace(cached.SourceName))
+                {
                     return cached;
+                }
             }
             catch { }
         }
 
         TrackLyrics? fallbackPlain = null;
 
-        // Provider: LyricsPlus (Apple Music / Musixmatch word-synced)
-        if (mode is "Auto (Best Synced)" or "LyricsPlus (Word-Synced)")
+        // Auto priority: 1. LyricsPlus (Word-Synced) -> 2. LRCLIB -> 3. NetEase -> plain fallback.
+        // Run LyricsPlus and LRCLIB concurrently so an LRCLIB fallback is ready immediately if LyricsPlus misses or times out.
+        if (mode == "Auto (Best Synced)")
         {
-            var lpRes = await TryFetchLyricsPlusAsync(title, cleanTitle, cleanArtist, album, durationSec, ct).ConfigureAwait(false);
+            using var lrcCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            var lpTask = TryFetchLyricsPlusAsync(title, cleanTitle, cleanArtist, album, durationSec, timeoutMs: 6000, ct);
+            var lrcTask = FetchLrclibAsync(title, artist, album, cleanTitle, cleanArtist, durationSec, lrcCts.Token);
+
+            var lpRes = await lpTask.ConfigureAwait(false);
             if (lpRes != null && lpRes.IsSynced)
-                return await CacheAndReturnAsync(cacheFile, lpRes, ct).ConfigureAwait(false);
-            if (lpRes != null) fallbackPlain ??= lpRes;
-            if (mode == "LyricsPlus (Word-Synced)")
             {
-                if (fallbackPlain != null && fallbackPlain.Lines.Count > 0)
-                    return await CacheAndReturnAsync(cacheFile, fallbackPlain, ct).ConfigureAwait(false);
-                return new TrackLyrics { Title = title, Artist = artist, StatusNote = "No lyrics found (LyricsPlus)" };
+                lrcCts.Cancel();
+                return await CacheAndReturnAsync(cacheFile, lpRes, ct).ConfigureAwait(false);
             }
+            if (lpRes != null) fallbackPlain ??= lpRes;
+
+            var (lrclibRes, lrclibPlain) = await lrcTask.ConfigureAwait(false);
+            if (lrclibRes != null && (lrclibRes.IsSynced || lrclibRes.IsInstrumental))
+                return await CacheAndReturnAsync(cacheFile, lrclibRes, ct).ConfigureAwait(false);
+            fallbackPlain ??= lrclibPlain;
+
+            var neRes = await TryFetchNetEaseAsync(title, cleanTitle, cleanArtist, durationSec, ct).ConfigureAwait(false);
+            if (neRes != null && neRes.IsSynced)
+                return await CacheAndReturnAsync(cacheFile, neRes, ct).ConfigureAwait(false);
+            if (neRes != null) fallbackPlain ??= neRes;
+
+            if (fallbackPlain != null && (fallbackPlain.Lines.Count > 0 || fallbackPlain.IsInstrumental))
+                return await CacheAndReturnAsync(cacheFile, fallbackPlain, ct).ConfigureAwait(false);
+
+            return new TrackLyrics { Title = title, Artist = artist, StatusNote = "No lyrics found" };
         }
 
-        // Provider: NetEase only
+        // Explicit provider: LyricsPlus only
+        if (mode == "LyricsPlus (Word-Synced)")
+        {
+            var lpRes = await TryFetchLyricsPlusAsync(title, cleanTitle, cleanArtist, album, durationSec, timeoutMs: 8000, ct).ConfigureAwait(false);
+            if (lpRes != null && lpRes.Lines.Count > 0)
+                return await CacheAndReturnAsync(cacheFile, lpRes, ct).ConfigureAwait(false);
+            return new TrackLyrics { Title = title, Artist = artist, StatusNote = "No lyrics found (LyricsPlus)" };
+        }
+
+        // Explicit provider: NetEase only
         if (mode == "NetEase")
         {
             var neRes = await TryFetchNetEaseAsync(title, cleanTitle, cleanArtist, durationSec, ct).ConfigureAwait(false);
@@ -141,51 +172,43 @@ internal sealed class LyricsProvider
             return new TrackLyrics { Title = title, Artist = artist, StatusNote = "No lyrics found (NetEase)" };
         }
 
-        // Provider: LRCLIB (used for LRCLIB or Auto fallback)
-        var (lrclibRes, lrclibPlain) = await FetchLrclibAsync(title, artist, album, cleanTitle, cleanArtist, durationSec, ct).ConfigureAwait(false);
-        if (lrclibRes != null && (lrclibRes.IsSynced || lrclibRes.IsInstrumental))
-            return await CacheAndReturnAsync(cacheFile, lrclibRes, ct).ConfigureAwait(false);
-        fallbackPlain ??= lrclibPlain;
-
-        // Auto fallback to NetEase when LyricsPlus + LRCLIB had no synced lyrics
-        if (mode == "Auto (Best Synced)")
-        {
-            var neRes = await TryFetchNetEaseAsync(title, cleanTitle, cleanArtist, durationSec, ct).ConfigureAwait(false);
-            if (neRes != null && neRes.IsSynced)
-                return await CacheAndReturnAsync(cacheFile, neRes, ct).ConfigureAwait(false);
-            if (neRes != null) fallbackPlain ??= neRes;
-        }
-
-        if (fallbackPlain != null && (fallbackPlain.Lines.Count > 0 || fallbackPlain.IsInstrumental))
-            return await CacheAndReturnAsync(cacheFile, fallbackPlain, ct).ConfigureAwait(false);
+        // Explicit provider: LRCLIB only
+        var (explicitLrc, explicitLrcPlain) = await FetchLrclibAsync(title, artist, album, cleanTitle, cleanArtist, durationSec, ct).ConfigureAwait(false);
+        if (explicitLrc != null && (explicitLrc.IsSynced || explicitLrc.IsInstrumental))
+            return await CacheAndReturnAsync(cacheFile, explicitLrc, ct).ConfigureAwait(false);
+        if (explicitLrcPlain != null && (explicitLrcPlain.Lines.Count > 0 || explicitLrcPlain.IsInstrumental))
+            return await CacheAndReturnAsync(cacheFile, explicitLrcPlain, ct).ConfigureAwait(false);
 
         return new TrackLyrics
         {
             Title = title,
             Artist = artist,
-            StatusNote = "No lyrics found"
+            StatusNote = "No lyrics found (LRCLIB)"
         };
     }
 
     private static async Task<TrackLyrics?> TryFetchLyricsPlusAsync(
-        string originalTitle, string cleanTitle, string cleanArtist, string album, double durationSec, CancellationToken ct)
+        string originalTitle, string cleanTitle, string cleanArtist, string album, double durationSec, int timeoutMs, CancellationToken ct)
     {
-        // Try exact title first (great for TikTok/custom edits), then cleaned title if needed
-        var res = await QueryLyricsPlusOnceAsync(originalTitle, cleanArtist, album, durationSec, originalTitle, ct).ConfigureAwait(false);
+        // Try exact title first (works well for TikTok/custom edits), then cleaned title if needed
+        var (res, timedOut) = await QueryLyricsPlusOnceAsync(originalTitle, cleanArtist, album, durationSec, originalTitle, timeoutMs, ct).ConfigureAwait(false);
         if (res != null && res.IsSynced) return res;
+        if (timedOut) return res;
 
         if (!cleanTitle.Equals(originalTitle, StringComparison.OrdinalIgnoreCase))
         {
-            var cleanRes = await QueryLyricsPlusOnceAsync(cleanTitle, cleanArtist, "", durationSec, originalTitle, ct).ConfigureAwait(false);
+            var (cleanRes, _) = await QueryLyricsPlusOnceAsync(cleanTitle, cleanArtist, "", durationSec, originalTitle, timeoutMs, ct).ConfigureAwait(false);
             if (cleanRes != null && cleanRes.IsSynced) return cleanRes;
             return res ?? cleanRes;
         }
         return res;
     }
 
-    private static async Task<TrackLyrics?> QueryLyricsPlusOnceAsync(
-        string queryTitle, string artist, string album, double durationSec, string displayTitle, CancellationToken ct)
+    private static async Task<(TrackLyrics? Lyrics, bool TimedOut)> QueryLyricsPlusOnceAsync(
+        string queryTitle, string artist, string album, double durationSec, string displayTitle, int timeoutMs, CancellationToken ct)
     {
+        using var reqCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        reqCts.CancelAfter(timeoutMs);
         try
         {
             var sb = new StringBuilder("https://lyricsplus.binimum.org/v2/lyrics/get?title=");
@@ -197,12 +220,17 @@ internal sealed class LyricsProvider
             if (durationSec is > 10 and < 3600)
                 sb.Append("&duration=").Append((int)Math.Round(durationSec));
 
-            using var resp = await Http.GetAsync(sb.ToString(), ct).ConfigureAwait(false);
-            if (!resp.IsSuccessStatusCode) return null;
-            string json = await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
+            using var resp = await Http.GetAsync(sb.ToString(), reqCts.Token).ConfigureAwait(false);
+            if (!resp.IsSuccessStatusCode) return (null, false);
+            string json = await resp.Content.ReadAsStringAsync(reqCts.Token).ConfigureAwait(false);
             using var doc = JsonDocument.Parse(json);
             if (!doc.RootElement.TryGetProperty("lyrics", out var lyricsEl) || lyricsEl.ValueKind != JsonValueKind.Array)
-                return null;
+                return (null, false);
+
+            string subSource = "";
+            if (doc.RootElement.TryGetProperty("metadata", out var metaEl) && metaEl.ValueKind == JsonValueKind.Object &&
+                metaEl.TryGetProperty("source", out var srcEl) && srcEl.ValueKind == JsonValueKind.String)
+                subSource = (srcEl.GetString() ?? "").Trim();
 
             string typeStr = doc.RootElement.TryGetProperty("type", out var tEl) && tEl.ValueKind == JsonValueKind.String
                 ? (tEl.GetString() ?? "") : "";
@@ -268,20 +296,46 @@ internal sealed class LyricsProvider
                 lines.Add(new LyricLine(timeSec, text, words));
             }
 
-            if (lines.Count == 0) return null;
+            if (lines.Count == 0) return (null, false);
             bool isSynced = anyTimed || lines.Count == 1;
-            return new TrackLyrics
+            string sourceName = FormatLyricsPlusSource(subSource);
+            return (new TrackLyrics
             {
                 Title = displayTitle,
                 Artist = artist,
                 IsSynced = isSynced,
+                SourceName = sourceName,
                 StatusNote = hasWordSync
-                    ? $"LyricsPlus Word-Synced ({lines.Count} lines)"
-                    : (isSynced ? $"LyricsPlus Synced ({lines.Count} lines)" : $"LyricsPlus Unsynced ({lines.Count} lines)"),
+                    ? $"{sourceName} • Word-Synced, {lines.Count} lines"
+                    : (isSynced ? $"{sourceName} • Synced, {lines.Count} lines" : $"{sourceName} • Unsynced, {lines.Count} lines"),
                 Lines = lines
-            };
+            }, false);
         }
-        catch { return null; }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+        {
+            return (null, true);
+        }
+        catch
+        {
+            return (null, false);
+        }
+    }
+
+    private static string FormatLyricsPlusSource(string raw)
+    {
+        if (string.IsNullOrWhiteSpace(raw)) return "LyricsPlus";
+        string trimmed = raw.Trim();
+        string pretty = trimmed.ToLowerInvariant() switch
+        {
+            "apple" or "applemusic" or "apple_music" => "Apple Music",
+            "musixmatch" or "musixmatch-word" => "Musixmatch",
+            "spotify" => "Spotify",
+            "lyricsplus" or "lyrics-plus" => "LyricsPlus",
+            _ => trimmed
+        };
+        return pretty.Equals("LyricsPlus", StringComparison.OrdinalIgnoreCase)
+            ? "LyricsPlus"
+            : $"LyricsPlus ({pretty})";
     }
 
     private static async Task<(TrackLyrics? SyncedOrInst, TrackLyrics? PlainFallback)> FetchLrclibAsync(
@@ -403,7 +457,8 @@ internal sealed class LyricsProvider
                     Title = originalTitle,
                     Artist = cleanArtist,
                     IsSynced = true,
-                    StatusNote = $"NetEase Synced ({parsed.Count} lines)",
+                    SourceName = "NetEase",
+                    StatusNote = $"NetEase • Synced, {parsed.Count} lines",
                     Lines = parsed
                 };
                 return MaybeScaleTempoVariant(track, originalTitle, dur, durationSec);
@@ -447,7 +502,7 @@ internal sealed class LyricsProvider
         }
 
         lyrics.Lines = scaledLines;
-        lyrics.StatusNote = $"Synced ({scaledLines.Count} lines, {1.0 / ratio:0.00}x tempo)";
+        lyrics.StatusNote = $"{lyrics.StatusNote} ({1.0 / ratio:0.00}x tempo)";
         return lyrics;
     }
 
@@ -542,12 +597,16 @@ internal sealed class LyricsProvider
             var lines = ParseLrc(synced);
             if (lines.Count > 0)
             {
+                bool hasWordTimes = lines.Any(l => l.Words is { Length: > 0 });
                 return new TrackLyrics
                 {
                     Title = fallbackTitle,
                     Artist = fallbackArtist,
                     IsSynced = true,
-                    StatusNote = $"Synced ({lines.Count} lines)",
+                    SourceName = "LRCLIB",
+                    StatusNote = hasWordTimes
+                        ? $"LRCLIB • Word-Synced, {lines.Count} lines"
+                        : $"LRCLIB • Synced, {lines.Count} lines",
                     Lines = lines
                 };
             }
@@ -560,7 +619,8 @@ internal sealed class LyricsProvider
                 Title = fallbackTitle,
                 Artist = fallbackArtist,
                 IsInstrumental = true,
-                StatusNote = "Instrumental",
+                SourceName = "LRCLIB",
+                StatusNote = "LRCLIB • Instrumental",
                 Lines = [new LyricLine(0, "♪  Instrumental  ♪")]
             };
         }
@@ -579,7 +639,8 @@ internal sealed class LyricsProvider
                     Title = fallbackTitle,
                     Artist = fallbackArtist,
                     IsSynced = false,
-                    StatusNote = $"Unsynced ({lines.Count} lines)",
+                    SourceName = "LRCLIB",
+                    StatusNote = $"LRCLIB • Unsynced, {lines.Count} lines",
                     Lines = lines
                 };
             }
@@ -670,7 +731,8 @@ internal sealed class LyricsProvider
         Title = "Midnight Drive",
         Artist = "Demo Track",
         IsSynced = true,
-        StatusNote = "Preview",
+        SourceName = "Preview Demo",
+        StatusNote = "Preview Demo • Synced",
         Lines =
         [
             new LyricLine(0.0,  "City lights blur across the midnight glass"),
