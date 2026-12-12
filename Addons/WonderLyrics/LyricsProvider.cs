@@ -31,8 +31,9 @@ internal sealed class LyricsProvider
     private static readonly HttpClient Http = CreateHttpClient();
     private static readonly Regex LrcTimestampRx = new(@"\[(\d{1,3}):(\d{2})(?:[\.:](\d{1,3}))?\]", RegexOptions.Compiled);
     private static readonly Regex WordTimestampRx = new(@"<(\d{1,3}):(\d{2})(?:[\.:](\d{1,3}))?>", RegexOptions.Compiled);
-    private static readonly Regex NoiseSuffixRx = new(@"\s*[\(\[](?:feat\.?|ft\.?|remaster(?:ed)?|deluxe|bonus|explicit|clean|radio\s+edit|live|version|original|official|video|audio|lyric)[^\)\]]*[\)\]]", RegexOptions.IgnoreCase | RegexOptions.Compiled);
-    private static readonly Regex DashRemasterRx = new(@"\s+-\s+(?:\d{4}\s+)?(?:remaster(?:ed)?|live|single|radio|acoustic|mono|stereo).*$", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+    private static readonly Regex NoiseSuffixRx = new(@"\s*[\(\[](?:feat\.?|ft\.?|remaster(?:ed)?|deluxe|bonus|explicit|clean|radio\s+edit|live|version|original|official|video|audio|lyric|tiktok|tik\s*tok|sped\s*up|speed\s*up|slowed|reverb|nightcore|remix|edit|extended|mix|vip)[^\)\]]*[\)\]]", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+    private static readonly Regex DashRemasterRx = new(@"\s+[-–—]\s+(?:\d{4}\s+)?(?:remaster(?:ed)?|live|single|radio|acoustic|mono|stereo|tiktok|tik\s*tok|sped\s*up|speed\s*up|slowed|reverb|nightcore|remix|edit|extended|version|mix|vip).*$", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+    private static readonly Regex TempoVariantRx = new(@"\b(?:sped\s*up|speed\s*up|slowed|nightcore|tiktok|tik\s*tok)\b", RegexOptions.IgnoreCase | RegexOptions.Compiled);
 
     private readonly string _cacheDir;
 
@@ -64,9 +65,9 @@ internal sealed class LyricsProvider
 
     public string GetCacheFilePath(string title, string artist)
     {
-        string cleanTitle = CleanTrackTitle(title);
-        string cleanArtist = CleanArtist(artist);
-        return Path.Combine(_cacheDir, HashKey($"{cleanArtist.ToLowerInvariant()}|{cleanTitle.ToLowerInvariant()}") + ".json");
+        string normTitle = title.Trim().ToLowerInvariant();
+        string normArtist = CleanArtist(artist).ToLowerInvariant();
+        return Path.Combine(_cacheDir, HashKey($"{normArtist}|{normTitle}") + ".json");
     }
 
     public async Task SaveToCacheAsync(string title, string artist, TrackLyrics lyrics, CancellationToken ct = default)
@@ -101,25 +102,49 @@ internal sealed class LyricsProvider
             catch { }
         }
 
-        // 2. Exact LRCLIB /api/get lookup
-        TrackLyrics? result = await TryFetchExactAsync(title, artist, album, durationSec, ct).ConfigureAwait(false);
-
-        // 3. Cleaned title exact lookup if needed
-        if (result == null && (!cleanTitle.Equals(title, StringComparison.OrdinalIgnoreCase) || !cleanArtist.Equals(artist, StringComparison.OrdinalIgnoreCase)))
-            result = await TryFetchExactAsync(cleanTitle, cleanArtist, "", durationSec, ct).ConfigureAwait(false);
-
-        // 4. Fuzzy /api/search lookup (picks best synced match closest to duration!)
-        result ??= await TryFetchSearchAsync(cleanTitle, cleanArtist, durationSec, ct).ConfigureAwait(false);
-
-        if (result != null && (result.Lines.Count > 0 || result.IsInstrumental))
+        // 2. Exact LRCLIB /api/get lookup (keep plain fallback, but keep searching for a synced version!)
+        TrackLyrics? fallbackPlain = null;
+        var (exactRes, exactDur) = await TryFetchExactAsync(title, artist, album, durationSec, ct).ConfigureAwait(false);
+        if (exactRes != null)
         {
-            try
-            {
-                await File.WriteAllTextAsync(cacheFile, JsonSerializer.Serialize(result), ct).ConfigureAwait(false);
-            }
-            catch { }
-            return result;
+            if (exactRes.IsSynced || exactRes.IsInstrumental)
+                return await CacheAndReturnAsync(cacheFile, exactRes, ct).ConfigureAwait(false);
+            fallbackPlain = exactRes;
         }
+
+        // 3. Cleaned title exact lookup (strips "- TikTok", "(Sped Up)", "(Slowed + Reverb)", remaster tags, etc.)
+        bool titleOrArtistCleaned = !cleanTitle.Equals(title, StringComparison.OrdinalIgnoreCase)
+                                 || !cleanArtist.Equals(artist, StringComparison.OrdinalIgnoreCase);
+        if (titleOrArtistCleaned)
+        {
+            var (cleanExact, cleanDur) = await TryFetchExactAsync(cleanTitle, cleanArtist, "", durationSec, ct).ConfigureAwait(false);
+            if (cleanExact != null)
+            {
+                if (cleanExact.IsSynced)
+                    return await CacheAndReturnAsync(cacheFile, MaybeScaleTempoVariant(cleanExact, title, cleanDur, durationSec), ct).ConfigureAwait(false);
+                if (cleanExact.IsInstrumental)
+                    return await CacheAndReturnAsync(cacheFile, cleanExact, ct).ConfigureAwait(false);
+                fallbackPlain ??= cleanExact;
+            }
+        }
+
+        // 4. Fuzzy /api/search lookup preferring synced matches closest in duration
+        var (searchRes, searchDur) = await TryFetchSearchAsync(title, cleanArtist, durationSec, ct).ConfigureAwait(false);
+        if (searchRes != null && searchRes.IsSynced)
+            return await CacheAndReturnAsync(cacheFile, MaybeScaleTempoVariant(searchRes, title, searchDur, durationSec), ct).ConfigureAwait(false);
+        if (searchRes != null) fallbackPlain ??= searchRes;
+
+        // 5. Fuzzy search with cleaned title (upgrades TikTok / Sped Up / Remix entries that only have plain lyrics)
+        if (titleOrArtistCleaned)
+        {
+            var (cleanSearch, cleanSearchDur) = await TryFetchSearchAsync(cleanTitle, cleanArtist, durationSec, ct).ConfigureAwait(false);
+            if (cleanSearch != null && cleanSearch.IsSynced)
+                return await CacheAndReturnAsync(cacheFile, MaybeScaleTempoVariant(cleanSearch, title, cleanSearchDur, durationSec), ct).ConfigureAwait(false);
+            if (cleanSearch != null) fallbackPlain ??= cleanSearch;
+        }
+
+        if (fallbackPlain != null && (fallbackPlain.Lines.Count > 0 || fallbackPlain.IsInstrumental))
+            return await CacheAndReturnAsync(cacheFile, fallbackPlain, ct).ConfigureAwait(false);
 
         return new TrackLyrics
         {
@@ -129,7 +154,45 @@ internal sealed class LyricsProvider
         };
     }
 
-    private static async Task<TrackLyrics?> TryFetchExactAsync(string title, string artist, string album, double durationSec, CancellationToken ct)
+    private static async Task<TrackLyrics> CacheAndReturnAsync(string cacheFile, TrackLyrics result, CancellationToken ct)
+    {
+        try
+        {
+            await File.WriteAllTextAsync(cacheFile, JsonSerializer.Serialize(result), ct).ConfigureAwait(false);
+        }
+        catch { }
+        return result;
+    }
+
+    private static TrackLyrics MaybeScaleTempoVariant(TrackLyrics lyrics, string originalTitle, double matchedDurSec, double actualDurSec)
+    {
+        if (!lyrics.IsSynced || lyrics.Lines.Count == 0 || matchedDurSec <= 15 || actualDurSec <= 15)
+            return lyrics;
+
+        double ratio = actualDurSec / matchedDurSec;
+        bool isTempoVariant = TempoVariantRx.IsMatch(originalTitle);
+        if (!isTempoVariant || Math.Abs(1.0 - ratio) < 0.05 || ratio < 0.55 || ratio > 1.55)
+            return lyrics;
+
+        var scaledLines = new List<LyricLine>(lyrics.Lines.Count);
+        foreach (var line in lyrics.Lines)
+        {
+            LyricWord[]? scaledWords = null;
+            if (line.Words is { Length: > 0 } words)
+            {
+                scaledWords = new LyricWord[words.Length];
+                for (int i = 0; i < words.Length; i++)
+                    scaledWords[i] = new LyricWord(words[i].TimeSec * ratio, words[i].Text);
+            }
+            scaledLines.Add(new LyricLine(line.TimeSec * ratio, line.Text, scaledWords));
+        }
+
+        lyrics.Lines = scaledLines;
+        lyrics.StatusNote = $"Synced ({scaledLines.Count} lines, {1.0 / ratio:0.00}x tempo)";
+        return lyrics;
+    }
+
+    private static async Task<(TrackLyrics? Lyrics, double DurationSec)> TryFetchExactAsync(string title, string artist, string album, double durationSec, CancellationToken ct)
     {
         try
         {
@@ -143,29 +206,32 @@ internal sealed class LyricsProvider
                 sb.Append("&duration=").Append((int)Math.Round(durationSec));
 
             using var resp = await Http.GetAsync(sb.ToString(), ct).ConfigureAwait(false);
-            if (!resp.IsSuccessStatusCode) return null;
+            if (!resp.IsSuccessStatusCode) return (null, 0);
             string json = await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
             using var doc = JsonDocument.Parse(json);
-            return ParseLrclibItem(doc.RootElement, title, artist);
+            double itemDur = doc.RootElement.TryGetProperty("duration", out var dp) && dp.ValueKind == JsonValueKind.Number ? dp.GetDouble() : 0;
+            return (ParseLrclibItem(doc.RootElement, title, artist), itemDur);
         }
-        catch { return null; }
+        catch { return (null, 0); }
     }
 
-    private static async Task<TrackLyrics?> TryFetchSearchAsync(string title, string artist, double durationSec, CancellationToken ct)
+    private static async Task<(TrackLyrics? Lyrics, double DurationSec)> TryFetchSearchAsync(string title, string artist, double durationSec, CancellationToken ct)
     {
         try
         {
             string q = string.IsNullOrWhiteSpace(artist) ? title : $"{artist} {title}";
             string url = $"https://lrclib.net/api/search?q={Uri.EscapeDataString(q)}";
             using var resp = await Http.GetAsync(url, ct).ConfigureAwait(false);
-            if (!resp.IsSuccessStatusCode) return null;
+            if (!resp.IsSuccessStatusCode) return (null, 0);
             string json = await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
             using var doc = JsonDocument.Parse(json);
-            if (doc.RootElement.ValueKind != JsonValueKind.Array) return null;
+            if (doc.RootElement.ValueKind != JsonValueKind.Array) return (null, 0);
 
             TrackLyrics? bestSynced = null;
+            double bestSyncedDur = 0;
             double bestSyncedScore = double.MaxValue;
             TrackLyrics? bestPlain = null;
+            double bestPlainDur = 0;
 
             foreach (var item in doc.RootElement.EnumerateArray())
             {
@@ -181,17 +247,19 @@ internal sealed class LyricsProvider
                     {
                         bestSyncedScore = durDiff;
                         bestSynced = parsed;
+                        bestSyncedDur = itemDur;
                     }
                 }
                 else if (bestPlain == null && (parsed.Lines.Count > 0 || parsed.IsInstrumental))
                 {
                     bestPlain = parsed;
+                    bestPlainDur = itemDur;
                 }
             }
 
-            return bestSynced ?? bestPlain;
+            return bestSynced != null ? (bestSynced, bestSyncedDur) : (bestPlain, bestPlainDur);
         }
-        catch { return null; }
+        catch { return (null, 0); }
     }
 
     private static TrackLyrics? ParseLrclibItem(JsonElement el, string fallbackTitle, string fallbackArtist)

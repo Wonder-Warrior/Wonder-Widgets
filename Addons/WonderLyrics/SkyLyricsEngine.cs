@@ -103,6 +103,25 @@ internal sealed class SkyLyricsEngine : IDisposable
         return built;
     }
 
+    private static (double Start, double End) GetEffectiveLineWindow(TrackLyrics lyrics, int lineIdx, double durSec)
+    {
+        int n = lyrics.Lines.Count;
+        if (n <= 0 || lineIdx < 0 || lineIdx >= n) return (0, 3.0);
+
+        if (!lyrics.IsSynced && durSec > 1.0)
+        {
+            double lineDur = durSec / n;
+            double s = lineIdx * lineDur;
+            return (s, (lineIdx + 1) * lineDur);
+        }
+
+        double lineStart = lyrics.Lines[lineIdx].TimeSec;
+        double rawNext = (lineIdx + 1 < n)
+            ? lyrics.Lines[lineIdx + 1].TimeSec
+            : (durSec > lineStart + 0.5 ? durSec : lineStart + 4.0);
+        return (lineStart, Math.Max(lineStart + 0.4, rawNext));
+    }
+
     private List<TimedSkyWord> BuildLineWords(
         Graphics g,
         TrackLyrics lyrics,
@@ -118,10 +137,7 @@ internal sealed class SkyLyricsEngine : IDisposable
         var line = lyrics.Lines[lineIdx];
         if (string.IsNullOrWhiteSpace(line.Text)) return result;
 
-        double lineStart = line.TimeSec;
-        double rawNext = (lineIdx + 1 < lyrics.Lines.Count)
-            ? lyrics.Lines[lineIdx + 1].TimeSec
-            : (durSec > lineStart + 0.5 ? durSec : lineStart + 4.0);
+        var (lineStart, rawNext) = GetEffectiveLineWindow(lyrics, lineIdx, durSec);
         double rawGap = Math.Max(0.4, rawNext - lineStart);
 
         var timedTokens = new List<(string Text, double Start, double End, bool IsParen)>();
@@ -487,7 +503,8 @@ internal sealed class SkyLyricsEngine : IDisposable
         if (activeIdx > 0 && cfg.SkyTransition != "Clear Per Line")
         {
             int prevLineIdx = activeIdx - 1;
-            double sinceNewLine = Math.Max(0.0, posSec - lyrics.Lines[activeIdx].TimeSec);
+            var (activeStart, _) = GetEffectiveLineWindow(lyrics, activeIdx, durSec);
+            double sinceNewLine = Math.Max(0.0, posSec - activeStart);
             double trailDur = cfg.SkyTransition == "Constellation Trail" ? 2.00 : 1.15;
             var prevWords = GetOrBuildLineWords(g, lyrics, prevLineIdx, durSec, skyRect, cfg, fontFactory);
             double maxStagger = Math.Min(0.32, prevWords.Count * 0.048);
