@@ -441,7 +441,8 @@ internal sealed class SkyLyricsEngine : IDisposable
         Color inactiveBase,
         Color glowColor,
         Color accent,
-        Func<string, float, FontStyle, Font> fontFactory)
+        Func<string, float, FontStyle, Font> fontFactory,
+        int waitSkipLineIdx = -1)
     {
         if (!cfg.LockPosition || cfg.SkyShowGuide)
         {
@@ -467,7 +468,17 @@ internal sealed class SkyLyricsEngine : IDisposable
         bool explicitInstrumental = (activeIdx < 0 && lyrics.Lines.Count > 0 && lyrics.Lines[0].TimeSec > posSec + 0.3)
                                  || (activeIdx >= 0 && activeIdx < lyrics.Lines.Count && string.IsNullOrWhiteSpace(lyrics.Lines[activeIdx].Text));
 
+        // While waiting for the next line after mid-line lyrics load, keep showing the music emblem smoothly
+        if (waitSkipLineIdx >= 0 && activeIdx == waitSkipLineIdx && activeIdx + 1 < lyrics.Lines.Count)
+        {
+            var (_, nextStartWait) = GetEffectiveLineWindow(lyrics, activeIdx, durSec);
+            float waitFadeOut = Math.Clamp((float)((nextStartWait - posSec) / 0.45), 0f, 1f);
+            RenderWaitingEmblem(g, posSec, waitFadeOut, skyRect, cfg, activeColor, gradColor, glowColor, fontFactory);
+            return;
+        }
+
         bool inLongGap = false;
+        bool isLastLine = activeIdx >= 0 && activeIdx == lyrics.Lines.Count - 1;
         double gapStartSec = 0, gapEndSec = 0;
         if (!explicitInstrumental && activeIdx >= 0 && activeIdx < lyrics.Lines.Count)
         {
@@ -484,98 +495,21 @@ internal sealed class SkyLyricsEngine : IDisposable
                 vocalEnd = curStart + Math.Min((nextStart - curStart) * 0.65, Math.Max(2.0, wc * 0.50));
             }
 
-            if (nextStart - vocalEnd >= 4.5)
+            if (isLastLine)
+            {
+                // Once the final line finishes, dissolve cleanly and never flash it back at song end
+                gapStartSec = vocalEnd + 1.0;
+                gapEndSec = double.PositiveInfinity;
+                if (posSec >= gapStartSec)
+                    inLongGap = true;
+            }
+            else if (nextStart - vocalEnd >= 4.5)
             {
                 gapStartSec = vocalEnd + 1.0;
                 gapEndSec = nextStart;
                 if (posSec >= gapStartSec && posSec < gapEndSec)
                     inLongGap = true;
             }
-        }
-
-        void DrawMusicSymbol(float fadeMul)
-        {
-            if (fadeMul <= 0.02f) return;
-            float pulse = 0.65f + 0.35f * MathF.Sin((float)(posSec * 3.1));
-
-            float padX = 88f, padY = 58f;
-            float cx = cfg.InstrumentalDotsPosition switch
-            {
-                "Top Left" or "Bottom Left" => skyRect.X + padX,
-                "Top Right" or "Bottom Right" => skyRect.Right - padX,
-                _ => skyRect.X + skyRect.Width * 0.5f
-            };
-            float cy = cfg.InstrumentalDotsPosition switch
-            {
-                "Top" or "Top Left" or "Top Right" => skyRect.Y + padY,
-                "Bottom" or "Bottom Left" or "Bottom Right" => skyRect.Bottom - padY,
-                _ => skyRect.Y + skyRect.Height * 0.5f
-            };
-
-            // 1. Breathing radial ambient glow orb
-            int orbA = Math.Clamp((int)(pulse * fadeMul * 72f), 0, 90);
-            if (orbA > 2)
-            {
-                float orbW = 136f + pulse * 24f;
-                float orbH = 62f + pulse * 12f;
-                using var orbPath = new GraphicsPath();
-                orbPath.AddEllipse(cx - orbW * 0.5f, cy - orbH * 0.5f, orbW, orbH);
-                using var pgb = new PathGradientBrush(orbPath)
-                {
-                    CenterColor = Color.FromArgb(orbA, glowColor),
-                    SurroundColors = [Color.FromArgb(0, glowColor)]
-                };
-                g.FillPath(pgb, orbPath);
-            }
-
-            // 2. Flanking harmonic equalizer wave bars (3 left, 3 right)
-            float barSpacing = 9.5f;
-            float innerOffset = 28f;
-            for (int side = -1; side <= 1; side += 2)
-            {
-                for (int b = 0; b < 3; b++)
-                {
-                    float bx = cx + side * (innerOffset + b * barSpacing);
-                    float wave = 0.30f + 0.70f * (0.5f + 0.5f * MathF.Sin((float)(posSec * 4.4) - b * 0.85f + (side < 0 ? 0f : 0.6f)));
-                    float barH = (7f + (2 - b) * 3.2f) * wave + 5f;
-                    int ba = Math.Clamp((int)((0.55f + 0.45f * wave) * fadeMul * (205 - b * 32)), 0, 225);
-                    if (ba < 6) continue;
-                    Color bc = Blend(activeColor, gradColor, (b + 1) / 4f);
-                    using var bPen = new Pen(Color.FromArgb(ba, bc), 2.8f) { StartCap = LineCap.Round, EndCap = LineCap.Round };
-                    g.DrawLine(bPen, bx, cy - barH * 0.5f, bx, cy + barH * 0.5f);
-                }
-            }
-
-            // 3. Orbiting micro-sparks
-            for (int k = 0; k < 2; k++)
-            {
-                float ang = (float)(posSec * 1.45) + k * MathF.PI;
-                float sx = cx + MathF.Cos(ang) * 58f;
-                float sy = cy + MathF.Sin(ang) * 19f;
-                float tw = 0.55f + 0.45f * MathF.Sin((float)(posSec * 5.2) + k * 2.1f);
-                int sa = Math.Clamp((int)(tw * fadeMul * 185f), 0, 210);
-                DrawFourPointStar(g, sx, sy, 3.8f + tw * 2.4f, Color.FromArgb(sa, activeColor));
-            }
-
-            // 4. Center glowing musical note
-            float noteSize = MathF.Max(22f, MathF.Min(36f, cfg.ActiveFontSize * 0.82f));
-            var f = GetCachedFont(cfg.FontFamily, noteSize, FontStyle.Bold, fontFactory);
-            float noteScale = 0.94f + 0.10f * pulse;
-            var stNote = g.Save();
-            g.TranslateTransform(cx, cy + MathF.Sin((float)(posSec * 2.2)) * 2.2f);
-            g.ScaleTransform(noteScale, noteScale);
-            var nRect = new RectangleF(-32f, -32f, 64f, 64f);
-            int gA = Math.Clamp((int)(pulse * fadeMul * 95f), 0, 120);
-            if (gA > 2)
-            {
-                using var gBr = new SolidBrush(Color.FromArgb(gA, glowColor));
-                g.DrawString("♪", f, gBr, new RectangleF(-33.5f, -32f, 64f, 64f), SharedCenterFmt);
-                g.DrawString("♪", f, gBr, new RectangleF(-30.5f, -32f, 64f, 64f), SharedCenterFmt);
-            }
-            int nA = Math.Clamp((int)((0.78f + 0.22f * pulse) * fadeMul * 245f), 0, 255);
-            using (var br = new SolidBrush(Color.FromArgb(nA, activeColor)))
-                g.DrawString("♪", f, br, nRect, SharedCenterFmt);
-            g.Restore(stNote);
         }
 
         if (explicitInstrumental)
@@ -587,19 +521,22 @@ internal sealed class SkyLyricsEngine : IDisposable
                     fadeOut = Math.Clamp((float)((lyrics.Lines[0].TimeSec - posSec) / 0.45), 0f, 1f);
                 else if (activeIdx >= 0 && activeIdx + 1 < lyrics.Lines.Count)
                     fadeOut = Math.Clamp((float)((lyrics.Lines[activeIdx + 1].TimeSec - posSec) / 0.45), 0f, 1f);
-                DrawMusicSymbol(fadeOut);
+                else if (isLastLine && durSec > 1)
+                    fadeOut = Math.Clamp((float)((durSec - posSec) / 0.65), 0f, 1f);
+                RenderWaitingEmblem(g, posSec, fadeOut, skyRect, cfg, activeColor, gradColor, glowColor, fontFactory);
             }
             return;
         }
 
         if (inLongGap)
         {
-            // Smoothly fade in the music playing symbol and fade it back out right before the next line arrives
             float symIn = Math.Clamp((float)((posSec - gapStartSec) / 0.55), 0f, 1f);
-            float symOut = Math.Clamp((float)((gapEndSec - posSec) / 0.45), 0f, 1f);
-            DrawMusicSymbol(symIn * symOut);
+            float symOut = isLastLine
+                ? (durSec > 1 ? Math.Clamp((float)((durSec - posSec) / 0.65), 0f, 1f) : 1f)
+                : Math.Clamp((float)((gapEndSec - posSec) / 0.45), 0f, 1f);
+            if (!isLastLine || (durSec > gapStartSec + 2.5))
+                RenderWaitingEmblem(g, posSec, symIn * symOut, skyRect, cfg, activeColor, gradColor, glowColor, fontFactory);
 
-            // Let the finished line dissolve smoothly over the first 0.85s of the gap, then stay clean
             double sinceGap = posSec - gapStartSec;
             if (sinceGap >= 0.85)
                 return;
@@ -619,7 +556,9 @@ internal sealed class SkyLyricsEngine : IDisposable
             double prevVocalEnd = prevLine.Words is { Length: > 0 } pw
                 ? pw[^1].TimeSec + 1.2
                 : prevStart + Math.Min((activeStart - prevStart) * 0.65, Math.Max(2.0, prevLine.Text.Split(' ', StringSplitOptions.RemoveEmptyEntries).Length * 0.50));
-            bool prevClearedByGap = string.IsNullOrWhiteSpace(prevLine.Text) || (activeStart - prevVocalEnd >= 4.5);
+            bool prevClearedByGap = string.IsNullOrWhiteSpace(prevLine.Text)
+                                 || prevLineIdx == waitSkipLineIdx
+                                 || (activeStart - prevVocalEnd >= 4.5);
 
             double sinceNewLine = Math.Max(0.0, posSec - activeStart);
             double trailDur = cfg.SkyTransition == "Constellation Trail" ? 2.00 : 1.15;
@@ -1185,6 +1124,96 @@ internal sealed class SkyLyricsEngine : IDisposable
         }
 
         g.Restore(st);
+    }
+
+    public void RenderWaitingEmblem(
+        Graphics g,
+        double posSec,
+        float fadeMul,
+        RectangleF skyRect,
+        WonderLyricsConfig cfg,
+        Color activeColor,
+        Color gradColor,
+        Color glowColor,
+        Func<string, float, FontStyle, Font> fontFactory)
+    {
+        if (fadeMul <= 0.02f) return;
+        float pulse = 0.65f + 0.35f * MathF.Sin((float)(posSec * 3.1));
+
+        float padX = 88f, padY = 58f;
+        float cx = cfg.InstrumentalDotsPosition switch
+        {
+            "Top Left" or "Bottom Left" => skyRect.X + padX,
+            "Top Right" or "Bottom Right" => skyRect.Right - padX,
+            _ => skyRect.X + skyRect.Width * 0.5f
+        };
+        float cy = cfg.InstrumentalDotsPosition switch
+        {
+            "Top" or "Top Left" or "Top Right" => skyRect.Y + padY,
+            "Bottom" or "Bottom Left" or "Bottom Right" => skyRect.Bottom - padY,
+            _ => skyRect.Y + skyRect.Height * 0.5f
+        };
+
+        int orbA = Math.Clamp((int)(pulse * fadeMul * 72f), 0, 90);
+        if (orbA > 2)
+        {
+            float orbW = 136f + pulse * 24f;
+            float orbH = 62f + pulse * 12f;
+            using var orbPath = new GraphicsPath();
+            orbPath.AddEllipse(cx - orbW * 0.5f, cy - orbH * 0.5f, orbW, orbH);
+            using var pgb = new PathGradientBrush(orbPath)
+            {
+                CenterColor = Color.FromArgb(orbA, glowColor),
+                SurroundColors = [Color.FromArgb(0, glowColor)]
+            };
+            g.FillPath(pgb, orbPath);
+        }
+
+        float barSpacing = 9.5f;
+        float innerOffset = 28f;
+        for (int side = -1; side <= 1; side += 2)
+        {
+            for (int b = 0; b < 3; b++)
+            {
+                float bx = cx + side * (innerOffset + b * barSpacing);
+                float wave = 0.30f + 0.70f * (0.5f + 0.5f * MathF.Sin((float)(posSec * 4.4) - b * 0.85f + (side < 0 ? 0f : 0.6f)));
+                float barH = (7f + (2 - b) * 3.2f) * wave + 5f;
+                int ba = Math.Clamp((int)((0.55f + 0.45f * wave) * fadeMul * (205 - b * 32)), 0, 225);
+                if (ba < 6) continue;
+                Color bc = Blend(activeColor, gradColor, (b + 1) / 4f);
+                using var bPen = new Pen(Color.FromArgb(ba, bc), 2.8f) { StartCap = LineCap.Round, EndCap = LineCap.Round };
+                g.DrawLine(bPen, bx, cy - barH * 0.5f, bx, cy + barH * 0.5f);
+            }
+        }
+
+        for (int k = 0; k < 2; k++)
+        {
+            float ang = (float)(posSec * 1.45) + k * MathF.PI;
+            float sx = cx + MathF.Cos(ang) * 58f;
+            float sy = cy + MathF.Sin(ang) * 19f;
+            float tw = 0.55f + 0.45f * MathF.Sin((float)(posSec * 5.2) + k * 2.1f);
+            int sa = Math.Clamp((int)(tw * fadeMul * 185f), 0, 210);
+            DrawFourPointStar(g, sx, sy, 3.8f + tw * 2.4f, Color.FromArgb(sa, activeColor));
+        }
+
+        float noteSize = MathF.Max(22f, MathF.Min(36f, cfg.ActiveFontSize * 0.82f));
+        var f = GetCachedFont(cfg.FontFamily, noteSize, FontStyle.Bold, fontFactory);
+        float noteScale = 0.94f + 0.10f * pulse;
+        var stNote = g.Save();
+        g.TranslateTransform(cx, cy + MathF.Sin((float)(posSec * 2.2)) * 2.2f);
+        g.ScaleTransform(noteScale, noteScale);
+        var nRect = new RectangleF(-32f, -32f, 64f, 64f);
+        int gA = Math.Clamp((int)(pulse * fadeMul * 95f), 0, 120);
+        if (gA > 2)
+        {
+            using var gBr = new SolidBrush(Color.FromArgb(gA, glowColor));
+            g.DrawString("♪", f, gBr, new RectangleF(-33.5f, -32f, 64f, 64f), SharedCenterFmt);
+            g.DrawString("♪", f, gBr, new RectangleF(-30.5f, -32f, 64f, 64f), SharedCenterFmt);
+        }
+        int nA = Math.Clamp((int)((0.78f + 0.22f * pulse) * fadeMul * 245f), 0, 255);
+        using (var br = new SolidBrush(Color.FromArgb(nA, activeColor)))
+            g.DrawString("♪", f, br, nRect, SharedCenterFmt);
+        g.Restore(stNote);
     }
 
     private static void DrawFourPointStar(Graphics g, float cx, float cy, float r, Color c)

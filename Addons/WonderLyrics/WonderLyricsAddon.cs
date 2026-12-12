@@ -278,6 +278,7 @@ public sealed class WonderLyricsAddon : IWidgetAddon
 
     private float _smoothScrollIdx;
     private int _lastActiveIdx = -1;
+    private int _waitSkipLineIdx = -1;
     private long _lineChangedTs;
     private long _lastFrameTs;
     private int _lastWinW, _lastWinH;
@@ -394,6 +395,7 @@ public sealed class WonderLyricsAddon : IWidgetAddon
     public void Stop()
     {
         _previewMode = false;
+        _waitSkipLineIdx = -1;
         _fetchCts?.Cancel();
         _fetchCts?.Dispose();
         _fetchCts = null;
@@ -444,6 +446,7 @@ public sealed class WonderLyricsAddon : IWidgetAddon
                 _monoPosSec = snapPos;
                 _monoClockTs = nowTs;
                 _monoPlaying = snap.IsPlaying;
+                _waitSkipLineIdx = -1;
                 trackChanged = true;
                 newThumb = snap.ThumbnailBytes;
             }
@@ -453,6 +456,7 @@ public sealed class WonderLyricsAddon : IWidgetAddon
                 _monoPosSec = 0;
                 _monoClockTs = nowTs;
                 _monoPlaying = false;
+                _waitSkipLineIdx = -1;
                 _lyrics = new TrackLyrics { StatusNote = "Nothing playing" };
             }
             else if (snap.HasSession)
@@ -461,6 +465,7 @@ public sealed class WonderLyricsAddon : IWidgetAddon
                 {
                     // Genuine seek or skip
                     _monoPosSec = snapPos;
+                    _waitSkipLineIdx = -1;
                 }
                 else if (snap.IsPlaying)
                 {
@@ -527,8 +532,28 @@ public sealed class WonderLyricsAddon : IWidgetAddon
             {
                 if (_lastTrackKey == snap.TrackKey)
                 {
+                    bool wasEmpty = _lyrics.Lines.Count == 0;
                     _lyrics = fetched;
                     _skyEngine.InvalidateLayout();
+
+                    // If lyrics arrived mid-line while the song is already playing, keep showing the music emblem
+                    // and enter smoothly on the next line instead of popping in halfway through a line
+                    if (wasEmpty && fetched.Lines.Count > 1 && _monoPlaying)
+                    {
+                        double dtSince = (Stopwatch.GetTimestamp() - _monoClockTs) / (double)Stopwatch.Frequency;
+                        int totalOffsetMs = _cfg.SyncOffsetMs + GetCurrentSongOffsetMs();
+                        double curPos = _monoPosSec + Math.Clamp(dtSince, 0, 30) + totalOffsetMs / 1000.0;
+                        double dur = _snapshot.Duration.TotalSeconds;
+                        int curIdx = FindActiveLineIndex(fetched, curPos, dur);
+                        if (curIdx >= 0 && curIdx + 1 < fetched.Lines.Count)
+                        {
+                            double lineStart = fetched.IsSynced
+                                ? fetched.Lines[curIdx].TimeSec
+                                : (dur > 1 ? curIdx * (dur / fetched.Lines.Count) : 0);
+                            if (curPos > lineStart + 0.65)
+                                _waitSkipLineIdx = curIdx;
+                        }
+                    }
                 }
             }
 
@@ -670,6 +695,8 @@ public sealed class WonderLyricsAddon : IWidgetAddon
         }
 
         int activeIdx = FindActiveLineIndex(lyrics, posSec, durSec);
+        if (_waitSkipLineIdx >= 0 && activeIdx != _waitSkipLineIdx)
+            _waitSkipLineIdx = -1;
         if (activeIdx != _lastActiveIdx)
         {
             _lastActiveIdx = activeIdx;
@@ -909,11 +936,22 @@ public sealed class WonderLyricsAddon : IWidgetAddon
                 using var fmtP = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center, Trimming = StringTrimming.EllipsisCharacter };
                 g.DrawString("♪  Play music to show lyrics", phFont, phBr, new RectangleF(contentX, topY, contentW, bodyH), fmtP);
             }
+            else
+            {
+                // Show the animated music symbol while lyrics are loading or unavailable
+                var bodyRect = new RectangleF(contentX, topY, contentW, bodyH);
+                if (_cfg.DisplayMode == "Floating Lyrics")
+                    _skyEngine.RenderWaitingEmblem(g, posSec, 1f, bodyRect, _cfg, activeColor, gradColor, glowColor, CreateSafeFont);
+                else
+                    DrawSingleLyricLine(g, FormatBreathingDots(posSec), bodyRect, align, isActive: true, opacity: 0.90f, 1f,
+                        activeColor, gradColor, inactiveBase, glowColor, accent);
+            }
             g.ResetTransform();
             return;
         }
 
         int activeIdx = FindActiveLineIndex(lyrics, posSec, durSec);
+        int waitSkip = _waitSkipLineIdx;
 
         // MODE A: WORDS IN THE SKY
         if (_cfg.DisplayMode == "Floating Lyrics")
@@ -921,7 +959,7 @@ public sealed class WonderLyricsAddon : IWidgetAddon
             float db = _beatReactor?.DropBoost ?? 0f;
             var skyRect = new RectangleF(contentX, topY, contentW, bodyH);
             _skyEngine.RenderSky(g, lyrics, activeIdx, posSec, durSec, db, skyRect, _cfg,
-                activeColor, gradColor, inactiveBase, glowColor, accent, CreateSafeFont);
+                activeColor, gradColor, inactiveBase, glowColor, accent, CreateSafeFont, waitSkip);
             g.ResetTransform();
             return;
         }
@@ -935,18 +973,19 @@ public sealed class WonderLyricsAddon : IWidgetAddon
         float slotH = _cfg.InactiveFontSize * (_cfg.WordWrap ? 1.75f : 1.35f) + _cfg.LineSpacing;
         float actSlotH = _cfg.ActiveFontSize * (_cfg.WordWrap ? 2.15f : 1.45f) + _cfg.LineSpacing;
 
-        bool inLongGap = false;
-        if (activeIdx >= 0 && activeIdx < lyrics.Lines.Count && !string.IsNullOrWhiteSpace(lyrics.Lines[activeIdx].Text))
+        bool inLongGap = waitSkip >= 0 && activeIdx == waitSkip;
+        if (!inLongGap && activeIdx >= 0 && activeIdx < lyrics.Lines.Count && !string.IsNullOrWhiteSpace(lyrics.Lines[activeIdx].Text))
         {
+            bool isLast = activeIdx == lyrics.Lines.Count - 1;
             double curStart = lyrics.IsSynced ? lyrics.Lines[activeIdx].TimeSec : (durSec > 1 ? activeIdx * (durSec / lyrics.Lines.Count) : 0);
-            double nextStart = (activeIdx + 1 < lyrics.Lines.Count)
+            double nextStart = !isLast
                 ? (lyrics.IsSynced ? lyrics.Lines[activeIdx + 1].TimeSec : (durSec > 1 ? (activeIdx + 1) * (durSec / lyrics.Lines.Count) : curStart + 4))
                 : (durSec > curStart + 0.5 ? durSec : curStart + 4);
             var curLine = lyrics.Lines[activeIdx];
             double vocalEnd = curLine.Words is { Length: > 0 } wArr
                 ? wArr[^1].TimeSec + 1.2
                 : curStart + Math.Min((nextStart - curStart) * 0.65, Math.Max(2.0, curLine.Text.Split(' ', StringSplitOptions.RemoveEmptyEntries).Length * 0.50));
-            if (nextStart - vocalEnd >= 4.5 && posSec >= vocalEnd + 1.0 && posSec < nextStart)
+            if (isLast ? (posSec >= vocalEnd + 1.0) : (nextStart - vocalEnd >= 4.5 && posSec >= vocalEnd + 1.0 && posSec < nextStart))
                 inLongGap = true;
         }
 
