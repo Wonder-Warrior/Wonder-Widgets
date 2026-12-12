@@ -218,6 +218,7 @@ internal sealed class LyricsProvider
                     ["limit"] = "5"
                 })
             };
+            req.Headers.TryAddWithoutValidation("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36");
             req.Headers.TryAddWithoutValidation("Referer", "https://music.163.com/");
             req.Headers.TryAddWithoutValidation("Cookie", "appver=1.5.0.75771");
 
@@ -230,21 +231,31 @@ internal sealed class LyricsProvider
                 songsEl.ValueKind != JsonValueKind.Array)
                 return null;
 
-            var candidates = new List<(long Id, double DurSec)>();
+            var candidates = new List<(long Id, double DurSec, double Penalty)>();
             foreach (var s in songsEl.EnumerateArray())
             {
                 if (!s.TryGetProperty("id", out var idEl) || idEl.ValueKind != JsonValueKind.Number) continue;
+                string sName = s.TryGetProperty("name", out var nEl) && nEl.ValueKind == JsonValueKind.String ? (nEl.GetString() ?? "") : "";
+                string sArtists = "";
+                if (s.TryGetProperty("artists", out var aEl) && aEl.ValueKind == JsonValueKind.Array)
+                    sArtists = string.Join(" ", aEl.EnumerateArray().Select(x => x.TryGetProperty("name", out var an) ? (an.GetString() ?? "") : ""));
+
+                // Reject unrelated tracks (e.g. fallback charts when query doesn't match)
+                if (!MatchesTrackTitle(sName, cleanTitle)) continue;
+                double artistPenalty = (!string.IsNullOrWhiteSpace(cleanArtist) && !MatchesArtist(sArtists, cleanArtist)) ? 60.0 : 0.0;
+
                 double dur = s.TryGetProperty("duration", out var dEl) && dEl.ValueKind == JsonValueKind.Number ? dEl.GetDouble() / 1000.0 : 0;
-                candidates.Add((idEl.GetInt64(), dur));
+                double durDiff = (durationSec > 10 && dur > 10) ? Math.Abs(dur - durationSec) : 0;
+                candidates.Add((idEl.GetInt64(), dur, durDiff + artistPenalty));
             }
             if (candidates.Count == 0) return null;
 
-            if (durationSec > 10)
-                candidates.Sort((a, b) => Math.Abs(a.DurSec - durationSec).CompareTo(Math.Abs(b.DurSec - durationSec)));
+            candidates.Sort((a, b) => a.Penalty.CompareTo(b.Penalty));
 
-            foreach (var (id, dur) in candidates.Take(4))
+            foreach (var (id, dur, _) in candidates.Take(4))
             {
                 using var lreq = new HttpRequestMessage(HttpMethod.Get, $"https://music.163.com/api/song/lyric?id={id}&lv=1&tv=-1");
+                lreq.Headers.TryAddWithoutValidation("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36");
                 lreq.Headers.TryAddWithoutValidation("Referer", "https://music.163.com/");
                 using var lresp = await Http.SendAsync(lreq, ct).ConfigureAwait(false);
                 if (!lresp.IsSuccessStatusCode) continue;
@@ -454,12 +465,16 @@ internal sealed class LyricsProvider
 
                 double itemDur = item.TryGetProperty("duration", out var dp) && dp.ValueKind == JsonValueKind.Number ? dp.GetDouble() : 0;
                 double durDiff = (durationSec > 10 && itemDur > 10) ? Math.Abs(itemDur - durationSec) : 0;
+                string itemTrack = item.TryGetProperty("trackName", out var tn) && tn.ValueKind == JsonValueKind.String ? (tn.GetString() ?? "") : "";
+                string itemArtist = item.TryGetProperty("artistName", out var an) && an.ValueKind == JsonValueKind.String ? (an.GetString() ?? "") : "";
+                double matchPenalty = (MatchesTrackTitle(itemTrack, title) ? 0 : 120) + (string.IsNullOrWhiteSpace(artist) || MatchesArtist(itemArtist, artist) ? 0 : 80);
+                double score = durDiff + matchPenalty;
 
                 if (parsed.IsSynced && parsed.Lines.Count > 0)
                 {
-                    if (durDiff < bestSyncedScore)
+                    if (score < bestSyncedScore)
                     {
-                        bestSyncedScore = durDiff;
+                        bestSyncedScore = score;
                         bestSynced = parsed;
                         bestSyncedDur = itemDur;
                     }
@@ -631,6 +646,38 @@ internal sealed class LyricsProvider
             new LyricLine(24.8, "Still awake and listening to the song we played")
         ]
     };
+
+    private static bool MatchesTrackTitle(string candidate, string query)
+    {
+        if (string.IsNullOrWhiteSpace(candidate) || string.IsNullOrWhiteSpace(query)) return false;
+        string cNorm = NormalizeForMatch(CleanTrackTitle(candidate));
+        string qNorm = NormalizeForMatch(CleanTrackTitle(query));
+        if (cNorm.Contains(qNorm, StringComparison.Ordinal) || qNorm.Contains(cNorm, StringComparison.Ordinal))
+            return true;
+        var qTokens = qNorm.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        if (qTokens.Length == 0) return false;
+        int hits = qTokens.Count(t => t.Length >= 2 && cNorm.Contains(t, StringComparison.Ordinal));
+        return hits >= Math.Max(1, (int)Math.Ceiling(qTokens.Length * 0.6));
+    }
+
+    private static bool MatchesArtist(string candidate, string query)
+    {
+        if (string.IsNullOrWhiteSpace(candidate) || string.IsNullOrWhiteSpace(query)) return true;
+        string cNorm = NormalizeForMatch(candidate);
+        string qNorm = NormalizeForMatch(query);
+        if (cNorm.Contains(qNorm, StringComparison.Ordinal) || qNorm.Contains(cNorm, StringComparison.Ordinal))
+            return true;
+        var qTokens = qNorm.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        return qTokens.Any(t => t.Length >= 3 && cNorm.Contains(t, StringComparison.Ordinal));
+    }
+
+    private static string NormalizeForMatch(string s)
+    {
+        var sb = new StringBuilder(s.Length);
+        foreach (char ch in s.ToLowerInvariant())
+            sb.Append(char.IsLetterOrDigit(ch) ? ch : ' ');
+        return Regex.Replace(sb.ToString(), @"\s+", " ").Trim();
+    }
 
     private static string CleanTrackTitle(string s)
     {
