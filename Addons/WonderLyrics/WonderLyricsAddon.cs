@@ -299,9 +299,13 @@ public sealed class WonderLyricsAddon : IWidgetAddon
     private void SetCurrentSongOffsetMs(int ms)
     {
         if (string.IsNullOrEmpty(_lastTrackKey)) return;
+        ms = Math.Clamp((int)Math.Round(ms / 50.0) * 50, -15000, 15000);
         _cfg.SongOffsets ??= new();
         if (ms == 0) _cfg.SongOffsets.Remove(_lastTrackKey);
         else _cfg.SongOffsets[_lastTrackKey] = ms;
+        _lastStaticRenderKey = "";
+        if (_window != null && !_window.IsDisposed && _visProgress > 0f)
+            _window.Redraw();
     }
 
     public void Initialize(IWidgetHost host)
@@ -1998,23 +2002,58 @@ public sealed class WonderLyricsAddon : IWidgetAddon
             syncCtrls.Add(_songOffsetLbl);
             sy += 18;
 
-            _songOffsetSlider = new WonderSlider("Song Offset", -15000, 15000, hasTrack ? GetCurrentSongOffsetMs() : 0, " ms", 0, innerW - 84) { Location = new Point(padX, sy) };
-            _songOffsetSlider.ValueChanged += v => SetCurrentSongOffsetMs(((int)v / 50) * 50);
-            _songOffsetSlider.ValueCommitted += _ => SaveConfig();
+            _songOffsetSlider = new WonderSlider("Song Offset", -15000, 15000, hasTrack ? GetCurrentSongOffsetMs() : 0, " ms", 0, innerW - 210) { Location = new Point(padX, sy) };
+            _songOffsetSlider.ValueChanged += v =>
+            {
+                int snapped = (int)Math.Round(v / 50.0) * 50;
+                SetCurrentSongOffsetMs(snapped);
+            };
+            _songOffsetSlider.ValueCommitted += v =>
+            {
+                int snapped = (int)Math.Round(v / 50.0) * 50;
+                if (_songOffsetSlider != null && !_songOffsetSlider.IsDisposed) _songOffsetSlider.Value = snapped;
+                SetCurrentSongOffsetMs(snapped);
+                SaveConfig();
+            };
 
-            var btnSongZero = new WonderButton("0 ms", 72, 32) { Location = new Point(cw - padX - 72, sy + 12) };
+            void NudgeSongOffset(int deltaMs)
+            {
+                int next = Math.Clamp(GetCurrentSongOffsetMs() + deltaMs, -15000, 15000);
+                SetCurrentSongOffsetMs(next);
+                if (_songOffsetSlider != null && !_songOffsetSlider.IsDisposed) _songOffsetSlider.Value = next;
+                SaveConfig();
+            }
+
+            var btnSongMinus = new WonderButton("-250", 62, 32) { Location = new Point(cw - padX - 198, sy + 12) };
+            btnSongMinus.Click += (_, _) => NudgeSongOffset(-250);
+
+            var btnSongZero = new WonderButton("0 ms", 62, 32) { Location = new Point(cw - padX - 130, sy + 12) };
             btnSongZero.Click += (_, _) =>
             {
                 SetCurrentSongOffsetMs(0);
                 if (_songOffsetSlider != null && !_songOffsetSlider.IsDisposed) _songOffsetSlider.Value = 0;
                 SaveConfig();
             };
-            syncCtrls.AddRange([_songOffsetSlider, btnSongZero]);
+
+            var btnSongPlus = new WonderButton("+250", 62, 32) { Location = new Point(cw - padX - 62, sy + 12) };
+            btnSongPlus.Click += (_, _) => NudgeSongOffset(250);
+
+            syncCtrls.AddRange([_songOffsetSlider, btnSongMinus, btnSongZero, btnSongPlus]);
             sy += 58;
 
             var sOff = new WonderSlider("Global Timing Offset", -15000, 15000, _cfg.SyncOffsetMs, " ms", 0, innerW - 244) { Location = new Point(padX, sy) };
-            sOff.ValueChanged += v => _cfg.SyncOffsetMs = ((int)v / 50) * 50;
-            sOff.ValueCommitted += _ => SaveConfig();
+            sOff.ValueChanged += v =>
+            {
+                _cfg.SyncOffsetMs = (int)Math.Round(v / 50.0) * 50;
+                _lastStaticRenderKey = "";
+                if (_window != null && !_window.IsDisposed && _visProgress > 0f) _window.Redraw();
+            };
+            sOff.ValueCommitted += v =>
+            {
+                _cfg.SyncOffsetMs = (int)Math.Round(v / 50.0) * 50;
+                sOff.Value = _cfg.SyncOffsetMs;
+                SaveConfig();
+            };
 
             var btnZero = new WonderButton("0 ms", 72, 32) { Location = new Point(cw - padX - 232, sy + 12) };
             btnZero.Click += (_, _) => { _cfg.SyncOffsetMs = 0; SaveConfig(); RebuildCards(preserveScroll: true); };
