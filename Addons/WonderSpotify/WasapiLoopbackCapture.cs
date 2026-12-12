@@ -137,7 +137,6 @@ internal sealed class WasapiLoopbackCapture : IDisposable
     public void Stop()
     {
         _running = false;
-        try { _thread?.Join(400); } catch { }
         _thread = null;
         _hasAudio = false;
     }

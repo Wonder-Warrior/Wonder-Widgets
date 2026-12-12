@@ -56,7 +56,6 @@ internal sealed unsafe class SkyBeatReactor : IDisposable
     public void Stop()
     {
         _running = false;
-        try { _thread?.Join(300); } catch { }
         _thread = null;
         Volatile.Write(ref _dropBoost, 0f);
     }

@@ -37,7 +37,7 @@ internal sealed class HostApplicationContext : ApplicationContext
     private readonly Icon _appIcon;
     private readonly Icon _traySmallIcon;
     private readonly HotkeyMessageWindow _hotkeyWnd;
-    private readonly SynchronizationContext? _uiSync;
+    private readonly Control _uiInvoker;
     private DashboardForm? _dashboard;
     private bool _sessionLocked;
     private bool _systemSuspended;
@@ -45,7 +45,8 @@ internal sealed class HostApplicationContext : ApplicationContext
 
     public HostApplicationContext()
     {
-        _uiSync = SynchronizationContext.Current;
+        _uiInvoker = new Control();
+        _ = _uiInvoker.Handle; // Force handle creation on the UI thread for safe cross-thread marshaling
         _manager = new AddonManager(OpenDashboard);
         _hotkeyWnd = new HotkeyMessageWindow(
             () => ToggleDashboard(),
@@ -254,10 +255,15 @@ internal sealed class HostApplicationContext : ApplicationContext
             }
         }
 
-        if (_uiSync != null && SynchronizationContext.Current != _uiSync)
-            _uiSync.Post(_ => Apply(), null);
-        else
-            Apply();
+        if (_uiInvoker.IsDisposed || !_uiInvoker.IsHandleCreated) return;
+        try
+        {
+            if (_uiInvoker.InvokeRequired)
+                _uiInvoker.BeginInvoke(Apply);
+            else
+                Apply();
+        }
+        catch { }
     }
 
     protected override void ExitThreadCore()
@@ -267,6 +273,7 @@ internal sealed class HostApplicationContext : ApplicationContext
         Win32.UnregisterHotKey(_hotkeyWnd.Handle, HotkeyId);
         _hotkeyWnd.DisposePowerNotification();
         _hotkeyWnd.DestroyHandle();
+        _uiInvoker.Dispose();
         _dashboard?.Close();
         _trayIcon.Visible = false;
         _trayIcon.Dispose();

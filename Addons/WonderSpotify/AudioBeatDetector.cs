@@ -96,7 +96,6 @@ internal sealed unsafe class AudioBeatDetector : IDisposable
     public void Stop()
     {
         _running = false;
-        try { _thread?.Join(350); } catch { }
         _thread = null;
         _hasAudio = false;
         Volatile.Write(ref _bassLevel, 0f);
