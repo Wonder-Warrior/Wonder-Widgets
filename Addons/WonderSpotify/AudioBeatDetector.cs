@@ -30,10 +30,12 @@ internal sealed unsafe class AudioBeatDetector : IDisposable
     private readonly float[] _window = new float[FftSize];
     private readonly float[] _re = new float[FftSize];
     private readonly float[] _im = new float[FftSize];
+    private readonly int[] _bitRev = new int[FftSize];
+    private readonly float[] _twiddleRe = new float[FftSize];
+    private readonly float[] _twiddleIm = new float[FftSize];
 
     // Per-bin 7-frame temporal history for online harmonic-percussive separation
     private readonly float[] _specHist = new float[MaxBins * MedFrames];
-    private readonly float[] _medianScratch = new float[MedFrames];
     private readonly float[] _prevPerc = new float[MaxBins];
 
     // 4.5-second onset & kick energy rings for autocorrelation tempo + phase alignment
@@ -46,7 +48,25 @@ internal sealed unsafe class AudioBeatDetector : IDisposable
     private int _ringPos;
     private Thread? _thread;
     private volatile bool _running;
+    private volatile bool _externalMode;
     private volatile bool _hasAudio;
+
+    // Persistent DSP state shared by standalone CaptureLoop and external shared-WASAPI feed
+    private int _dspSampleRate;
+    private float _b0, _b1, _b2, _a1, _a2;
+    private float _x1A, _x2A, _y1A, _y2A;
+    private float _x1B, _x2B, _y1B, _y2B;
+    private int _subMin, _subMax, _punchMin, _punchMax, _harmMin, _harmMax;
+    private float _hopSec, _hopMs;
+    private int _hopAccum;
+    private double _hopFullSq, _hopSubSq;
+    private int _specFrameIdx, _ossPos, _ossCount, _locPos, _locCount, _hopsSinceTempo;
+    private int _silentPackets, _quietHops;
+    private float _prevSubRms, _songKickRef, _songOssRef, _envBass, _envPulse;
+    private float _periodHops, _confidence, _phaseHops, _beatWinBestOss, _beatWinBestKick;
+    private bool _beatFiredInCycle;
+    private float _ossPrev2, _ossPrev1;
+    private long _localLastBeatTick;
 
     private float _sensitivity = 1.0f;
     private float _bassLevel;        // 0..1 smoothed kick/bass envelope
@@ -58,6 +78,7 @@ internal sealed unsafe class AudioBeatDetector : IDisposable
     private long _lastBeatTick;
 
     public bool IsRunning => _running;
+    public bool IsExternalMode => _externalMode;
     public bool HasActiveAudio => _hasAudio;
     public float BassLevel => Volatile.Read(ref _bassLevel);
     public float BeatPulse => Volatile.Read(ref _beatPulse);
@@ -77,11 +98,32 @@ internal sealed unsafe class AudioBeatDetector : IDisposable
     {
         for (int i = 0; i < FftSize; i++)
             _window[i] = 0.5f * (1f - MathF.Cos(2f * MathF.PI * i / (FftSize - 1)));
+
+        int j = 0;
+        for (int i = 0; i < FftSize; i++)
+        {
+            _bitRev[i] = j;
+            int bit = HalfFft;
+            for (; (j & bit) != 0; bit >>= 1) j ^= bit;
+            j ^= bit;
+        }
+
+        for (int len = 2; len <= FftSize; len <<= 1)
+        {
+            int half = len >> 1;
+            float ang = -2f * MathF.PI / len;
+            for (int k = 0; k < half; k++)
+            {
+                _twiddleRe[half + k] = MathF.Cos(ang * k);
+                _twiddleIm[half + k] = MathF.Sin(ang * k);
+            }
+        }
     }
 
     public void Start()
     {
-        if (_running) return;
+        if (_running && !_externalMode) return;
+        _externalMode = false;
         _running = true;
         _thread = new Thread(CaptureLoop)
         {
@@ -93,15 +135,366 @@ internal sealed unsafe class AudioBeatDetector : IDisposable
         _thread.Start();
     }
 
+    /// <summary>Starts beat detection without opening a second WASAPI stream; fed via FeedMonoSamples.</summary>
+    public void StartExternal()
+    {
+        if (_running && _externalMode) return;
+        _running = false;
+        _thread = null;
+        _externalMode = true;
+        _running = true;
+        _dspSampleRate = 0;
+    }
+
     public void Stop()
     {
         _running = false;
+        _externalMode = false;
         _thread = null;
         _hasAudio = false;
+        _dspSampleRate = 0;
         Volatile.Write(ref _bassLevel, 0f);
         Volatile.Write(ref _beatPulse, 0f);
         Volatile.Write(ref _estimatedBpm, 0f);
         Volatile.Write(ref _lockConfidence, 0f);
+    }
+
+    public void FeedMonoSamples(float[] samples, int count, int sampleRate)
+    {
+        if (!_running || !_externalMode || count <= 0) return;
+        if (_dspSampleRate != sampleRate)
+            InitDsp(sampleRate);
+        _silentPackets = 0;
+        for (int i = 0; i < count; i++)
+            ProcessMonoSample(samples[i]);
+    }
+
+    public void OnExternalSilenceTick()
+    {
+        if (!_running || !_externalMode) return;
+        HandleSilencePacket();
+    }
+
+    private void InitDsp(int sampleRate)
+    {
+        sampleRate = Math.Max(8000, sampleRate);
+        _dspSampleRate = sampleRate;
+
+        // 4th-order 105 Hz Linkwitz-Riley low-pass biquad (steep 24 dB/oct sub-kick isolation)
+        float fc = 105f;
+        float omega = 2f * MathF.PI * fc / sampleRate;
+        float sn = MathF.Sin(omega);
+        float cs = MathF.Cos(omega);
+        float alpha = sn / (2f * 0.70710678f);
+        float a0 = 1f + alpha;
+        _b0 = ((1f - cs) * 0.5f) / a0;
+        _b1 = (1f - cs) / a0;
+        _b2 = _b0;
+        _a1 = (-2f * cs) / a0;
+        _a2 = (1f - alpha) / a0;
+
+        _x1A = _x2A = _y1A = _y2A = 0f;
+        _x1B = _x2B = _y1B = _y2B = 0f;
+
+        float binHz = sampleRate / (float)FftSize;
+        _subMin   = Math.Max(1, (int)MathF.Floor(32f / binHz));
+        _subMax   = Math.Clamp((int)MathF.Ceiling(115f / binHz), _subMin + 1, 8);
+        _punchMin = _subMax + 1;
+        _punchMax = Math.Clamp((int)MathF.Ceiling(240f / binHz), _punchMin, 14);
+        _harmMin  = Math.Clamp((int)MathF.Floor(280f / binHz), _punchMax + 1, MaxBins - 10);
+        _harmMax  = Math.Clamp((int)MathF.Ceiling(1600f / binHz), _harmMin + 4, MaxBins - 1);
+
+        Array.Clear(_ring);
+        Array.Clear(_specHist);
+        Array.Clear(_prevPerc);
+        Array.Clear(_ossRing);
+        Array.Clear(_kickRing);
+        Array.Clear(_tempoBelief);
+        Array.Clear(_localHist);
+        _ringPos = 0;
+
+        _hopSec = HopSize / (float)sampleRate;
+        _hopMs = _hopSec * 1000f;
+        _hopAccum = 0;
+        _hopFullSq = 0;
+        _hopSubSq = 0;
+
+        _specFrameIdx = 0;
+        _ossPos = 0; _ossCount = 0;
+        _locPos = 0; _locCount = 0;
+        _hopsSinceTempo = 0;
+        _silentPackets = 0;
+        _quietHops = 0;
+
+        _prevSubRms = 0f;
+        _songKickRef = 0.012f;
+        _songOssRef = 0.015f;
+        _envBass = 0f;
+        _envPulse = 0f;
+
+        _periodHops = 0f;
+        _confidence = 0f;
+        _phaseHops = 0f;
+        _beatWinBestOss = 0f;
+        _beatWinBestKick = 0f;
+        _beatFiredInCycle = false;
+        _ossPrev2 = 0f;
+        _ossPrev1 = 0f;
+        _localLastBeatTick = 0;
+    }
+
+    private void HandleSilencePacket()
+    {
+        _silentPackets++;
+        _envBass *= 0.88f;
+        _envPulse *= 0.84f;
+        if (_envBass < 0.004f) _envBass = 0f;
+        if (_envPulse < 0.004f) _envPulse = 0f;
+        if (_silentPackets >= 12)
+        {
+            _hasAudio = false;
+            _confidence *= 0.85f;
+            Volatile.Write(ref _lockConfidence, _confidence);
+        }
+        Volatile.Write(ref _bassLevel, _envBass);
+        Volatile.Write(ref _beatPulse, _envPulse);
+    }
+
+    private static float Median7(float a0, float a1, float a2, float a3, float a4, float a5, float a6)
+    {
+        static void Sort2(ref float x, ref float y) { if (x > y) (x, y) = (y, x); }
+        Sort2(ref a0, ref a6); Sort2(ref a2, ref a3); Sort2(ref a4, ref a5);
+        Sort2(ref a0, ref a2); Sort2(ref a1, ref a4); Sort2(ref a3, ref a6);
+        Sort2(ref a0, ref a1); Sort2(ref a2, ref a5); Sort2(ref a3, ref a4);
+        Sort2(ref a1, ref a2); Sort2(ref a4, ref a6);
+        Sort2(ref a2, ref a3); Sort2(ref a4, ref a5);
+        Sort2(ref a1, ref a2); Sort2(ref a3, ref a4); Sort2(ref a5, ref a6);
+        return a3;
+    }
+
+    private void ProcessMonoSample(float mono)
+    {
+        float yA = _b0 * mono + _b1 * _x1A + _b2 * _x2A - _a1 * _y1A - _a2 * _y2A;
+        _x2A = _x1A; _x1A = mono; _y2A = _y1A; _y1A = yA;
+
+        float yB = _b0 * yA + _b1 * _x1B + _b2 * _x2B - _a1 * _y1B - _a2 * _y2B;
+        _x2B = _x1B; _x1B = yA; _y2B = _y1B; _y1B = yB;
+
+        _hopFullSq += mono * mono;
+        _hopSubSq  += yB * yB;
+
+        _ring[_ringPos] = mono;
+        _ringPos = (_ringPos + 1) & (FftSize - 1);
+        _hopAccum++;
+
+        if (_hopAccum < HopSize) return;
+
+        float fullRms = MathF.Sqrt((float)(_hopFullSq / _hopAccum));
+        float subRms  = MathF.Sqrt((float)(_hopSubSq / _hopAccum));
+        _hopAccum = 0;
+        _hopFullSq = 0;
+        _hopSubSq = 0;
+
+        bool audioNow = fullRms > 0.0005f;
+        _hasAudio = audioNow;
+        if (!audioNow)
+        {
+            _quietHops++;
+            if (_quietHops > 60)
+            {
+                _confidence = 0f;
+                _periodHops = 0f;
+                _ossCount = 0;
+                Array.Clear(_tempoBelief);
+                Volatile.Write(ref _estimatedBpm, 0f);
+                Volatile.Write(ref _lockConfidence, 0f);
+            }
+            _envBass *= 0.88f;
+            _envPulse *= 0.85f;
+            Volatile.Write(ref _bassLevel, _envBass);
+            Volatile.Write(ref _beatPulse, _envPulse);
+            return;
+        }
+        _quietHops = 0;
+
+        ComputeFft();
+
+        int frameSlot = _specFrameIdx % MedFrames;
+        _specFrameIdx++;
+
+        float percSubFlux = 0f;
+        float percPunchFlux = 0f;
+        float harmMidFlux = 0f;
+
+        for (int k = _subMin; k <= _harmMax; k++)
+        {
+            float mag = MathF.Sqrt(_re[k] * _re[k] + _im[k] * _im[k]) / (FftSize * 0.25f);
+            int baseOff = k * MedFrames;
+            _specHist[baseOff + frameSlot] = mag;
+
+            float harmonicEst = Median7(
+                _specHist[baseOff],     _specHist[baseOff + 1], _specHist[baseOff + 2],
+                _specHist[baseOff + 3], _specHist[baseOff + 4], _specHist[baseOff + 5], _specHist[baseOff + 6]);
+
+            float perc = MathF.Max(0f, mag - harmonicEst * 1.12f);
+            float rise = MathF.Max(0f, perc - _prevPerc[k]);
+            _prevPerc[k] = perc;
+
+            if (k <= _subMax) percSubFlux += rise;
+            else if (k <= _punchMax) percPunchFlux += rise;
+            else if (k >= _harmMin) harmMidFlux += rise;
+        }
+
+        percSubFlux   /= Math.Max(1, _subMax - _subMin + 1);
+        percPunchFlux /= Math.Max(1, _punchMax - _punchMin + 1);
+        harmMidFlux   /= Math.Max(1, _harmMax - _harmMin + 1);
+
+        float subRise = MathF.Max(0f, subRms - _prevSubRms);
+        _prevSubRms = subRms;
+
+        float subShare = subRms / MathF.Max(0.001f, fullRms);
+        float drumRatio = (percSubFlux * 1.6f + percPunchFlux * 0.6f) / MathF.Max(0.0004f, harmMidFlux * 2.4f);
+        float purity = Math.Clamp(drumRatio, 0f, 1.4f);
+        if (subShare < 0.16f) purity *= (subShare / 0.16f) * (subShare / 0.16f);
+
+        float oss = (subRise * 0.55f + percSubFlux * 0.35f + percPunchFlux * 0.10f) * purity;
+
+        if (subRms > _songKickRef) _songKickRef = _songKickRef * 0.72f + subRms * 0.28f;
+        else _songKickRef = MathF.Max(0.003f, _songKickRef * MathF.Exp(-_hopSec / 7.5f));
+
+        if (oss > _songOssRef) _songOssRef = _songOssRef * 0.78f + oss * 0.22f;
+        else _songOssRef = MathF.Max(0.002f, _songOssRef * MathF.Exp(-_hopSec / 6.5f));
+
+        float normBass = Math.Clamp(subRms / MathF.Max(0.004f, _songKickRef), 0f, 1.25f);
+        if (normBass > _envBass) _envBass = _envBass * 0.28f + MathF.Min(1f, normBass) * 0.72f;
+        else _envBass *= MathF.Exp(-_hopSec * 7.0f);
+
+        _ossRing[_ossPos] = oss;
+        _kickRing[_ossPos] = subRms;
+        _ossPos = (_ossPos + 1) % OssRingLen;
+        if (_ossCount < OssRingLen) _ossCount++;
+
+        _localHist[_locPos] = oss;
+        _locPos = (_locPos + 1) % _localHist.Length;
+        if (_locCount < _localHist.Length) _locCount++;
+
+        _hopsSinceTempo++;
+        if (_ossCount >= 160 && _hopsSinceTempo >= 32)
+        {
+            _hopsSinceTempo = 0;
+            UpdateTempoAndPhase(_ossPos, _ossCount, _hopMs, ref _periodHops, ref _confidence, ref _phaseHops);
+            Volatile.Write(ref _estimatedBpm, _periodHops > 0f ? 60000f / (_periodHops * _hopMs) : 0f);
+            Volatile.Write(ref _lockConfidence, _confidence);
+        }
+
+        float sens = Volatile.Read(ref _sensitivity);
+        long nowTick = Environment.TickCount64;
+        long sinceLast = nowTick - _localLastBeatTick;
+        bool fired = false;
+        float firedStrength = 0f;
+
+        if (_confidence >= 0.28f && _periodHops >= 32f && _periodHops <= 86f)
+        {
+            float prevPhase = _phaseHops;
+            _phaseHops = (_phaseHops + 1f) % _periodHops;
+
+            float halfP = _periodHops * 0.5f;
+            if (prevPhase < halfP && _phaseHops >= halfP)
+            {
+                _beatFiredInCycle = false;
+                _beatWinBestOss = 0f;
+                _beatWinBestKick = 0f;
+            }
+
+            float signedOff = _phaseHops <= halfP ? _phaseHops : (_phaseHops - _periodHops);
+            float winHalf = MathF.Max(4.0f, _periodHops * 0.16f);
+
+            if (MathF.Abs(signedOff) <= winHalf)
+            {
+                if (oss > _beatWinBestOss) _beatWinBestOss = oss;
+                if (subRms > _beatWinBestKick) _beatWinBestKick = subRms;
+
+                float locMeanOss = 0f;
+                for (int i = 0; i < _locCount; i++) locMeanOss += _localHist[i];
+                locMeanOss /= Math.Max(1, _locCount);
+
+                bool isCrest = _ossPrev1 > 0.0008f && _ossPrev1 >= _ossPrev2 && _ossPrev1 >= oss;
+                bool pastCenter = signedOff >= 0.5f && signedOff <= 3.0f;
+
+                float minKickRatio = Math.Clamp(0.36f / MathF.Sqrt(sens), 0.14f, 0.65f);
+                float minOssMult   = Math.Clamp(0.95f / sens, 0.30f, 2.20f);
+                float minSongOss   = Math.Clamp(0.24f / sens, 0.07f, 0.50f);
+
+                bool hasImpact = _beatWinBestKick >= _songKickRef * minKickRatio
+                              && _beatWinBestOss  >= MathF.Max(_songOssRef * minSongOss, MathF.Max(0.0012f, locMeanOss * minOssMult))
+                              && subShare >= Math.Clamp(0.14f / MathF.Sqrt(sens), 0.06f, 0.28f);
+
+                if (!_beatFiredInCycle && hasImpact && (isCrest || pastCenter) && sinceLast >= (long)(_periodHops * _hopMs * 0.68f))
+                {
+                    fired = true;
+                    _beatFiredInCycle = true;
+
+                    if (isCrest)
+                        _phaseHops = (_phaseHops - signedOff * 0.30f + _periodHops) % _periodHops;
+
+                    float impactRatio = _beatWinBestKick / MathF.Max(0.004f, _songKickRef);
+                    firedStrength = Math.Clamp(0.58f + (impactRatio - 0.30f) * 0.65f, 0.60f, 1.0f);
+                }
+            }
+            else if (sens >= 1.35f && sinceLast >= 180)
+            {
+                float distHalf = MathF.Abs(_phaseHops - halfP);
+                if (distHalf <= winHalf * 0.65f
+                    && _ossPrev1 >= _ossPrev2 && _ossPrev1 > oss
+                    && _ossPrev1 >= _songOssRef * (0.72f / sens)
+                    && subRms >= _songKickRef * 0.58f)
+                {
+                    fired = true;
+                    firedStrength = 0.76f;
+                }
+            }
+        }
+        else if (_locCount >= 24)
+        {
+            bool isPeak = _ossPrev1 > 0.002f && _ossPrev1 >= _ossPrev2 && _ossPrev1 > oss;
+            if (isPeak && sinceLast >= 240)
+            {
+                float sum = 0f;
+                for (int i = 0; i < _locCount; i++) { _localSort[i] = _localHist[i]; sum += _localHist[i]; }
+                Array.Sort(_localSort, 0, _locCount);
+                float med = _localSort[_locCount / 2];
+                float p80 = _localSort[(int)(_locCount * 0.80f)];
+                float mean = sum / _locCount;
+                float thresh = MathF.Max(med + MathF.Max(0.0012f, p80 - med) * (2.7f / sens), mean * (2.1f / MathF.Pow(sens, 0.6f)) + 0.0025f);
+
+                if (_ossPrev1 > thresh
+                    && subRms >= _songKickRef * Math.Clamp(0.46f / MathF.Sqrt(sens), 0.18f, 0.70f)
+                    && subShare >= 0.20f)
+                {
+                    fired = true;
+                    firedStrength = Math.Clamp(0.62f + (_ossPrev1 - thresh) / MathF.Max(0.002f, thresh) * 0.35f, 0.62f, 1.0f);
+                }
+            }
+        }
+
+        if (fired)
+        {
+            _localLastBeatTick = nowTick;
+            _envPulse = MathF.Max(_envPulse, firedStrength);
+            Volatile.Write(ref _lastBeatStrength, firedStrength);
+            Volatile.Write(ref _lastBeatTick, nowTick);
+            Interlocked.Increment(ref _beatCounter);
+        }
+        else
+        {
+            _envPulse *= MathF.Exp(-_hopSec * 5.8f);
+        }
+
+        _ossPrev2 = _ossPrev1;
+        _ossPrev1 = oss;
+
+        Volatile.Write(ref _bassLevel, Math.Clamp(_envBass, 0f, 1f));
+        Volatile.Write(ref _beatPulse, Math.Clamp(_envPulse, 0f, 1f));
     }
 
     private void CaptureLoop()
@@ -191,113 +584,39 @@ internal sealed unsafe class AudioBeatDetector : IDisposable
                 var fnReleaseBuffer = (delegate* unmanaged[Stdcall]<IntPtr, uint, int>)GetVtbl(pCapture, 4);
                 var fnGetNextPkt = (delegate* unmanaged[Stdcall]<IntPtr, out uint, int>)GetVtbl(pCapture, 5);
 
-                // 4th-order 105 Hz Linkwitz-Riley low-pass biquad (steep 24 dB/oct sub-kick isolation)
-                float fc = 105f;
-                float omega = 2f * MathF.PI * fc / sampleRate;
-                float sn = MathF.Sin(omega);
-                float cs = MathF.Cos(omega);
-                float alpha = sn / (2f * 0.70710678f);
-                float a0 = 1f + alpha;
-                float b0 = ((1f - cs) * 0.5f) / a0;
-                float b1 = (1f - cs) / a0;
-                float b2 = b0;
-                float a1 = (-2f * cs) / a0;
-                float a2 = (1f - alpha) / a0;
-
-                float x1A = 0f, x2A = 0f, y1A = 0f, y2A = 0f;
-                float x1B = 0f, x2B = 0f, y1B = 0f, y2B = 0f;
-
-                // FFT bin boundaries (~23.4 Hz/bin at 48 kHz)
-                float binHz = sampleRate / (float)FftSize;
-                int subMin   = Math.Max(1, (int)MathF.Floor(32f / binHz));
-                int subMax   = Math.Clamp((int)MathF.Ceiling(115f / binHz), subMin + 1, 8);
-                int punchMin = subMax + 1;
-                int punchMax = Math.Clamp((int)MathF.Ceiling(240f / binHz), punchMin, 14);
-                int harmMin  = Math.Clamp((int)MathF.Floor(280f / binHz), punchMax + 1, MaxBins - 10);
-                int harmMax  = Math.Clamp((int)MathF.Ceiling(1600f / binHz), harmMin + 4, MaxBins - 1);
-
-                Array.Clear(_ring);
-                Array.Clear(_specHist);
-                Array.Clear(_prevPerc);
-                Array.Clear(_ossRing);
-                Array.Clear(_kickRing);
-                Array.Clear(_tempoBelief);
-                Array.Clear(_localHist);
-                _ringPos = 0;
-
-                float hopSec = HopSize / (float)sampleRate;
-                float hopMs = hopSec * 1000f;
-                int hopAccum = 0;
-                double hopFullSq = 0;
-                double hopSubSq = 0;
-
-                int specFrameIdx = 0;
-                int ossPos = 0, ossCount = 0;
-                int locPos = 0, locCount = 0;
-                int hopsSinceTempo = 0;
-                int silentPackets = 0;
-
-                float prevSubRms = 0f;
-                float songKickRef = 0.012f; // Slow ~7.5s song kick ceiling (keeps quiet intros/verses calm!)
-                float songOssRef = 0.015f;
-                float envBass = 0f;
-                float envPulse = 0f;
-
-                // Phase-Locked Beat Clock state (in hop frames!)
-                float periodHops = 0f;      // Estimated beat period in hops (e.g. 112 BPM = 50.2 hops)
-                float confidence = 0f;      // 0..1 groove lock confidence
-                float phaseHops = 0f;       // Progress [0 .. periodHops) toward next beat
-                float beatWinBestOss = 0f;  // Strongest percussive onset inside current beat window
-                float beatWinBestKick = 0f; // Strongest kick RMS inside current beat window
-                bool beatFiredInCycle = false;
-
-                // Fallback peak tracker (used during first ~1.5s before tempo locks, or free-tempo tracks)
-                float ossPrev2 = 0f, ossPrev1 = 0f;
-                long lastBeatTick = 0;
+                InitDsp(sampleRate);
                 long lastDevCheckTick = Environment.TickCount64;
-                int quietHops = 0;
 
-                while (_running)
+                while (_running && !_externalMode)
                 {
-                    // Detect Windows default audio output switch (e.g. Speakers <-> Headphones) every 600ms!
                     long chkTick = Environment.TickCount64;
                     if (chkTick - lastDevCheckTick >= 3000)
                     {
                         lastDevCheckTick = chkTick;
                         string curDefId = GetDefaultDeviceId(pEnum);
                         if (!string.IsNullOrEmpty(curDefId) && !curDefId.Equals(activeDeviceId, StringComparison.OrdinalIgnoreCase))
-                            break; // Immediately reconnect to the new default audio output!
+                            break;
                     }
 
                     if (fnGetNextPkt(pCapture, out uint packetFrames) != 0) break;
 
                     if (packetFrames == 0)
                     {
-                        silentPackets++;
-                        envBass *= 0.88f;
-                        envPulse *= 0.84f;
-                        if (envBass < 0.004f) envBass = 0f;
-                        if (envPulse < 0.004f) envPulse = 0f;
-                        if (silentPackets >= 22)
-                        {
-                            _hasAudio = false;
-                            confidence *= 0.85f;
-                            Volatile.Write(ref _lockConfidence, confidence);
-                        }
-                        Volatile.Write(ref _bassLevel, envBass);
-                        Volatile.Write(ref _beatPulse, envPulse);
-                        Thread.Sleep(silentPackets >= 22 ? 25 : 8);
+                        HandleSilencePacket();
+                        Thread.Sleep(_silentPackets >= 12 ? 40 : 16);
                         continue;
                     }
 
-                    silentPackets = 0;
+                    _silentPackets = 0;
 
-                    while (_running && packetFrames > 0)
+                    while (_running && !_externalMode && packetFrames > 0)
                     {
                         if (fnGetBuffer(pCapture, out IntPtr dataPtr, out uint frames, out uint flags, out _, out _) != 0)
                             break;
 
                         bool silent = (flags & AUDCLNT_BUFFERFLAGS_SILENT) != 0 || dataPtr == IntPtr.Zero;
+                        float invCh = 1f / channels;
+                        float inv16 = 1f / (32768f * channels);
 
                         for (uint f = 0; f < frames; f++)
                         {
@@ -309,275 +628,17 @@ internal sealed unsafe class AudioBeatDetector : IDisposable
                                     float* src = (float*)dataPtr;
                                     int idx = (int)(f * channels);
                                     for (int c = 0; c < channels; c++) mono += src[idx + c];
-                                    mono /= channels;
+                                    mono *= invCh;
                                 }
                                 else if (bitsPerSample == 16)
                                 {
                                     short* src = (short*)dataPtr;
                                     int idx = (int)(f * channels);
-                                    for (int c = 0; c < channels; c++) mono += src[idx + c] / 32768f;
-                                    mono /= channels;
+                                    for (int c = 0; c < channels; c++) mono += src[idx + c];
+                                    mono *= inv16;
                                 }
                             }
-
-                            // 4th-order 105 Hz Linkwitz-Riley sub-kick filter
-                            float yA = b0 * mono + b1 * x1A + b2 * x2A - a1 * y1A - a2 * y2A;
-                            x2A = x1A; x1A = mono; y2A = y1A; y1A = yA;
-
-                            float yB = b0 * yA + b1 * x1B + b2 * x2B - a1 * y1B - a2 * y2B;
-                            x2B = x1B; x1B = yA; y2B = y1B; y1B = yB;
-
-                            hopFullSq += mono * mono;
-                            hopSubSq  += yB * yB;
-
-                            _ring[_ringPos] = mono;
-                            _ringPos = (_ringPos + 1) & (FftSize - 1);
-                            hopAccum++;
-
-                            if (hopAccum >= HopSize)
-                            {
-                                float fullRms = MathF.Sqrt((float)(hopFullSq / hopAccum));
-                                float subRms  = MathF.Sqrt((float)(hopSubSq / hopAccum));
-                                hopAccum = 0;
-                                hopFullSq = 0;
-                                hopSubSq = 0;
-
-                                bool audioNow = fullRms > 0.0005f;
-                                _hasAudio = audioNow;
-                                if (!audioNow)
-                                {
-                                    quietHops++;
-                                    if (quietHops > 60)
-                                    {
-                                        // Song paused/ended -> reset tempo lock cleanly for next track!
-                                        confidence = 0f;
-                                        periodHops = 0f;
-                                        ossCount = 0;
-                                        Array.Clear(_tempoBelief);
-                                        Volatile.Write(ref _estimatedBpm, 0f);
-                                        Volatile.Write(ref _lockConfidence, 0f);
-                                    }
-                                    envBass *= 0.88f;
-                                    envPulse *= 0.85f;
-                                    Volatile.Write(ref _bassLevel, envBass);
-                                    Volatile.Write(ref _beatPulse, envPulse);
-                                    continue;
-                                }
-                                quietHops = 0;
-
-                                ComputeFft();
-
-                                // ------------------------------------------------------------------
-                                // STAGE 1: Online Harmonic-Percussive Separation (7-frame median)
-                                // Sustained instruments (TV Girl vocals, organs, synths, sax, guitars)
-                                // match their 7-frame temporal median -> subtracted to ~0!
-                                // Sharp vertical drum transients tower cleanly above the median!
-                                // ------------------------------------------------------------------
-                                int frameSlot = specFrameIdx % MedFrames;
-                                specFrameIdx++;
-
-                                float percSubFlux = 0f;
-                                float percPunchFlux = 0f;
-                                float harmMidFlux = 0f;
-
-                                for (int k = subMin; k <= harmMax; k++)
-                                {
-                                    float mag = MathF.Sqrt(_re[k] * _re[k] + _im[k] * _im[k]) / (FftSize * 0.25f);
-                                    int baseOff = k * MedFrames;
-                                    _specHist[baseOff + frameSlot] = mag;
-
-                                    // 7-element insertion/sort median -> instant harmonic estimate for bin k
-                                    for (int m = 0; m < MedFrames; m++) _medianScratch[m] = _specHist[baseOff + m];
-                                    Array.Sort(_medianScratch);
-                                    float harmonicEst = _medianScratch[MedFrames / 2];
-
-                                    // Percussive residual = energy strictly ABOVE the sustained harmonic floor
-                                    float perc = MathF.Max(0f, mag - harmonicEst * 1.12f);
-                                    float rise = MathF.Max(0f, perc - _prevPerc[k]);
-                                    _prevPerc[k] = perc;
-
-                                    if (k <= subMax) percSubFlux += rise;
-                                    else if (k <= punchMax) percPunchFlux += rise;
-                                    else if (k >= harmMin) harmMidFlux += rise;
-                                }
-
-                                percSubFlux   /= Math.Max(1, subMax - subMin + 1);
-                                percPunchFlux /= Math.Max(1, punchMax - punchMin + 1);
-                                harmMidFlux   /= Math.Max(1, harmMax - harmMin + 1);
-
-                                float subRise = MathF.Max(0f, subRms - prevSubRms);
-                                prevSubRms = subRms;
-
-                                // Sub-bass dominance ratio: rejects pure vocal/sax/acoustic-guitar stabs
-                                float subShare = subRms / MathF.Max(0.001f, fullRms);
-                                float drumRatio = (percSubFlux * 1.6f + percPunchFlux * 0.6f) / MathF.Max(0.0004f, harmMidFlux * 2.4f);
-                                float purity = Math.Clamp(drumRatio, 0f, 1.4f);
-                                if (subShare < 0.16f) purity *= (subShare / 0.16f) * (subShare / 0.16f);
-
-                                // Clean Percussive Kick Onset Strength (OSS)
-                                float oss = (subRise * 0.55f + percSubFlux * 0.35f + percPunchFlux * 0.10f) * purity;
-
-                                // Update slow song-level references (~7.5s decay so quiet verses stay calm)
-                                if (subRms > songKickRef) songKickRef = songKickRef * 0.72f + subRms * 0.28f;
-                                else songKickRef = MathF.Max(0.003f, songKickRef * MathF.Exp(-hopSec / 7.5f));
-
-                                if (oss > songOssRef) songOssRef = songOssRef * 0.78f + oss * 0.22f;
-                                else songOssRef = MathF.Max(0.002f, songOssRef * MathF.Exp(-hopSec / 6.5f));
-
-                                // Visual bass envelope for meter & smooth breath
-                                float normBass = Math.Clamp(subRms / MathF.Max(0.004f, songKickRef), 0f, 1.25f);
-                                if (normBass > envBass) envBass = envBass * 0.28f + MathF.Min(1f, normBass) * 0.72f;
-                                else envBass *= MathF.Exp(-hopSec * 7.0f);
-
-                                // Record into 4.5s tempo ring and 1.3s local adaptive ring
-                                _ossRing[ossPos] = oss;
-                                _kickRing[ossPos] = subRms;
-                                ossPos = (ossPos + 1) % OssRingLen;
-                                if (ossCount < OssRingLen) ossCount++;
-
-                                _localHist[locPos] = oss;
-                                locPos = (locPos + 1) % _localHist.Length;
-                                if (locCount < _localHist.Length) locCount++;
-
-                                // ------------------------------------------------------------------
-                                // STAGE 2: 4.5-Second Harmonic Comb-Filter Tempo & Phase Estimator
-                                // Runs every ~0.35s (32 hops) -> finds true BPM (72..168 BPM) and
-                                // exact drum phase even inside super dense multi-instrument mixes!
-                                // ------------------------------------------------------------------
-                                hopsSinceTempo++;
-                                if (ossCount >= 160 && hopsSinceTempo >= 32)
-                                {
-                                    hopsSinceTempo = 0;
-                                    UpdateTempoAndPhase(ossPos, ossCount, hopMs, ref periodHops, ref confidence, ref phaseHops);
-                                    Volatile.Write(ref _estimatedBpm, periodHops > 0f ? 60000f / (periodHops * hopMs) : 0f);
-                                    Volatile.Write(ref _lockConfidence, confidence);
-                                }
-
-                                // ------------------------------------------------------------------
-                                // STAGE 3: Phase-Locked Beat Clock + Impact Gate
-                                // ------------------------------------------------------------------
-                                float sens = Volatile.Read(ref _sensitivity);
-                                long nowTick = Environment.TickCount64;
-                                long sinceLast = nowTick - lastBeatTick;
-                                bool fired = false;
-                                float firedStrength = 0f;
-
-                                if (confidence >= 0.28f && periodHops >= 32f && periodHops <= 86f)
-                                {
-                                    // Advance the phase-locked beat oscillator by 1 hop
-                                    float prevPhase = phaseHops;
-                                    phaseHops = (phaseHops + 1f) % periodHops;
-
-                                    // Reset cycle state at ANTIPHASE (halfway between beats!) so the beat window
-                                    // spanning [-winHalf .. 0 .. +winHalf] is 100% contiguous and NEVER wiped mid-beat!
-                                    float halfP = periodHops * 0.5f;
-                                    if (prevPhase < halfP && phaseHops >= halfP)
-                                    {
-                                        beatFiredInCycle = false;
-                                        beatWinBestOss = 0f;
-                                        beatWinBestKick = 0f;
-                                    }
-
-                                    // Signed offset from exact beat center: negative = approaching beat, positive = just past beat
-                                    float signedOff = phaseHops <= halfP ? phaseHops : (phaseHops - periodHops);
-                                    float winHalf = MathF.Max(4.0f, periodHops * 0.16f); // ±16% beat capture window
-
-                                    if (MathF.Abs(signedOff) <= winHalf)
-                                    {
-                                        if (oss > beatWinBestOss) beatWinBestOss = oss;
-                                        if (subRms > beatWinBestKick) beatWinBestKick = subRms;
-
-                                        // Compute mean recent OSS for stable local comparison (never distorted by one outlier)
-                                        float locMeanOss = 0f;
-                                        for (int i = 0; i < locCount; i++) locMeanOss += _localHist[i];
-                                        locMeanOss /= Math.Max(1, locCount);
-
-                                        bool isCrest = ossPrev1 > 0.0008f && ossPrev1 >= ossPrev2 && ossPrev1 >= oss;
-                                        bool pastCenter = signedOff >= 0.5f && signedOff <= 3.0f;
-
-                                        // Impact Gate inside the locked beat window:
-                                        // - Compares against BOTH local mean AND slow song percussive ceiling (songOssRef)
-                                        //   so drumless bassline/vocal/sax breakdowns stay 100% CALM!
-                                        // - Catches real kicks cleanly even when dense TV Girl instruments overlap!
-                                        float minKickRatio = Math.Clamp(0.36f / MathF.Sqrt(sens), 0.14f, 0.65f);
-                                        float minOssMult   = Math.Clamp(0.95f / sens, 0.30f, 2.20f);
-                                        float minSongOss   = Math.Clamp(0.24f / sens, 0.07f, 0.50f);
-
-                                        bool hasImpact = beatWinBestKick >= songKickRef * minKickRatio
-                                                      && beatWinBestOss  >= MathF.Max(songOssRef * minSongOss, MathF.Max(0.0012f, locMeanOss * minOssMult))
-                                                      && subShare >= Math.Clamp(0.14f / MathF.Sqrt(sens), 0.06f, 0.28f);
-
-                                        if (!beatFiredInCycle && hasImpact && (isCrest || pastCenter) && sinceLast >= (long)(periodHops * hopMs * 0.68f))
-                                        {
-                                            fired = true;
-                                            beatFiredInCycle = true;
-
-                                            // Gently nudge PLL phase toward the exact drum transient crest
-                                            if (isCrest)
-                                                phaseHops = (phaseHops - signedOff * 0.30f + periodHops) % periodHops;
-
-                                            float impactRatio = beatWinBestKick / MathF.Max(0.004f, songKickRef);
-                                            firedStrength = Math.Clamp(0.58f + (impactRatio - 0.30f) * 0.65f, 0.60f, 1.0f);
-                                        }
-                                    }
-                                    else if (sens >= 1.35f && sinceLast >= 180)
-                                    {
-                                        // At high sensitivity (>1.35x), allow genuinely massive double-kicks on the half-beat
-                                        float distHalf = MathF.Abs(phaseHops - halfP);
-                                        if (distHalf <= winHalf * 0.65f
-                                            && ossPrev1 >= ossPrev2 && ossPrev1 > oss
-                                            && ossPrev1 >= songOssRef * (0.72f / sens)
-                                            && subRms >= songKickRef * 0.58f)
-                                        {
-                                            fired = true;
-                                            firedStrength = 0.76f;
-                                        }
-                                    }
-                                }
-                                else if (locCount >= 24)
-                                {
-                                    // Fallback during first ~1.5s before tempo locks (or non-steady free-tempo tracks):
-                                    // Strict percussive-separated peak picker with song-level impact gate!
-                                    bool isPeak = ossPrev1 > 0.002f && ossPrev1 >= ossPrev2 && ossPrev1 > oss;
-                                    if (isPeak && sinceLast >= 240)
-                                    {
-                                        float sum = 0f;
-                                        for (int i = 0; i < locCount; i++) { _localSort[i] = _localHist[i]; sum += _localHist[i]; }
-                                        Array.Sort(_localSort, 0, locCount);
-                                        float med = _localSort[locCount / 2];
-                                        float p80 = _localSort[(int)(locCount * 0.80f)];
-                                        float mean = sum / locCount;
-                                        float thresh = MathF.Max(med + MathF.Max(0.0012f, p80 - med) * (2.7f / sens), mean * (2.1f / MathF.Pow(sens, 0.6f)) + 0.0025f);
-
-                                        if (ossPrev1 > thresh
-                                            && subRms >= songKickRef * Math.Clamp(0.46f / MathF.Sqrt(sens), 0.18f, 0.70f)
-                                            && subShare >= 0.20f)
-                                        {
-                                            fired = true;
-                                            firedStrength = Math.Clamp(0.62f + (ossPrev1 - thresh) / MathF.Max(0.002f, thresh) * 0.35f, 0.62f, 1.0f);
-                                        }
-                                    }
-                                }
-
-                                if (fired)
-                                {
-                                    lastBeatTick = nowTick;
-                                    envPulse = MathF.Max(envPulse, firedStrength);
-                                    Volatile.Write(ref _lastBeatStrength, firedStrength);
-                                    Volatile.Write(ref _lastBeatTick, nowTick);
-                                    Interlocked.Increment(ref _beatCounter);
-                                }
-                                else
-                                {
-                                    envPulse *= MathF.Exp(-hopSec * 5.8f);
-                                }
-
-                                ossPrev2 = ossPrev1;
-                                ossPrev1 = oss;
-
-                                Volatile.Write(ref _bassLevel, Math.Clamp(envBass, 0f, 1f));
-                                Volatile.Write(ref _beatPulse, Math.Clamp(envPulse, 0f, 1f));
-                            }
+                            ProcessMonoSample(mono);
                         }
 
                         fnReleaseBuffer(pCapture, frames);
@@ -806,45 +867,27 @@ internal sealed unsafe class AudioBeatDetector : IDisposable
         int pos = _ringPos;
         for (int i = 0; i < FftSize; i++)
         {
-            _re[i] = _ring[(pos + i) & (FftSize - 1)] * _window[i];
+            _re[_bitRev[i]] = _ring[(pos + i) & (FftSize - 1)] * _window[i];
             _im[i] = 0f;
-        }
-
-        int j = 0;
-        for (int i = 1; i < FftSize; i++)
-        {
-            int bit = HalfFft;
-            for (; (j & bit) != 0; bit >>= 1) j ^= bit;
-            j ^= bit;
-            if (i < j)
-            {
-                (_re[i], _re[j]) = (_re[j], _re[i]);
-                (_im[i], _im[j]) = (_im[j], _im[i]);
-            }
         }
 
         for (int len = 2; len <= FftSize; len <<= 1)
         {
-            float ang = -2f * MathF.PI / len;
-            float wLenRe = MathF.Cos(ang);
-            float wLenIm = MathF.Sin(ang);
             int half = len >> 1;
             for (int i = 0; i < FftSize; i += len)
             {
-                float wRe = 1f, wIm = 0f;
                 for (int k = 0; k < half; k++)
                 {
                     int u = i + k;
                     int v = u + half;
+                    float wRe = _twiddleRe[half + k];
+                    float wIm = _twiddleIm[half + k];
                     float tRe = _re[v] * wRe - _im[v] * wIm;
                     float tIm = _re[v] * wIm + _im[v] * wRe;
                     _re[v] = _re[u] - tRe;
                     _im[v] = _im[u] - tIm;
                     _re[u] += tRe;
                     _im[u] += tIm;
-                    float nextRe = wRe * wLenRe - wIm * wLenIm;
-                    wIm = wRe * wLenIm + wIm * wLenRe;
-                    wRe = nextRe;
                 }
             }
         }

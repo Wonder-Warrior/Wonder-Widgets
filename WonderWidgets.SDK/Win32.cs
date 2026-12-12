@@ -34,6 +34,9 @@ public static class Win32
     [StructLayout(LayoutKind.Sequential)]
     public struct SIZE { public int CX, CY; }
 
+    [StructLayout(LayoutKind.Sequential)]
+    public struct RECT { public int Left, Top, Right, Bottom; }
+
     [StructLayout(LayoutKind.Sequential, Pack = 1)]
     public struct BLENDFUNCTION
     {
@@ -41,6 +44,21 @@ public static class Win32
         public byte BlendFlags;
         public byte SourceConstantAlpha;
         public byte AlphaFormat;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    public unsafe struct UPDATELAYEREDWINDOWINFO
+    {
+        public uint cbSize;
+        public IntPtr hdcDst;
+        public POINT* pptDst;
+        public SIZE* psize;
+        public IntPtr hdcSrc;
+        public POINT* pptSrc;
+        public uint crKey;
+        public BLENDFUNCTION* pblend;
+        public uint dwFlags;
+        public RECT* prcDirty;
     }
 
     [StructLayout(LayoutKind.Sequential)]
@@ -111,6 +129,9 @@ public static class Win32
     [DllImport("user32.dll", ExactSpelling = true, SetLastError = true)]
     public static extern bool UpdateLayeredWindow(IntPtr hwnd, IntPtr hdcDst, ref POINT pptDst, ref SIZE psize,
         IntPtr hdcSrc, ref POINT pprSrc, int crKey, ref BLENDFUNCTION pblend, uint dwFlags);
+
+    [DllImport("user32.dll", ExactSpelling = true, SetLastError = true)]
+    public static extern bool UpdateLayeredWindowIndirect(IntPtr hwnd, ref UPDATELAYEREDWINDOWINFO pULWInfo);
 
     [DllImport("user32.dll", ExactSpelling = true)]
     public static extern IntPtr GetDC(IntPtr hWnd);

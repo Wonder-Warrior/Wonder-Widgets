@@ -19,6 +19,10 @@ internal sealed class WasapiLoopbackCapture : IDisposable
     private readonly float[] _fftRe = new float[FftSize];
     private readonly float[] _fftIm = new float[FftSize];
     private readonly float[] _magnitudes = new float[FftBins];
+    private readonly int[] _bitRev = new int[FftSize];
+    private readonly float[] _twiddleRe = new float[FftSize];
+    private readonly float[] _twiddleIm = new float[FftSize];
+    private readonly float[] _monoBatch = new float[4096];
     private readonly object _lock = new();
 
     private Thread? _thread;
@@ -26,6 +30,11 @@ internal sealed class WasapiLoopbackCapture : IDisposable
     private volatile int _sampleRate = 48000;
     private volatile bool _hasAudio;
     private float _autoGain = 1.0f;
+    private long _lastFftTick;
+
+    /// <summary>Optional zero-allocation PCM sink for sharing this loopback capture with beat detection.</summary>
+    public Action<float[], int, int>? OnMonoSamples;
+    public Action? OnSilenceTick;
 
     // Audio Source Filter (All Apps | Whitelist | Blacklist)
     private volatile string _filterMode = "All Apps";
@@ -118,6 +127,27 @@ internal sealed class WasapiLoopbackCapture : IDisposable
     {
         for (int i = 0; i < FftSize; i++)
             _window[i] = 0.5f * (1f - MathF.Cos(2f * MathF.PI * i / (FftSize - 1)));
+
+        int j = 0;
+        for (int i = 0; i < FftSize; i++)
+        {
+            _bitRev[i] = j;
+            int bit = FftSize >> 1;
+            for (; (j & bit) != 0; bit >>= 1) j ^= bit;
+            j ^= bit;
+        }
+
+        // Precompute twiddle factors packed per stage: stage half = 1, 2, 4, ..., FftSize/2 -> offset = half
+        for (int len = 2; len <= FftSize; len <<= 1)
+        {
+            int half = len >> 1;
+            float ang = -2f * MathF.PI / len;
+            for (int k = 0; k < half; k++)
+            {
+                _twiddleRe[half + k] = MathF.Cos(ang * k);
+                _twiddleIm[half + k] = MathF.Sin(ang * k);
+            }
+        }
     }
 
     public void Start()
@@ -139,6 +169,8 @@ internal sealed class WasapiLoopbackCapture : IDisposable
         _running = false;
         _thread = null;
         _hasAudio = false;
+        OnMonoSamples = null;
+        OnSilenceTick = null;
     }
 
     /// <summary>
@@ -328,6 +360,7 @@ internal sealed class WasapiLoopbackCapture : IDisposable
                     if (packetFrames == 0)
                     {
                         silentTicks++;
+                        OnSilenceTick?.Invoke();
                         if (silentTicks >= 10)
                         {
                             // Decay magnitudes smoothly to zero when WASAPI sends no packets (digital silence)
@@ -336,12 +369,15 @@ internal sealed class WasapiLoopbackCapture : IDisposable
                                 for (int i = 0; i < FftBins; i++) _magnitudes[i] *= 0.72f;
                             }
                         }
-                        Thread.Sleep(silentTicks >= 15 ? 25 : 10);
+                        Thread.Sleep(silentTicks >= 10 ? 40 : 14);
                         continue;
                     }
 
                     silentTicks = 0;
                     bool gotSamples = false;
+                    bool hadNonSilent = false;
+                    var monoSink = OnMonoSamples;
+                    int batchCount = 0;
 
                     while (packetFrames > 0 && _running)
                     {
@@ -355,30 +391,63 @@ internal sealed class WasapiLoopbackCapture : IDisposable
                             {
                                 _ring[_ringPos] = 0f;
                                 _ringPos = (_ringPos + 1) & (FftSize - 1);
+                                if (monoSink != null)
+                                {
+                                    _monoBatch[batchCount++] = 0f;
+                                    if (batchCount == _monoBatch.Length)
+                                    {
+                                        monoSink(_monoBatch, batchCount, _sampleRate);
+                                        batchCount = 0;
+                                    }
+                                }
                             }
                         }
                         else if (isFloat && bitsPerSample == 32)
                         {
+                            hadNonSilent = true;
                             float* src = (float*)dataPtr;
+                            float invCh = 1f / channels;
                             for (int f = 0; f < numFrames; f++)
                             {
                                 float mono = 0f;
                                 int baseIdx = f * channels;
                                 for (int c = 0; c < channels; c++) mono += src[baseIdx + c];
-                                _ring[_ringPos] = mono / channels;
+                                mono *= invCh;
+                                _ring[_ringPos] = mono;
                                 _ringPos = (_ringPos + 1) & (FftSize - 1);
+                                if (monoSink != null)
+                                {
+                                    _monoBatch[batchCount++] = mono;
+                                    if (batchCount == _monoBatch.Length)
+                                    {
+                                        monoSink(_monoBatch, batchCount, _sampleRate);
+                                        batchCount = 0;
+                                    }
+                                }
                             }
                         }
                         else if (bitsPerSample == 16)
                         {
+                            hadNonSilent = true;
                             short* src = (short*)dataPtr;
+                            float invCh = 1f / (32768f * channels);
                             for (int f = 0; f < numFrames; f++)
                             {
                                 float mono = 0f;
                                 int baseIdx = f * channels;
-                                for (int c = 0; c < channels; c++) mono += src[baseIdx + c] / 32768f;
-                                _ring[_ringPos] = mono / channels;
+                                for (int c = 0; c < channels; c++) mono += src[baseIdx + c];
+                                mono *= invCh;
+                                _ring[_ringPos] = mono;
                                 _ringPos = (_ringPos + 1) & (FftSize - 1);
+                                if (monoSink != null)
+                                {
+                                    _monoBatch[batchCount++] = mono;
+                                    if (batchCount == _monoBatch.Length)
+                                    {
+                                        monoSink(_monoBatch, batchCount, _sampleRate);
+                                        batchCount = 0;
+                                    }
+                                }
                             }
                         }
 
@@ -387,8 +456,25 @@ internal sealed class WasapiLoopbackCapture : IDisposable
                         if (capture.GetNextPacketSize(out packetFrames) != 0) break;
                     }
 
-                    if (gotSamples)
-                        ComputeFft();
+                    if (monoSink != null && batchCount > 0)
+                        monoSink(_monoBatch, batchCount, _sampleRate);
+
+                    if (gotSamples && hadNonSilent)
+                    {
+                        long fftTick = Environment.TickCount64;
+                        if (fftTick - _lastFftTick >= 25)
+                        {
+                            _lastFftTick = fftTick;
+                            ComputeFft();
+                        }
+                    }
+                    else if (gotSamples && !hadNonSilent)
+                    {
+                        lock (_lock)
+                        {
+                            for (int i = 0; i < FftBins; i++) _magnitudes[i] *= 0.72f;
+                        }
+                    }
                 }
 
                 try { client.Stop(); } catch { }
@@ -410,52 +496,32 @@ internal sealed class WasapiLoopbackCapture : IDisposable
 
     private void ComputeFft()
     {
-        // Copy ring buffer in chronological order with Hann window
+        // Copy ring buffer in bit-reversed order with Hann window (single pass!)
         int pos = _ringPos;
         for (int i = 0; i < FftSize; i++)
         {
-            _fftRe[i] = _ring[(pos + i) & (FftSize - 1)] * _window[i];
+            _fftRe[_bitRev[i]] = _ring[(pos + i) & (FftSize - 1)] * _window[i];
             _fftIm[i] = 0f;
         }
 
-        // Bit-reversal permutation
-        int j = 0;
-        for (int i = 1; i < FftSize; i++)
-        {
-            int bit = FftSize >> 1;
-            for (; (j & bit) != 0; bit >>= 1) j ^= bit;
-            j ^= bit;
-            if (i < j)
-            {
-                (_fftRe[i], _fftRe[j]) = (_fftRe[j], _fftRe[i]);
-            }
-        }
-
-        // Iterative Cooley-Tukey Radix-2 FFT (zero allocations!)
+        // Iterative Cooley-Tukey Radix-2 FFT using precomputed twiddle tables (zero trig calls & zero allocations)
         for (int len = 2; len <= FftSize; len <<= 1)
         {
-            float ang = -2f * MathF.PI / len;
-            float wLenRe = MathF.Cos(ang);
-            float wLenIm = MathF.Sin(ang);
             int half = len >> 1;
-
             for (int i = 0; i < FftSize; i += len)
             {
-                float wRe = 1f, wIm = 0f;
                 for (int k = 0; k < half; k++)
                 {
                     int u = i + k;
                     int v = u + half;
+                    float wRe = _twiddleRe[half + k];
+                    float wIm = _twiddleIm[half + k];
                     float tRe = _fftRe[v] * wRe - _fftIm[v] * wIm;
                     float tIm = _fftRe[v] * wIm + _fftIm[v] * wRe;
                     _fftRe[v] = _fftRe[u] - tRe;
                     _fftIm[v] = _fftIm[u] - tIm;
                     _fftRe[u] += tRe;
                     _fftIm[u] += tIm;
-
-                    float nextWRe = wRe * wLenRe - wIm * wLenIm;
-                    wIm = wRe * wLenIm + wIm * wLenRe;
-                    wRe = nextWRe;
                 }
             }
         }
@@ -541,14 +607,7 @@ internal sealed class WasapiLoopbackCapture : IDisposable
 
                     string procName = "";
                     if (ctrl is IAudioSessionControl2 ctrl2 && ctrl2.GetProcessId(out uint pid) == 0 && pid != 0)
-                    {
-                        try
-                        {
-                            using var p = Process.GetProcessById((int)pid);
-                            procName = p.ProcessName;
-                        }
-                        catch { }
-                    }
+                        procName = QueryProcessNameFast(pid);
                     if (string.IsNullOrEmpty(procName)) continue;
 
                     bool inList = apps.Contains(procName);
@@ -584,6 +643,34 @@ internal sealed class WasapiLoopbackCapture : IDisposable
             if (mgr != null) Marshal.ReleaseComObject(mgr);
         }
     }
+
+    private static string QueryProcessNameFast(uint pid)
+    {
+        IntPtr hProc = OpenProcess(0x1000 /* PROCESS_QUERY_LIMITED_INFORMATION */, false, pid);
+        if (hProc == IntPtr.Zero) return "";
+        try
+        {
+            var buf = new char[260];
+            uint len = (uint)buf.Length;
+            if (QueryFullProcessImageName(hProc, 0, buf, ref len) && len > 0)
+            {
+                string full = new string(buf, 0, (int)len);
+                return Path.GetFileNameWithoutExtension(full);
+            }
+        }
+        catch { }
+        finally { CloseHandle(hProc); }
+        return "";
+    }
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern IntPtr OpenProcess(uint dwDesiredAccess, bool bInheritHandle, uint dwProcessId);
+
+    [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+    private static extern bool QueryFullProcessImageName(IntPtr hProcess, uint dwFlags, [Out] char[] lpExeName, ref uint lpdwSize);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool CloseHandle(IntPtr hObject);
 
     public void Dispose() => Stop();
 

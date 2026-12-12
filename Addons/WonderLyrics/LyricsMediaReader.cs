@@ -58,6 +58,7 @@ internal sealed unsafe class LyricsMediaReader : IDisposable
     private const string RuntimeClass_Buffer = "Windows.Storage.Streams.Buffer";
 
     private Thread? _thread;
+    private readonly ManualResetEventSlim _stopEvent = new(false);
     private volatile bool _running;
     private volatile string _sourceMode = "All Players"; // All Players | Spotify Priority | Spotify Only
     private string _cachedThumbTrackKey = "";
@@ -71,6 +72,7 @@ internal sealed unsafe class LyricsMediaReader : IDisposable
     {
         if (_running) return;
         _running = true;
+        _stopEvent.Reset();
         _thread = new Thread(WorkerLoop)
         {
             IsBackground = true,
@@ -83,7 +85,8 @@ internal sealed unsafe class LyricsMediaReader : IDisposable
     public void Stop()
     {
         _running = false;
-        try { _thread?.Join(500); } catch { }
+        try { _stopEvent.Set(); } catch { }
+        try { _thread?.Join(400); } catch { }
         _thread = null;
     }
 
@@ -111,8 +114,7 @@ internal sealed unsafe class LyricsMediaReader : IDisposable
 
                 // Poll frequently while playing for snappy track/seek updates; back off when paused or idle
                 int waitMs = snap.IsPlaying ? 500 : (snap.HasSession ? 1800 : 2500);
-                for (int i = 0; i < waitMs / 100 && _running; i++)
-                    Thread.Sleep(100);
+                _stopEvent.Wait(waitMs);
             }
         }
         catch { }
@@ -479,7 +481,11 @@ internal sealed unsafe class LyricsMediaReader : IDisposable
         catch { return fallback; }
     }
 
-    public void Dispose() => Stop();
+    public void Dispose()
+    {
+        Stop();
+        _stopEvent.Dispose();
+    }
 
     [DllImport("combase.dll")] private static extern int RoInitialize(int initType);
     [DllImport("combase.dll")] private static extern void RoUninitialize();

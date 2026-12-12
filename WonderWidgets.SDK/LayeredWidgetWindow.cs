@@ -21,6 +21,10 @@ public sealed unsafe class LayeredWidgetWindow : Form
     private Bitmap? _surfaceBmp;
     private Graphics? _surfaceGfx;
     private int _surfW, _surfH;
+    private bool _hasFullCommit;
+    private Rectangle _prevDirtyRect;
+    private int _committedX, _committedY, _committedW, _committedH;
+    private byte _committedOpacity;
 
     private bool _lockPosition = true;
     [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
@@ -40,6 +44,11 @@ public sealed unsafe class LayeredWidgetWindow : Form
 
     public event Action<int, int>? PositionChanged;
     public event Action<Graphics, int, int>? RenderFrame;
+    /// <summary>
+    /// Optional render callback that returns the pixel bounding rectangle drawn in this frame.
+    /// Enables partial buffer clearing and UpdateLayeredWindowIndirect dirty-rect commits on large overlays.
+    /// </summary>
+    public Func<Graphics, int, int, Rectangle>? RenderFrameDirty;
     public event Action? DisplaySettingsChanged;
 
     private const int WM_DISPLAYCHANGE = 0x007E;
@@ -114,6 +123,7 @@ public sealed unsafe class LayeredWidgetWindow : Form
         }
 
         Win32.ShowWindow(Handle, Win32.SW_SHOWNOACTIVATE);
+        _hasFullCommit = false;
         UpdateBoundsAndRedraw(x, y, w, h);
     }
 
@@ -133,9 +143,44 @@ public sealed unsafe class LayeredWidgetWindow : Form
 
         if (_surfaceGfx == null || _pBits == IntPtr.Zero) return;
 
-        new Span<byte>((void*)_pBits, _surfW * _surfH * 4).Clear();
-        if (MasterOpacity > 0)
-            RenderFrame?.Invoke(_surfaceGfx, _surfW, _surfH);
+        bool canUseDirty = RenderFrameDirty != null
+            && _hasFullCommit
+            && MasterOpacity > 0
+            && MasterOpacity == _committedOpacity
+            && x == _committedX && y == _committedY
+            && _surfW == _committedW && _surfH == _committedH;
+
+        Rectangle dirtyToCommit = Rectangle.Empty;
+        if (canUseDirty)
+        {
+            ClearSurfaceRect(_prevDirtyRect);
+            _surfaceGfx.ResetTransform();
+            Rectangle currDirty = ClampToSurface(RenderFrameDirty!(_surfaceGfx, _surfW, _surfH));
+            dirtyToCommit = UnionNonEmpty(_prevDirtyRect, currDirty);
+            _prevDirtyRect = currDirty;
+
+            if (dirtyToCommit.Width <= 0 || dirtyToCommit.Height <= 0)
+                return;
+        }
+        else
+        {
+            new Span<byte>((void*)_pBits, _surfW * _surfH * 4).Clear();
+            if (MasterOpacity > 0)
+            {
+                _surfaceGfx.ResetTransform();
+                if (RenderFrameDirty != null)
+                    _prevDirtyRect = ClampToSurface(RenderFrameDirty(_surfaceGfx, _surfW, _surfH));
+                else
+                {
+                    RenderFrame?.Invoke(_surfaceGfx, _surfW, _surfH);
+                    _prevDirtyRect = new Rectangle(0, 0, _surfW, _surfH);
+                }
+            }
+            else
+            {
+                _prevDirtyRect = Rectangle.Empty;
+            }
+        }
 
         IntPtr hdcScreen = Win32.GetDC(IntPtr.Zero);
         var ptDst = new Win32.POINT { X = x, Y = y };
@@ -148,11 +193,86 @@ public sealed unsafe class LayeredWidgetWindow : Form
             SourceConstantAlpha = MasterOpacity,
             AlphaFormat = Win32.AC_SRC_ALPHA
         };
-        Win32.UpdateLayeredWindow(Handle, hdcScreen, ref ptDst, ref size, _hdcMem, ref ptSrc, 0, ref blend, Win32.ULW_ALPHA);
+
+        bool committed = false;
+        if (canUseDirty)
+        {
+            var rcDirty = new Win32.RECT
+            {
+                Left = dirtyToCommit.Left,
+                Top = dirtyToCommit.Top,
+                Right = dirtyToCommit.Right,
+                Bottom = dirtyToCommit.Bottom
+            };
+            var info = new Win32.UPDATELAYEREDWINDOWINFO
+            {
+                cbSize = (uint)Marshal.SizeOf<Win32.UPDATELAYEREDWINDOWINFO>(),
+                hdcDst = hdcScreen,
+                pptDst = &ptDst,
+                psize = &size,
+                hdcSrc = _hdcMem,
+                pptSrc = &ptSrc,
+                crKey = 0,
+                pblend = &blend,
+                dwFlags = Win32.ULW_ALPHA,
+                prcDirty = &rcDirty
+            };
+            committed = Win32.UpdateLayeredWindowIndirect(Handle, ref info);
+        }
+
+        if (!committed)
+            Win32.UpdateLayeredWindow(Handle, hdcScreen, ref ptDst, ref size, _hdcMem, ref ptSrc, 0, ref blend, Win32.ULW_ALPHA);
+
         Win32.ReleaseDC(IntPtr.Zero, hdcScreen);
+
+        _hasFullCommit = MasterOpacity > 0;
+        _committedX = x;
+        _committedY = y;
+        _committedW = _surfW;
+        _committedH = _surfH;
+        _committedOpacity = MasterOpacity;
 
         if (MasterOpacity == 0)
             ReleaseSurface();
+    }
+
+    private Rectangle ClampToSurface(Rectangle r)
+    {
+        if (r.Width <= 0 || r.Height <= 0) return Rectangle.Empty;
+        int x1 = Math.Clamp(r.Left, 0, _surfW);
+        int y1 = Math.Clamp(r.Top, 0, _surfH);
+        int x2 = Math.Clamp(r.Right, 0, _surfW);
+        int y2 = Math.Clamp(r.Bottom, 0, _surfH);
+        return (x2 > x1 && y2 > y1) ? Rectangle.FromLTRB(x1, y1, x2, y2) : Rectangle.Empty;
+    }
+
+    private static Rectangle UnionNonEmpty(Rectangle a, Rectangle b)
+    {
+        bool aEmpty = a.Width <= 0 || a.Height <= 0;
+        bool bEmpty = b.Width <= 0 || b.Height <= 0;
+        if (aEmpty) return bEmpty ? Rectangle.Empty : b;
+        if (bEmpty) return a;
+        return Rectangle.Union(a, b);
+    }
+
+    private void ClearSurfaceRect(Rectangle r)
+    {
+        r = ClampToSurface(r);
+        if (r.Width <= 0 || r.Height <= 0) return;
+
+        // If clearing nearly the whole surface, a single contiguous zero-fill is faster than row loops
+        if (r.X == 0 && r.Width == _surfW)
+        {
+            byte* rowStart = (byte*)_pBits + (long)r.Y * _surfW * 4;
+            new Span<byte>(rowStart, r.Height * _surfW * 4).Clear();
+            return;
+        }
+
+        int stride = _surfW * 4;
+        int rowBytes = r.Width * 4;
+        byte* basePtr = (byte*)_pBits + (long)r.Y * stride + r.X * 4;
+        for (int row = 0; row < r.Height; row++)
+            new Span<byte>(basePtr + (long)row * stride, rowBytes).Clear();
     }
 
     /// <summary>Releases the backing GDI DIB surface when hidden so DWM and process memory stay minimal.</summary>
@@ -224,15 +344,17 @@ public sealed unsafe class LayeredWidgetWindow : Form
 
         _surfaceBmp = new Bitmap(w, h, w * 4, PixelFormat.Format32bppPArgb, _pBits);
         _surfaceGfx = Graphics.FromImage(_surfaceBmp);
-        _surfaceGfx.SmoothingMode = SmoothingMode.HighQuality;
-        _surfaceGfx.PixelOffsetMode = PixelOffsetMode.HighQuality;
-        _surfaceGfx.InterpolationMode = InterpolationMode.HighQualityBicubic;
+        _surfaceGfx.SmoothingMode = SmoothingMode.AntiAlias;
+        _surfaceGfx.PixelOffsetMode = PixelOffsetMode.Half;
+        _surfaceGfx.InterpolationMode = InterpolationMode.Bilinear;
         _surfaceGfx.TextRenderingHint = TextRenderingHint.AntiAlias;
-        _surfaceGfx.CompositingQuality = CompositingQuality.HighQuality;
+        _surfaceGfx.CompositingQuality = CompositingQuality.HighSpeed;
     }
 
     private void DisposeSurface()
     {
+        _hasFullCommit = false;
+        _prevDirtyRect = Rectangle.Empty;
         _surfaceGfx?.Dispose();
         _surfaceBmp?.Dispose();
         _surfaceGfx = null;

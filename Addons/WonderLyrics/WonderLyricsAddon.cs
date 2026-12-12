@@ -375,7 +375,7 @@ public sealed class WonderLyricsAddon : IWidgetAddon
             LockPosition = _cfg.LockPosition,
             MasterOpacity = (byte)Math.Clamp(_cfg.Opacity, 40, 255)
         };
-        _window.RenderFrame += OnRender;
+        _window.RenderFrameDirty = OnRenderDirty;
         _window.PositionChanged += (nx, ny) =>
         {
             _cfg.HasSavedPosition = true;
@@ -738,7 +738,7 @@ public sealed class WonderLyricsAddon : IWidgetAddon
 
         bool needsFast = isPlaying || visTransitioning || MathF.Abs(activeIdx - _smoothScrollIdx) > 0.005f || _previewMode;
         bool isLargeSky = _cfg.DisplayMode == "Floating Lyrics" && (_cfg.SkyFullscreen || _lastWinW * _lastWinH > 800_000);
-        int targetInterval = visTransitioning ? 16 : (needsFast ? (isLargeSky ? 24 : 16) : 500);
+        int targetInterval = visTransitioning ? 20 : (needsFast ? (isLargeSky ? 30 : 20) : 500);
         if (_uiTimer != null && _uiTimer.Interval != targetInterval)
             _uiTimer.Interval = targetInterval;
 
@@ -863,16 +863,16 @@ public sealed class WonderLyricsAddon : IWidgetAddon
     }
 
     // =========================================================================
-    // RENDERER (WORDS IN THE SKY + CLASSIC SCROLL)
+    // RENDERER (FLOATING LYRICS + CLASSIC SCROLL)
     // =========================================================================
-    private void OnRender(Graphics g, int w, int h)
+    private Rectangle OnRenderDirty(Graphics g, int w, int h)
     {
-        if (_visProgress <= 0.001f) return;
+        if (_visProgress <= 0.001f) return Rectangle.Empty;
 
-        g.SmoothingMode = SmoothingMode.HighQuality;
-        g.PixelOffsetMode = PixelOffsetMode.HighQuality;
-        g.InterpolationMode = InterpolationMode.HighQualityBicubic;
-        g.CompositingQuality = CompositingQuality.HighQuality;
+        g.SmoothingMode = SmoothingMode.AntiAlias;
+        g.PixelOffsetMode = PixelOffsetMode.Half;
+        g.InterpolationMode = InterpolationMode.Bilinear;
+        g.CompositingQuality = CompositingQuality.HighSpeed;
         g.TextRenderingHint = TextRenderingHint.AntiAlias;
 
         float sc = Math.Clamp(_cfg.Scale, 0.70f, 1.60f);
@@ -891,6 +891,14 @@ public sealed class WonderLyricsAddon : IWidgetAddon
         Color gradColor = _cfg.DynamicArtColor ? accent : WonderTheme.FromHex(_cfg.GradientColor, 255);
         Color glowColor = _cfg.DynamicArtColor ? accent : WonderTheme.FromHex(_cfg.GlowColor, 255);
         Color inactiveBase = WonderTheme.FromHex(_cfg.InactiveColor, 255);
+
+        bool trackDirty = _cfg.DisplayMode == "Floating Lyrics" && _cfg.CardStyle == "None";
+        RectangleF dirtyLogical = RectangleF.Empty;
+        static void AddDirty(ref RectangleF acc, RectangleF r)
+        {
+            if (r.Width <= 0f || r.Height <= 0f) return;
+            acc = acc.IsEmpty ? r : RectangleF.Union(acc, r);
+        }
 
         DrawBackdrop(g, cardRect, accent);
 
@@ -915,7 +923,9 @@ public sealed class WonderLyricsAddon : IWidgetAddon
             using var hdrFont = CreateSafeFont(_cfg.FontFamily, 11.5f, FontStyle.Bold);
             using var hdrBr = new SolidBrush(Color.FromArgb(165, inactiveBase));
             using var fmtH = new StringFormat { Alignment = align, LineAlignment = StringAlignment.Center, Trimming = StringTrimming.EllipsisCharacter, FormatFlags = StringFormatFlags.NoWrap };
-            g.DrawString(hdr, hdrFont, hdrBr, new RectangleF(contentX, topY, contentW, 20f), fmtH);
+            var hdrRect = new RectangleF(contentX, topY, contentW, 20f);
+            g.DrawString(hdr, hdrFont, hdrBr, hdrRect, fmtH);
+            if (trackDirty) AddDirty(ref dirtyLogical, RectangleF.Inflate(hdrRect, 4f, 4f));
             topY += 26f;
         }
 
@@ -936,18 +946,31 @@ public sealed class WonderLyricsAddon : IWidgetAddon
                 g.FillRectangle(fillBr, barRect.X, barRect.Y, barRect.Width * pct, barRect.Height);
                 g.Restore(stBar);
             }
+            if (trackDirty) AddDirty(ref dirtyLogical, RectangleF.Inflate(barRect, 4f, 4f));
             bottomY -= 14f;
         }
 
         float bodyH = MathF.Max(30f, bottomY - topY);
 
+        Rectangle ToPixelDirty(RectangleF logical)
+        {
+            if (logical.IsEmpty) return Rectangle.Empty;
+            int x1 = Math.Clamp((int)MathF.Floor(logical.Left * sc) - 6, 0, w);
+            int y1 = Math.Clamp((int)MathF.Floor(logical.Top * sc) - 6, 0, h);
+            int x2 = Math.Clamp((int)MathF.Ceiling(logical.Right * sc) + 6, 0, w);
+            int y2 = Math.Clamp((int)MathF.Ceiling(logical.Bottom * sc) + 6, 0, h);
+            return (x2 > x1 && y2 > y1) ? Rectangle.FromLTRB(x1, y1, x2, y2) : Rectangle.Empty;
+        }
+
         if (!hasSession || lyrics.Lines.Count == 0)
         {
             if (_cfg.DisplayMode == "Floating Lyrics" && (!_cfg.LockPosition || _cfg.SkyShowGuide))
             {
-                using var gp = WonderTheme.RoundRect(new RectangleF(contentX, topY, contentW, bodyH), 14f);
+                var guideR = new RectangleF(contentX, topY, contentW, bodyH);
+                using var gp = WonderTheme.RoundRect(guideR, 14f);
                 using var pen = new Pen(Color.FromArgb(110, accent), 1.3f) { DashStyle = DashStyle.Dash };
                 g.DrawPath(pen, gp);
+                if (trackDirty) AddDirty(ref dirtyLogical, RectangleF.Inflate(guideR, 4f, 4f));
             }
             if (!hasSession)
             {
@@ -955,33 +978,41 @@ public sealed class WonderLyricsAddon : IWidgetAddon
                 using var phBr = new SolidBrush(Color.FromArgb(165, inactiveBase));
                 using var fmtP = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center, Trimming = StringTrimming.EllipsisCharacter };
                 g.DrawString("♪  Play music to show lyrics", phFont, phBr, new RectangleF(contentX, topY, contentW, bodyH), fmtP);
+                g.ResetTransform();
+                return new Rectangle(0, 0, w, h);
             }
             else
             {
                 // Show the animated music symbol while lyrics are loading or unavailable
                 var bodyRect = new RectangleF(contentX, topY, contentW, bodyH);
                 if (_cfg.DisplayMode == "Floating Lyrics")
-                    _skyEngine.RenderWaitingEmblem(g, posSec, 1f, bodyRect, _cfg, activeColor, gradColor, glowColor, CreateSafeFont);
+                {
+                    var embDirty = _skyEngine.RenderWaitingEmblem(g, posSec, 1f, bodyRect, _cfg, activeColor, gradColor, glowColor, CreateSafeFont);
+                    if (trackDirty) AddDirty(ref dirtyLogical, embDirty);
+                }
                 else
+                {
                     DrawSingleLyricLine(g, FormatBreathingDots(posSec), bodyRect, align, isActive: true, opacity: 0.90f, 1f,
                         activeColor, gradColor, inactiveBase, glowColor, accent);
+                }
             }
             g.ResetTransform();
-            return;
+            return trackDirty ? ToPixelDirty(dirtyLogical) : new Rectangle(0, 0, w, h);
         }
 
         int activeIdx = FindActiveLineIndex(lyrics, posSec, durSec);
         int waitSkip = _waitSkipLineIdx;
 
-        // MODE A: WORDS IN THE SKY
+        // MODE A: FLOATING LYRICS
         if (_cfg.DisplayMode == "Floating Lyrics")
         {
             float db = _beatReactor?.DropBoost ?? 0f;
             var skyRect = new RectangleF(contentX, topY, contentW, bodyH);
-            _skyEngine.RenderSky(g, lyrics, activeIdx, posSec, durSec, db, skyRect, _cfg,
+            var skyDirty = _skyEngine.RenderSky(g, lyrics, activeIdx, posSec, durSec, db, skyRect, _cfg,
                 activeColor, gradColor, inactiveBase, glowColor, accent, CreateSafeFont, waitSkip);
+            if (trackDirty) AddDirty(ref dirtyLogical, skyDirty);
             g.ResetTransform();
-            return;
+            return trackDirty ? ToPixelDirty(dirtyLogical) : new Rectangle(0, 0, w, h);
         }
 
         // MODE B: CLASSIC SCROLL / KARAOKE / SUBTITLE
@@ -1086,6 +1117,7 @@ public sealed class WonderLyricsAddon : IWidgetAddon
 
         g.Restore(clipSt);
         g.ResetTransform();
+        return new Rectangle(0, 0, w, h);
     }
 
     private void DrawSingleLyricLine(Graphics g, string text, RectangleF rect, StringAlignment align,

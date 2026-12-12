@@ -1,5 +1,6 @@
 using System.Drawing;
 using System.Drawing.Drawing2D;
+using System.Drawing.Imaging;
 using WonderWidgets.SDK;
 
 namespace WonderLyricsAddon;
@@ -33,6 +34,89 @@ internal sealed class SkyLyricsEngine : IDisposable
     private readonly Dictionary<(string Fam, int HalfPx, FontStyle Style), Font> _fontCache = new();
     private readonly Dictionary<(int Line, int Word), float> _wordDropFocus = new();
     private readonly Dictionary<(int Line, int Word), (float Opacity, float Scale, float Focus, bool IsNewest)> _lastRenderedState = new();
+    private readonly Dictionary<int, Bitmap> _glowSprites = new();
+    private readonly ColorMatrix _glowMatrix = new();
+    private readonly PointF[] _glowDestPts = new PointF[3];
+    private ImageAttributes? _glowAttr;
+    private SolidBrush? _tmpBrush;
+    private Pen? _tmpRoundPen;
+
+    private SolidBrush GetScratchBrush(Color c)
+    {
+        _tmpBrush ??= new SolidBrush(c);
+        _tmpBrush.Color = c;
+        return _tmpBrush;
+    }
+
+    private Pen GetScratchRoundPen(Color c, float width)
+    {
+        _tmpRoundPen ??= new Pen(c, width) { StartCap = LineCap.Round, EndCap = LineCap.Round, LineJoin = LineJoin.Round };
+        _tmpRoundPen.Color = c;
+        _tmpRoundPen.Width = width;
+        return _tmpRoundPen;
+    }
+
+    private Bitmap GetGlowSprite(Color c)
+    {
+        int rgb = c.ToArgb() & 0x00FFFFFF;
+        if (_glowSprites.TryGetValue(rgb, out var bmp)) return bmp;
+        if (_glowSprites.Count >= 16)
+        {
+            foreach (var old in _glowSprites.Values) old.Dispose();
+            _glowSprites.Clear();
+        }
+
+        const int sz = 64;
+        bmp = new Bitmap(sz, sz, PixelFormat.Format32bppPArgb);
+        using (var bg = Graphics.FromImage(bmp))
+        {
+            bg.Clear(Color.Transparent);
+            bg.SmoothingMode = SmoothingMode.AntiAlias;
+            using var path = new GraphicsPath();
+            path.AddEllipse(0, 0, sz, sz);
+            using var pgb = new PathGradientBrush(path)
+            {
+                CenterColor = Color.FromArgb(255, c.R, c.G, c.B),
+                SurroundColors = [Color.FromArgb(0, c.R, c.G, c.B)]
+            };
+            bg.FillPath(pgb, path);
+        }
+        _glowSprites[rgb] = bmp;
+        return bmp;
+    }
+
+    private void DrawRadialGlow(Graphics g, RectangleF rect, Color color, int alpha255)
+    {
+        if (alpha255 <= 1 || rect.Width < 2f || rect.Height < 2f) return;
+        var sprite = GetGlowSprite(color);
+        _glowAttr ??= new ImageAttributes();
+        _glowMatrix.Matrix33 = alpha255 / 255f;
+        _glowAttr.SetColorMatrix(_glowMatrix, ColorMatrixFlag.Default, ColorAdjustType.Bitmap);
+        _glowDestPts[0] = new PointF(rect.Left, rect.Top);
+        _glowDestPts[1] = new PointF(rect.Right, rect.Top);
+        _glowDestPts[2] = new PointF(rect.Left, rect.Bottom);
+        g.DrawImage(sprite, _glowDestPts, new RectangleF(0, 0, sprite.Width, sprite.Height), GraphicsUnit.Pixel, _glowAttr);
+    }
+
+    private static void ExpandDirty(ref RectangleF dirty, RectangleF add)
+    {
+        if (add.Width <= 0f || add.Height <= 0f) return;
+        dirty = dirty.IsEmpty ? add : RectangleF.Union(dirty, add);
+    }
+
+    private static RectangleF ComputeWordDirtyBounds(TimedSkyWord w, float extraY, float extraScale, bool hasFocusEffects)
+    {
+        float sc = MathF.Max(1f, extraScale) * (hasFocusEffects ? 1.55f : 1.08f);
+        float rad = (MathF.Abs(w.AngleDeg) + 4f) * MathF.PI / 180f;
+        float cos = MathF.Cos(rad), sin = MathF.Sin(rad);
+        float bw = (w.BaseW + 32f) * sc + (hasFocusEffects ? 96f : 26f);
+        float bh = (w.BaseH + 20f) * sc + (hasFocusEffects ? 72f : 22f);
+        float rotW = bw * cos + bh * sin;
+        float rotH = bw * sin + bh * cos;
+        float cx = w.CenterX;
+        float cy = w.CenterY + extraY;
+        return new RectangleF(cx - rotW * 0.5f - 8f, cy - rotH * 0.5f - 10f, rotW + 16f, rotH + 28f);
+    }
 
     private Font GetCachedFont(string family, float sizePx, FontStyle style, Func<string, float, FontStyle, Font> factory)
     {
@@ -51,7 +135,15 @@ internal sealed class SkyLyricsEngine : IDisposable
         _fontCache.Clear();
     }
 
-    public void Dispose() => ClearFontCache();
+    public void Dispose()
+    {
+        ClearFontCache();
+        foreach (var bmp in _glowSprites.Values) bmp.Dispose();
+        _glowSprites.Clear();
+        _glowAttr?.Dispose(); _glowAttr = null;
+        _tmpBrush?.Dispose(); _tmpBrush = null;
+        _tmpRoundPen?.Dispose(); _tmpRoundPen = null;
+    }
 
     public void InvalidateLayout()
     {
@@ -427,7 +519,7 @@ internal sealed class SkyLyricsEngine : IDisposable
         return w;
     }
 
-    public void RenderSky(
+    public RectangleF RenderSky(
         Graphics g,
         TrackLyrics lyrics,
         int activeIdx,
@@ -444,8 +536,11 @@ internal sealed class SkyLyricsEngine : IDisposable
         Func<string, float, FontStyle, Font> fontFactory,
         int waitSkipLineIdx = -1)
     {
+        RectangleF dirty = RectangleF.Empty;
+
         if (!cfg.LockPosition || cfg.SkyShowGuide)
         {
+            ExpandDirty(ref dirty, RectangleF.Inflate(skyRect, 4f, 4f));
             using var guideP = WonderTheme.RoundRect(skyRect, 14f);
             using var guidePen = new Pen(Color.FromArgb(cfg.LockPosition ? 55 : 120, accent), 1.3f) { DashStyle = DashStyle.Dash };
             g.DrawPath(guidePen, guideP);
@@ -473,8 +568,8 @@ internal sealed class SkyLyricsEngine : IDisposable
         {
             var (_, nextStartWait) = GetEffectiveLineWindow(lyrics, activeIdx, durSec);
             float waitFadeOut = Math.Clamp((float)((nextStartWait - posSec) / 0.45), 0f, 1f);
-            RenderWaitingEmblem(g, posSec, waitFadeOut, skyRect, cfg, activeColor, gradColor, glowColor, fontFactory);
-            return;
+            ExpandDirty(ref dirty, RenderWaitingEmblem(g, posSec, waitFadeOut, skyRect, cfg, activeColor, gradColor, glowColor, fontFactory));
+            return dirty;
         }
 
         bool inLongGap = false;
@@ -523,9 +618,9 @@ internal sealed class SkyLyricsEngine : IDisposable
                     fadeOut = Math.Clamp((float)((lyrics.Lines[activeIdx + 1].TimeSec - posSec) / 0.45), 0f, 1f);
                 else if (isLastLine && durSec > 1)
                     fadeOut = Math.Clamp((float)((durSec - posSec) / 0.65), 0f, 1f);
-                RenderWaitingEmblem(g, posSec, fadeOut, skyRect, cfg, activeColor, gradColor, glowColor, fontFactory);
+                ExpandDirty(ref dirty, RenderWaitingEmblem(g, posSec, fadeOut, skyRect, cfg, activeColor, gradColor, glowColor, fontFactory));
             }
-            return;
+            return dirty;
         }
 
         if (inLongGap)
@@ -535,14 +630,14 @@ internal sealed class SkyLyricsEngine : IDisposable
                 ? (durSec > 1 ? Math.Clamp((float)((durSec - posSec) / 0.65), 0f, 1f) : 1f)
                 : Math.Clamp((float)((gapEndSec - posSec) / 0.45), 0f, 1f);
             if (!isLastLine || (durSec > gapStartSec + 2.5))
-                RenderWaitingEmblem(g, posSec, symIn * symOut, skyRect, cfg, activeColor, gradColor, glowColor, fontFactory);
+                ExpandDirty(ref dirty, RenderWaitingEmblem(g, posSec, symIn * symOut, skyRect, cfg, activeColor, gradColor, glowColor, fontFactory));
 
             double sinceGap = posSec - gapStartSec;
             if (sinceGap >= 0.85)
-                return;
+                return dirty;
         }
 
-        if (activeIdx < 0) return;
+        if (activeIdx < 0) return dirty;
 
         bool useLyricFocus = cfg.FocusMode is "AI + Local" or "Local Lyrics";
         bool useAudioDrop  = cfg.FocusMode is "AI + Local" or "Audio Drop";
@@ -629,6 +724,7 @@ internal sealed class SkyLyricsEngine : IDisposable
                         prevNewest = false;
                     }
 
+                    ExpandDirty(ref dirty, ComputeWordDirtyBounds(prevWords[i], -prevDrifts[i], keepScale, prevFocus > 0.35f && !prevWords[i].IsParenthetical));
                     DrawSkyWord(g, prevWords[i], posSec, wordAge: Math.Max(0.35, posSec - prevWords[i].AppearSec),
                         isNewest: prevNewest, opacity: prevAlphas[i],
                         extraScale: keepScale, extraY: -prevDrifts[i], dropFocus: prevFocus,
@@ -694,7 +790,11 @@ internal sealed class SkyLyricsEngine : IDisposable
                 float tw = 0.35f + 0.65f * (0.5f + 0.5f * MathF.Sin((float)(posSec * 3.4) + seed));
                 int ma = Math.Clamp((int)(tw * gapWordFade * 115f), 0, 130);
                 if (ma > 8)
-                    DrawFourPointStar(g, mx, my, 2.4f + tw * 2.3f, Color.FromArgb(ma, m % 2 == 0 ? activeColor : gradColor));
+                {
+                    float sr = 2.4f + tw * 2.3f;
+                    ExpandDirty(ref dirty, new RectangleF(mx - sr - 2f, my - sr - 2f, sr * 2f + 4f, sr * 2f + 4f));
+                    DrawFourPointStar(g, mx, my, sr, Color.FromArgb(ma, m % 2 == 0 ? activeColor : gradColor));
+                }
             }
         }
 
@@ -769,9 +869,16 @@ internal sealed class SkyLyricsEngine : IDisposable
             float riseY = (1f - ease) * 14f;
 
             _lastRenderedState[(activeIdx, i)] = (finalOpacity, popScale, wordDrop, isNewest);
+            ExpandDirty(ref dirty, ComputeWordDirtyBounds(w, riseY, popScale, isFocused));
             DrawSkyWord(g, w, posSec, age, isNewest, finalOpacity, popScale, riseY, wordDrop,
                 cfg, activeColor, gradColor, inactiveBase, glowColor, fontFactory);
         }
+
+        // Expand slightly to include curved guide arcs bowing between adjacent words
+        if (cfg.SkyGuideLine && !dirty.IsEmpty)
+            dirty = RectangleF.Inflate(dirty, 28f, 28f);
+
+        return dirty;
     }
 
     private static void GetWordOffset(TimedSkyWord w, double posSec, WonderLyricsConfig cfg, out float dx, out float dy, out float dRot)
@@ -952,9 +1059,8 @@ internal sealed class SkyLyricsEngine : IDisposable
             int trA = Math.Clamp((int)(trailStrength * 52f), 0, 60);
             if (trA > 3)
             {
-                using var trBr = new SolidBrush(Color.FromArgb(trA, glowColor));
                 float dyTrail = (1f - entryEase) * 9f + 2.5f;
-                g.DrawString(w.Text, font, trBr, new RectangleF(drawRect.X, drawRect.Y + dyTrail, drawRect.Width, drawRect.Height), SharedCenterFmt);
+                g.DrawString(w.Text, font, GetScratchBrush(Color.FromArgb(trA, glowColor)), new RectangleF(drawRect.X, drawRect.Y + dyTrail, drawRect.Width, drawRect.Height), SharedCenterFmt);
             }
         }
 
@@ -963,7 +1069,7 @@ internal sealed class SkyLyricsEngine : IDisposable
         {
             string fx = string.IsNullOrWhiteSpace(cfg.FocusEffect) ? "Halo Bloom" : cfg.FocusEffect;
 
-            // Soft radial spotlight aura (breathes gently & fades all the way down to 0 with opacity)
+            // Soft radial spotlight aura via pre-baked sprite (breathes gently & fades all the way down to 0 with opacity)
             float pulseMod = fx == "Neon Pulse"
                 ? (0.82f + 0.18f * MathF.Sin((float)(posSec * 6.5)))
                 : (0.90f + 0.10f * MathF.Sin((float)(posSec * 3.2) + w.FloatPhase));
@@ -974,14 +1080,7 @@ internal sealed class SkyLyricsEngine : IDisposable
                 float aw = w.BaseW * auraScale + 42f;
                 float ah = w.BaseH * auraScale + 28f;
                 var auraRect = new RectangleF(-aw * 0.5f, -ah * 0.5f, aw, ah);
-                using var ap = new GraphicsPath();
-                ap.AddEllipse(auraRect);
-                using var pgb = new PathGradientBrush(ap)
-                {
-                    CenterColor = Color.FromArgb(auraAlpha, glowColor),
-                    SurroundColors = [Color.FromArgb(0, glowColor)]
-                };
-                g.FillPath(pgb, ap);
+                DrawRadialGlow(g, auraRect, glowColor, auraAlpha);
             }
 
             // Impact shockwave halo ring + radial micro-sparks on focused word arrival
@@ -994,8 +1093,7 @@ internal sealed class SkyLyricsEngine : IDisposable
                 {
                     float ringW = w.BaseW * (0.95f + waveEase * 0.55f) + 22f;
                     float ringH = w.BaseH * (0.90f + waveEase * 0.70f) + 14f;
-                    using var rPen = new Pen(Color.FromArgb(ringA, gradColor), 1.6f * (1f - stWave * 0.5f));
-                    g.DrawEllipse(rPen, -ringW * 0.5f, -ringH * 0.5f, ringW, ringH);
+                    g.DrawEllipse(GetScratchRoundPen(Color.FromArgb(ringA, gradColor), 1.6f * (1f - stWave * 0.5f)), -ringW * 0.5f, -ringH * 0.5f, ringW, ringH);
                 }
 
                 int sparkA = Math.Clamp((int)(MathF.Pow(1f - stWave, 1.35f) * opacity * dropFocus * 220f), 0, 235);
@@ -1027,16 +1125,14 @@ internal sealed class SkyLyricsEngine : IDisposable
                 {
                     var stG1 = g.Save();
                     g.ScaleTransform(scOuter, scOuter);
-                    using var gBr1 = new SolidBrush(Color.FromArgb(gaOuter, glowColor));
-                    g.DrawString(w.Text, font, gBr1, drawRect, SharedCenterFmt);
+                    g.DrawString(w.Text, font, GetScratchBrush(Color.FromArgb(gaOuter, glowColor)), drawRect, SharedCenterFmt);
                     g.Restore(stG1);
                 }
                 if (gaInner > 2)
                 {
                     var stG2 = g.Save();
                     g.ScaleTransform(scInner, scInner);
-                    using var gBr2 = new SolidBrush(Color.FromArgb(gaInner, gradColor));
-                    g.DrawString(w.Text, font, gBr2, drawRect, SharedCenterFmt);
+                    g.DrawString(w.Text, font, GetScratchBrush(Color.FromArgb(gaInner, gradColor)), drawRect, SharedCenterFmt);
                     g.Restore(stG2);
                 }
             }
@@ -1049,8 +1145,7 @@ internal sealed class SkyLyricsEngine : IDisposable
                 {
                     var stEcho = g.Save();
                     g.ScaleTransform(rScale, rScale);
-                    using var eBr = new SolidBrush(Color.FromArgb(rA, gradColor));
-                    g.DrawString(w.Text, font, eBr, drawRect, SharedCenterFmt);
+                    g.DrawString(w.Text, font, GetScratchBrush(Color.FromArgb(rA, gradColor)), drawRect, SharedCenterFmt);
                     g.Restore(stEcho);
                 }
             }
@@ -1077,16 +1172,14 @@ internal sealed class SkyLyricsEngine : IDisposable
                 float lineW = w.BaseW * Math.Clamp((float)(wordAge / 0.25), 0.15f, 1f);
                 float lineY = w.BaseH * 0.48f + 3f;
                 int uA = Math.Clamp((int)(opacity * dropFocus * 195f), 0, 210);
-                using var uPen = new Pen(Color.FromArgb(uA, gradColor), 2.2f) { StartCap = LineCap.Round, EndCap = LineCap.Round };
-                g.DrawLine(uPen, -lineW * 0.5f, lineY, lineW * 0.5f, lineY);
+                g.DrawLine(GetScratchRoundPen(Color.FromArgb(uA, gradColor), 2.2f), -lineW * 0.5f, lineY, lineW * 0.5f, lineY);
             }
         }
 
         if (cfg.TextShadow)
         {
             int shA = Math.Clamp((int)(alpha255 * (w.IsParenthetical ? 0.32f : 0.52f)), 0, 165);
-            using var shBr = new SolidBrush(Color.FromArgb(shA, 0, 0, 0));
-            g.DrawString(w.Text, font, shBr, new RectangleF(drawRect.X + 1.4f, drawRect.Y + 1.8f, drawRect.Width, drawRect.Height), SharedCenterFmt);
+            g.DrawString(w.Text, font, GetScratchBrush(Color.FromArgb(shA, 0, 0, 0)), new RectangleF(drawRect.X + 1.4f, drawRect.Y + 1.8f, drawRect.Width, drawRect.Height), SharedCenterFmt);
         }
 
         if (cfg.TextGlow)
@@ -1094,9 +1187,9 @@ internal sealed class SkyLyricsEngine : IDisposable
             float baseGlowMul = w.IsParenthetical ? 0.35f : ((isNewest || dropFocus > 0.35f) ? 1.20f : 0.60f) + dropFocus * 0.85f;
             float gs = Math.Clamp(cfg.GlowStrength, 0.2f, 2.0f) * baseGlowMul;
             int gA = Math.Clamp((int)(32 * gs * opacity), 0, 98);
-            if (gA > 1)
+            if (gA > 2)
             {
-                using var gBr = new SolidBrush(Color.FromArgb(gA, glowColor));
+                var gBr = GetScratchBrush(Color.FromArgb(gA, glowColor));
                 float off = 1.5f * MathF.Min(2.4f, gs);
                 g.DrawString(w.Text, font, gBr, new RectangleF(drawRect.X - off, drawRect.Y - off * 0.5f, drawRect.Width, drawRect.Height), SharedCenterFmt);
                 g.DrawString(w.Text, font, gBr, new RectangleF(drawRect.X + off, drawRect.Y + off * 0.5f, drawRect.Width, drawRect.Height), SharedCenterFmt);
@@ -1105,8 +1198,7 @@ internal sealed class SkyLyricsEngine : IDisposable
 
         if (w.IsParenthetical)
         {
-            using var pBr = new SolidBrush(Color.FromArgb(alpha255, inactiveBase));
-            g.DrawString(w.Text, font, pBr, drawRect, SharedCenterFmt);
+            g.DrawString(w.Text, font, GetScratchBrush(Color.FromArgb(alpha255, inactiveBase)), drawRect, SharedCenterFmt);
         }
         else if ((cfg.HighlightStyle == "Gradient Fill" || (isNewest && cfg.HighlightStyle == "Karaoke Fill") || dropFocus > 0.35f)
                  && drawRect.Width >= 1f && drawRect.Height >= 1f)
@@ -1119,14 +1211,13 @@ internal sealed class SkyLyricsEngine : IDisposable
         else
         {
             Color col = isNewest ? activeColor : (cfg.DimPastLines ? Blend(activeColor, inactiveBase, 0.32f) : activeColor);
-            using var br = new SolidBrush(Color.FromArgb(alpha255, col));
-            g.DrawString(w.Text, font, br, drawRect, SharedCenterFmt);
+            g.DrawString(w.Text, font, GetScratchBrush(Color.FromArgb(alpha255, col)), drawRect, SharedCenterFmt);
         }
 
         g.Restore(st);
     }
 
-    public void RenderWaitingEmblem(
+    public RectangleF RenderWaitingEmblem(
         Graphics g,
         double posSec,
         float fadeMul,
@@ -1137,7 +1228,7 @@ internal sealed class SkyLyricsEngine : IDisposable
         Color glowColor,
         Func<string, float, FontStyle, Font> fontFactory)
     {
-        if (fadeMul <= 0.02f) return;
+        if (fadeMul <= 0.02f) return RectangleF.Empty;
         float pulse = 0.65f + 0.35f * MathF.Sin((float)(posSec * 3.1));
 
         float padX = 88f, padY = 58f;
@@ -1159,14 +1250,7 @@ internal sealed class SkyLyricsEngine : IDisposable
         {
             float orbW = 136f + pulse * 24f;
             float orbH = 62f + pulse * 12f;
-            using var orbPath = new GraphicsPath();
-            orbPath.AddEllipse(cx - orbW * 0.5f, cy - orbH * 0.5f, orbW, orbH);
-            using var pgb = new PathGradientBrush(orbPath)
-            {
-                CenterColor = Color.FromArgb(orbA, glowColor),
-                SurroundColors = [Color.FromArgb(0, glowColor)]
-            };
-            g.FillPath(pgb, orbPath);
+            DrawRadialGlow(g, new RectangleF(cx - orbW * 0.5f, cy - orbH * 0.5f, orbW, orbH), glowColor, orbA);
         }
 
         float barSpacing = 9.5f;
@@ -1181,8 +1265,7 @@ internal sealed class SkyLyricsEngine : IDisposable
                 int ba = Math.Clamp((int)((0.55f + 0.45f * wave) * fadeMul * (205 - b * 32)), 0, 225);
                 if (ba < 6) continue;
                 Color bc = Blend(activeColor, gradColor, (b + 1) / 4f);
-                using var bPen = new Pen(Color.FromArgb(ba, bc), 2.8f) { StartCap = LineCap.Round, EndCap = LineCap.Round };
-                g.DrawLine(bPen, bx, cy - barH * 0.5f, bx, cy + barH * 0.5f);
+                g.DrawLine(GetScratchRoundPen(Color.FromArgb(ba, bc), 2.8f), bx, cy - barH * 0.5f, bx, cy + barH * 0.5f);
             }
         }
 
@@ -1206,14 +1289,15 @@ internal sealed class SkyLyricsEngine : IDisposable
         int gA = Math.Clamp((int)(pulse * fadeMul * 95f), 0, 120);
         if (gA > 2)
         {
-            using var gBr = new SolidBrush(Color.FromArgb(gA, glowColor));
+            var gBr = GetScratchBrush(Color.FromArgb(gA, glowColor));
             g.DrawString("♪", f, gBr, new RectangleF(-33.5f, -32f, 64f, 64f), SharedCenterFmt);
             g.DrawString("♪", f, gBr, new RectangleF(-30.5f, -32f, 64f, 64f), SharedCenterFmt);
         }
         int nA = Math.Clamp((int)((0.78f + 0.22f * pulse) * fadeMul * 245f), 0, 255);
-        using (var br = new SolidBrush(Color.FromArgb(nA, activeColor)))
-            g.DrawString("♪", f, br, nRect, SharedCenterFmt);
+        g.DrawString("♪", f, GetScratchBrush(Color.FromArgb(nA, activeColor)), nRect, SharedCenterFmt);
         g.Restore(stNote);
+
+        return new RectangleF(cx - 96f, cy - 52f, 192f, 104f);
     }
 
     private static void DrawFourPointStar(Graphics g, float cx, float cy, float r, Color c)

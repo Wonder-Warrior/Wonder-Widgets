@@ -167,6 +167,24 @@ internal sealed class EqualizerController : IDisposable
     private WonderEqualizerConfig _cfg = new();
 
     private WasapiLoopbackCapture? _capture;
+    internal WasapiLoopbackCapture? ActiveCapture => _capture;
+    private Pen? _scratchSpokePen;
+    private SolidBrush? _scratchBrush;
+
+    private Pen GetSpokePen(Color col, float width)
+    {
+        _scratchSpokePen ??= new Pen(col, width) { StartCap = LineCap.Round, EndCap = LineCap.Round };
+        _scratchSpokePen.Color = col;
+        _scratchSpokePen.Width = width;
+        return _scratchSpokePen;
+    }
+
+    private SolidBrush GetBrush(Color col)
+    {
+        _scratchBrush ??= new SolidBrush(col);
+        _scratchBrush.Color = col;
+        return _scratchBrush;
+    }
 
     private float[] _rawBands = new float[48];
     private float[] _smoothBands = new float[48];
@@ -483,17 +501,12 @@ internal sealed class EqualizerController : IDisposable
         {
             float react = Math.Clamp((val * 0.6f + _audioEnergy * 0.5f) * glowPower, 0f, 1.4f);
             float maxExtra = 2.2f + react * 5.8f;
-            for (int l = 4; l >= 1; l--)
-            {
-                float frac = l / 4f;
-                float falloff = 1f - frac * 0.82f;
-                int ga = Math.Clamp((int)(alpha * 0.11f * react * falloff * falloff), 1, 54);
-                using var gp = new Pen(Color.FromArgb(ga, col), strokeW + maxExtra * frac) { StartCap = LineCap.Round, EndCap = LineCap.Round };
-                g.DrawLine(gp, x1, y1, x2, y2);
-            }
+            int outerA = Math.Clamp((int)(alpha * 0.09f * react), 1, 38);
+            int innerA = Math.Clamp((int)(alpha * 0.20f * react), 2, 72);
+            g.DrawLine(GetSpokePen(Color.FromArgb(outerA, col), strokeW + maxExtra), x1, y1, x2, y2);
+            g.DrawLine(GetSpokePen(Color.FromArgb(innerA, col), strokeW + maxExtra * 0.45f), x1, y1, x2, y2);
         }
-        using var p = new Pen(col, strokeW) { StartCap = LineCap.Round, EndCap = LineCap.Round };
-        g.DrawLine(p, x1, y1, x2, y2);
+        g.DrawLine(GetSpokePen(col, strokeW), x1, y1, x2, y2);
     }
 
     private static void SampleRoundedRectPerimeter(
@@ -573,25 +586,19 @@ internal sealed class EqualizerController : IDisposable
 
             if (glowPower > 0.02f && val > 0.03f)
             {
-                // 5-layer feathered quadratic falloff -> silky soft halo with zero distinguishable bands!
                 float reactivity = Math.Clamp((val * 0.65f + _audioEnergy * 0.45f) * glowPower, 0f, 1.5f);
                 float maxSpread = 2.5f + reactivity * 5.0f;
-                const int layers = 5;
-                for (int l = layers; l >= 1; l--)
-                {
-                    float frac = l / (float)layers;
-                    float sp = maxSpread * frac;
-                    float falloff = (1f - frac * 0.82f);
-                    int ga = Math.Clamp((int)(alpha * 0.11f * reactivity * falloff * falloff), 1, 64);
-                    using var gp = WonderTheme.RoundRect(new RectangleF(x - sp, y - sp, barW + sp * 2f, bh + sp * 2f), rad + sp);
-                    using var gbr = new SolidBrush(Color.FromArgb(ga, col));
-                    g.FillPath(gbr, gp);
-                }
+                int outerA = Math.Clamp((int)(alpha * 0.08f * reactivity), 1, 36);
+                int innerA = Math.Clamp((int)(alpha * 0.18f * reactivity), 2, 70);
+                using (var gp1 = WonderTheme.RoundRect(new RectangleF(x - maxSpread, y - maxSpread, barW + maxSpread * 2f, bh + maxSpread * 2f), rad + maxSpread))
+                    g.FillPath(GetBrush(Color.FromArgb(outerA, col)), gp1);
+                float sp2 = maxSpread * 0.45f;
+                using (var gp2 = WonderTheme.RoundRect(new RectangleF(x - sp2, y - sp2, barW + sp2 * 2f, bh + sp2 * 2f), rad + sp2))
+                    g.FillPath(GetBrush(Color.FromArgb(innerA, col)), gp2);
             }
 
             using var path = WonderTheme.RoundRect(new RectangleF(x, y, barW, bh), rad);
-            using var br = new SolidBrush(col);
-            g.FillPath(br, path);
+            g.FillPath(GetBrush(col), path);
 
             if (_cfg.ShowPeakCaps && !mirrored && _peakCaps[i] > 0.03f)
             {
@@ -600,8 +607,7 @@ internal sealed class EqualizerController : IDisposable
                     : h - pad - _peakCaps[i] * usableH - 5f;
                 capY = Math.Clamp(capY, pad, h - pad - 3f);
                 using var capPath = WonderTheme.RoundRect(new RectangleF(x, capY, barW, 3f), 1.5f);
-                using var capBr = new SolidBrush(peakBase);
-                g.FillPath(capBr, capPath);
+                g.FillPath(GetBrush(peakBase), capPath);
             }
         }
     }
@@ -636,21 +642,13 @@ internal sealed class EqualizerController : IDisposable
                 if (glowPower > 0.02f && val > 0.05f)
                 {
                     float react = Math.Clamp(val * glowPower, 0f, 1.4f);
-                    float maxSp = 2f + react * 3.2f;
-                    for (int l = 4; l >= 1; l--)
-                    {
-                        float frac = l / 4f;
-                        float sp = maxSp * frac;
-                        float falloff = 1f - frac * 0.80f;
-                        int ga = Math.Clamp((int)(alpha * 0.10f * react * falloff * falloff), 1, 52);
-                        using var gp = WonderTheme.RoundRect(new RectangleF(x - sp, y - sp, barW + sp * 2f, segH + sp * 2f), rad + sp);
-                        using var gbr = new SolidBrush(Color.FromArgb(ga, col));
-                        g.FillPath(gbr, gp);
-                    }
+                    float sp = 2f + react * 2.8f;
+                    int ga = Math.Clamp((int)(alpha * 0.14f * react), 2, 54);
+                    using var gp = WonderTheme.RoundRect(new RectangleF(x - sp, y - sp, barW + sp * 2f, segH + sp * 2f), rad + sp);
+                    g.FillPath(GetBrush(Color.FromArgb(ga, col)), gp);
                 }
                 using var p = WonderTheme.RoundRect(new RectangleF(x, y, barW, segH), rad);
-                using var br = new SolidBrush(col);
-                g.FillPath(br, p);
+                g.FillPath(GetBrush(col), p);
             }
 
             if (_cfg.ShowPeakCaps && _peakCaps[i] > 0.04f)
@@ -660,8 +658,7 @@ internal sealed class EqualizerController : IDisposable
                     ? pad + ps * (segH + segGap)
                     : h - pad - (ps + 1) * segH - ps * segGap;
                 using var pp = WonderTheme.RoundRect(new RectangleF(x, py, barW, segH), rad);
-                using var pbr = new SolidBrush(peakCol);
-                g.FillPath(pbr, pp);
+                g.FillPath(GetBrush(peakCol), pp);
             }
         }
     }
@@ -1306,7 +1303,12 @@ internal sealed class EqualizerController : IDisposable
         catch { }
     }
 
-    public void Dispose() => Stop();
+    public void Dispose()
+    {
+        Stop();
+        _scratchSpokePen?.Dispose(); _scratchSpokePen = null;
+        _scratchBrush?.Dispose(); _scratchBrush = null;
+    }
 }
 
 internal sealed class AppRulePickerDialog : Form

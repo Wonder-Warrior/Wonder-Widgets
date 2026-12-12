@@ -244,6 +244,33 @@ public sealed class WonderSpotifyAddon : IWidgetAddon
 
     private readonly PrivateFontCollection _pfc = new();
     private readonly Dictionary<string, FontFamily> _customFonts = new(StringComparer.OrdinalIgnoreCase);
+    private static readonly Dictionary<string, FontFamily> SystemFonts = BuildSystemFonts();
+    private readonly Dictionary<(string Family, string Weight), (FontFamily Fam, FontStyle Style, float ExtraStroke)> _weightedFontCache = new();
+    private readonly Dictionary<(string Text, string Family, int HalfPx, string Weight, int W, int H, StringAlignment Align), GraphicsPath> _textPathCache = new();
+    private Bitmap? _backdropCache;
+    private int _backdropCacheKey;
+    private Bitmap? _artCacheBmp;
+    private string _artCacheKey = "";
+    private ImageAttributes? _artAlphaAttr;
+    private readonly ColorMatrix _artAlphaMatrix = new();
+    private readonly PointF[] _artDestPts = new PointF[3];
+
+    private static Dictionary<string, FontFamily> BuildSystemFonts()
+    {
+        var map = new Dictionary<string, FontFamily>(StringComparer.OrdinalIgnoreCase);
+        foreach (var f in FontFamily.Families)
+            map.TryAdd(f.Name, f);
+        return map;
+    }
+
+    private void ClearRenderCaches()
+    {
+        _backdropCache?.Dispose(); _backdropCache = null; _backdropCacheKey = 0;
+        _artCacheBmp?.Dispose(); _artCacheBmp = null; _artCacheKey = "";
+        _artAlphaAttr?.Dispose(); _artAlphaAttr = null;
+        foreach (var p in _textPathCache.Values) p.Dispose();
+        _textPathCache.Clear();
+    }
 
     private readonly object _snapLock = new();
     private MediaSnapshot _snap = new();
@@ -298,6 +325,7 @@ public sealed class WonderSpotifyAddon : IWidgetAddon
     private void LoadSharedFonts()
     {
         _customFonts.Clear();
+        _weightedFontCache.Clear();
         if (!Directory.Exists(_sharedFontsDir)) return;
         foreach (var f in Directory.GetFiles(_sharedFontsDir, "*.ttf").Concat(Directory.GetFiles(_sharedFontsDir, "*.otf")))
         {
@@ -313,19 +341,23 @@ public sealed class WonderSpotifyAddon : IWidgetAddon
         string[] featured = ["Segoe UI Semibold", "Segoe UI", "Segoe UI Light", "Outfit", "Inter", "Plus Jakarta Sans", "Poppins", "Space Grotesk", "Montserrat", "Quicksand", "JetBrains Mono", "Consolas", "Georgia", "Arial"];
         foreach (var f in featured)
         {
-            if (_customFonts.ContainsKey(f) || FontFamily.Families.Any(x => x.Name.Equals(f, StringComparison.OrdinalIgnoreCase)))
+            if (_customFonts.ContainsKey(f) || SystemFonts.ContainsKey(f))
                 if (!list.Contains(f, StringComparer.OrdinalIgnoreCase)) list.Add(f);
         }
         foreach (var f in _customFonts.Keys.OrderBy(x => x))
             if (!list.Contains(f, StringComparer.OrdinalIgnoreCase)) list.Add(f);
-        foreach (var fam in FontFamily.Families.OrderBy(x => x.Name))
-            if (!list.Contains(fam.Name, StringComparer.OrdinalIgnoreCase)) list.Add(fam.Name);
+        foreach (var name in SystemFonts.Keys.OrderBy(x => x))
+            if (!list.Contains(name, StringComparer.OrdinalIgnoreCase)) list.Add(name);
         return [.. list];
     }
 
     private (FontFamily Family, FontStyle Style, float ExtraStroke) ResolveWeightedFont(string family, string weight)
     {
-        string baseName = family
+        var cacheKey = (family ?? "", weight ?? "");
+        if (_weightedFontCache.TryGetValue(cacheKey, out var cached))
+            return cached;
+
+        string baseName = (family ?? "")
             .Replace(" Semibold", "", StringComparison.OrdinalIgnoreCase)
             .Replace(" Light", "", StringComparison.OrdinalIgnoreCase)
             .Replace(" Black", "", StringComparison.OrdinalIgnoreCase)
@@ -336,8 +368,7 @@ public sealed class WonderSpotifyAddon : IWidgetAddon
         FontFamily? TryFind(string name)
         {
             if (_customFonts.TryGetValue(name, out var cf)) return cf;
-            var sys = FontFamily.Families.FirstOrDefault(f => f.Name.Equals(name, StringComparison.OrdinalIgnoreCase));
-            return sys;
+            return SystemFonts.TryGetValue(name, out var sys) ? sys : null;
         }
 
         // Try native weight family first (e.g. Segoe UI Light / Segoe UI Semibold / Segoe UI Black)
@@ -363,7 +394,7 @@ public sealed class WonderSpotifyAddon : IWidgetAddon
                 break;
             }
         }
-        resolved ??= TryFind(family) ?? FontFamily.GenericSansSerif;
+        resolved ??= TryFind(family ?? "") ?? FontFamily.GenericSansSerif;
 
         FontStyle style = FontStyle.Regular;
         float stroke = 0f;
@@ -403,7 +434,10 @@ public sealed class WonderSpotifyAddon : IWidgetAddon
         if (!resolved.IsStyleAvailable(style))
             style = resolved.IsStyleAvailable(FontStyle.Regular) ? FontStyle.Regular : FontStyle.Bold;
 
-        return (resolved, style, stroke);
+        var res = (resolved, style, stroke);
+        if (_weightedFontCache.Count > 64) _weightedFontCache.Clear();
+        _weightedFontCache[cacheKey] = res;
+        return res;
     }
 
     private Font MakeFont(string family, float pixelSize, string weight)
@@ -454,32 +488,59 @@ public sealed class WonderSpotifyAddon : IWidgetAddon
         _uiTimer = new System.Windows.Forms.Timer { Interval = 250 };
         _uiTimer.Tick += OnUiTick;
         _uiTimer.Start();
-        SyncBeatDetector(activePlayback: false);
         _eq.EnsureCaptureRunning(false);
+        SyncBeatDetector(activePlayback: false);
     }
 
     private void SyncBeatDetector(bool activePlayback = true)
     {
         bool needBeat = IsRunning && activePlayback && _cfg.PlayerEffect != "None" && _cfg.BeatResponsive;
+        var sharedCap = _eq.ActiveCapture;
         if (needBeat)
         {
-            if (_beatDetector != null) _beatDetector.Sensitivity = _cfg.BeatSensitivity;
-            else
+            if (_beatDetector == null)
             {
                 _beatDetector = new AudioBeatDetector { Sensitivity = _cfg.BeatSensitivity };
                 _lastSeenBeatCount = 0;
                 _beatWaves.Clear();
+            }
+            else
+            {
+                _beatDetector.Sensitivity = _cfg.BeatSensitivity;
+            }
+
+            if (sharedCap != null)
+            {
+                if (!_beatDetector.IsRunning || !_beatDetector.IsExternalMode)
+                    _beatDetector.StartExternal();
+                if (sharedCap.OnMonoSamples == null)
+                {
+                    var det = _beatDetector;
+                    sharedCap.OnMonoSamples = det.FeedMonoSamples;
+                    sharedCap.OnSilenceTick = det.OnExternalSilenceTick;
+                }
+            }
+            else if (!_beatDetector.IsRunning || _beatDetector.IsExternalMode)
+            {
                 _beatDetector.Start();
             }
         }
-        else if (_beatDetector != null)
+        else
         {
-            _beatDetector.Stop();
-            _beatDetector.Dispose();
-            _beatDetector = null;
-            _beatBass = 0f;
-            _beatPulse = 0f;
-            _beatWaves.Clear();
+            if (sharedCap != null)
+            {
+                sharedCap.OnMonoSamples = null;
+                sharedCap.OnSilenceTick = null;
+            }
+            if (_beatDetector != null)
+            {
+                _beatDetector.Stop();
+                _beatDetector.Dispose();
+                _beatDetector = null;
+                _beatBass = 0f;
+                _beatPulse = 0f;
+                _beatWaves.Clear();
+            }
         }
     }
 
@@ -508,6 +569,7 @@ public sealed class WonderSpotifyAddon : IWidgetAddon
         ClosePopupWindow();
         DisposeWidgetWindow();
         _eq.Stop();
+        ClearRenderCaches();
         _artBmp?.Dispose();
         _artBmp = null;
         _artTrackKey = "";
@@ -936,7 +998,9 @@ public sealed class WonderSpotifyAddon : IWidgetAddon
 
         if (save) SaveConfig();
         if (!IsRunning || _window == null) return;
-        SyncBeatDetector();
+        bool playingNow;
+        lock (_snapLock) { playingNow = _snap.IsPlaying; }
+        SyncBeatDetector(playingNow || (Environment.TickCount64 - _lastActivePlaybackTick) < 3500);
 
         if (_window.LayerMode != _cfg.LayerMode)
         {
@@ -970,6 +1034,9 @@ public sealed class WonderSpotifyAddon : IWidgetAddon
             _artTrackKey = snap.TrackKey;
             _artBmp?.Dispose();
             _artBmp = null;
+            _artCacheBmp?.Dispose();
+            _artCacheBmp = null;
+            _artCacheKey = "";
             _dynamicAccent = WonderTheme.FromHex(_cfg.AccentColor);
 
             if (snap.ThumbnailBytes is { Length: > 64 })
@@ -1004,10 +1071,9 @@ public sealed class WonderSpotifyAddon : IWidgetAddon
             _lastActivePlaybackTick = now;
 
         bool audioCaptureAllowed = snap.IsPlaying || (now - _lastActivePlaybackTick) < 3500;
-        SyncBeatDetector(audioCaptureAllowed);
-
         bool eqInLayout = HasModule("Equalizer");
         _eq.EnsureCaptureRunning(eqInLayout && audioCaptureAllowed);
+        SyncBeatDetector(audioCaptureAllowed);
 
         bool audioLive = _beatDetector != null && _beatDetector.HasActiveAudio;
         bool playing = (snap.HasSession && snap.IsPlaying) || (snap.HasSession && _cfg.BeatResponsive && audioLive);
@@ -1045,9 +1111,12 @@ public sealed class WonderSpotifyAddon : IWidgetAddon
         bool meterActive = _beatMeterUiCallback != null && audioLive;
         if (_uiTimer != null)
         {
+            int fastInterval = eqActive
+                ? (_eq.Config.TargetFps <= 30 ? 33 : 20)
+                : (visTransitioning || popupActive ? 20 : 25);
             int wantInterval = (visTransitioning || eqActive || spinning || hasEffect || popupActive || meterActive)
-                ? 16
-                : (animatingBars || playing ? 150 : 500);
+                ? fastInterval
+                : (animatingBars || playing ? 180 : 500);
             if (_uiTimer.Interval != wantInterval)
                 _uiTimer.Interval = wantInterval;
         }
@@ -1179,10 +1248,10 @@ public sealed class WonderSpotifyAddon : IWidgetAddon
 
         if (_visProgress <= 0.001f) return;
 
-        g.SmoothingMode = SmoothingMode.HighQuality;
-        g.InterpolationMode = InterpolationMode.HighQualityBicubic;
-        g.PixelOffsetMode = PixelOffsetMode.HighQuality;
-        g.CompositingQuality = CompositingQuality.HighQuality;
+        g.SmoothingMode = SmoothingMode.AntiAlias;
+        g.InterpolationMode = InterpolationMode.Bilinear;
+        g.PixelOffsetMode = PixelOffsetMode.Half;
+        g.CompositingQuality = CompositingQuality.HighSpeed;
         g.TextRenderingHint = TextRenderingHint.AntiAlias;
 
         float s = Math.Clamp(_cfg.Scale, 0.65f, 1.85f);
@@ -1298,111 +1367,126 @@ public sealed class WonderSpotifyAddon : IWidgetAddon
             }
         }
 
-        if (_cfg.CardStyle == "Soft Glow")
+        int bwPx = Math.Max(8, (int)MathF.Ceiling(lw));
+        int bhPx = Math.Max(8, (int)MathF.Ceiling(lh));
+        int cacheKey = HashCode.Combine(
+            bwPx, bhPx, _cfg.CardStyle, fillCol.ToArgb(), cardAccent.ToArgb(),
+            (int)MathF.Round(rad * 4f), (int)MathF.Round(bw * 4f),
+            HashCode.Combine(_cfg.OuterGlow, (int)MathF.Round(cardRect.X * 2f), (int)MathF.Round(cardRect.Y * 2f), (int)MathF.Round(cardRect.Width * 2f), (int)MathF.Round(cardRect.Height * 2f)));
+
+        if (_backdropCache == null || _backdropCacheKey != cacheKey)
         {
-            using var path = new GraphicsPath();
-            path.AddEllipse(1, 1, MathF.Max(8f, lw - 2f), MathF.Max(8f, lh - 2f));
-            using var pgb = new PathGradientBrush(path)
+            _backdropCache?.Dispose();
+            _backdropCache = new Bitmap(bwPx, bhPx, PixelFormat.Format32bppPArgb);
+            _backdropCacheKey = cacheKey;
+            using var bg = Graphics.FromImage(_backdropCache);
+            bg.Clear(Color.Transparent);
+            bg.SmoothingMode = SmoothingMode.AntiAlias;
+            bg.PixelOffsetMode = PixelOffsetMode.Half;
+
+            if (_cfg.CardStyle == "Soft Glow")
             {
-                CenterPoint = new PointF(lw * 0.5f, lh * 0.5f),
-                FocusScales = new PointF(0.36f, 0.30f),
-                InterpolationColors = new ColorBlend
+                using var path = new GraphicsPath();
+                path.AddEllipse(1, 1, MathF.Max(8f, lw - 2f), MathF.Max(8f, lh - 2f));
+                using var pgb = new PathGradientBrush(path)
                 {
-                    Colors =
-                    [
-                        Color.FromArgb(0, fillCol.R, fillCol.G, fillCol.B),
-                        Color.FromArgb((int)(op * 0.16f), fillCol.R, fillCol.G, fillCol.B),
-                        Color.FromArgb((int)(op * 0.50f), fillCol.R, fillCol.G, fillCol.B),
-                        Color.FromArgb((int)(op * 0.85f), fillCol.R, fillCol.G, fillCol.B),
-                        fillCol
-                    ],
-                    Positions = [0f, 0.22f, 0.48f, 0.76f, 1f]
-                }
-            };
-            g.FillPath(pgb, path);
-            g.Restore(cardState);
-            return;
-        }
-
-        if (_cfg.OuterGlow)
-        {
-            for (int l = 5; l >= 1; l--)
-            {
-                float frac = l / 5f;
-                float sp = 8f * frac;
-                float fall = 1f - frac * 0.82f;
-                int ga = Math.Clamp((int)(34 * fall * fall), 1, 32);
-                using var gp = WonderTheme.RoundRect(new RectangleF(cardRect.X - sp, cardRect.Y - sp, cardRect.Width + sp * 2, cardRect.Height + sp * 2), rad + sp);
-                using var gbr = new SolidBrush(Color.FromArgb(ga, cardAccent));
-                g.FillPath(gbr, gp);
+                    CenterPoint = new PointF(lw * 0.5f, lh * 0.5f),
+                    FocusScales = new PointF(0.36f, 0.30f),
+                    InterpolationColors = new ColorBlend
+                    {
+                        Colors =
+                        [
+                            Color.FromArgb(0, fillCol.R, fillCol.G, fillCol.B),
+                            Color.FromArgb((int)(op * 0.16f), fillCol.R, fillCol.G, fillCol.B),
+                            Color.FromArgb((int)(op * 0.50f), fillCol.R, fillCol.G, fillCol.B),
+                            Color.FromArgb((int)(op * 0.85f), fillCol.R, fillCol.G, fillCol.B),
+                            fillCol
+                        ],
+                        Positions = [0f, 0.22f, 0.48f, 0.76f, 1f]
+                    }
+                };
+                bg.FillPath(pgb, path);
             }
-        }
-
-        using var bgPath = WonderTheme.RoundRect(cardRect, rad);
-
-        if (_cfg.CardStyle == "Outline")
-        {
-            using var pen = new Pen(Color.FromArgb(Math.Clamp(op, 60, 245), cardAccent), MathF.Max(1.2f, bw));
-            g.DrawPath(pen, bgPath);
-            g.Restore(cardState);
-            return;
-        }
-
-        if (_cfg.CardStyle == "Gradient Card")
-        {
-            using var grad = new LinearGradientBrush(cardRect, fillCol, Color.FromArgb(op, cardAccent), 25f);
-            g.FillPath(grad, bgPath);
-            if (bw > 0)
+            else
             {
-                using var rim = new Pen(Color.FromArgb(Math.Min(140, op), cardAccent), bw);
-                g.DrawPath(rim, bgPath);
-            }
-        }
-        else if (_cfg.CardStyle == "Glass Card")
-        {
-            Color topGlass = Color.FromArgb(Math.Clamp((int)(op * 0.88f), 20, 235),
-                Math.Min(255, fillCol.R + 18), Math.Min(255, fillCol.G + 22), Math.Min(255, fillCol.B + 22));
-            Color botGlass = Color.FromArgb(Math.Clamp((int)(op * 0.96f), 25, 242),
-                fillCol.R, fillCol.G, fillCol.B);
-            using var glassGrad = new LinearGradientBrush(cardRect, topGlass, botGlass, 90f);
-            g.FillPath(glassGrad, bgPath);
-
-            // Pure anti-aliased top specular sheen (NO SetClip!)
-            using var topSheen = new LinearGradientBrush(cardRect, Color.Transparent, Color.Transparent, 90f)
-            {
-                InterpolationColors = new ColorBlend
+                if (_cfg.OuterGlow)
                 {
-                    Colors =
-                    [
-                        Color.FromArgb(Math.Clamp(op / 8, 8, 30), 255, 255, 255),
-                        Color.FromArgb(0, 255, 255, 255),
-                        Color.FromArgb(0, 255, 255, 255)
-                    ],
-                    Positions = [0f, 0.42f, 1f]
+                    for (int l = 5; l >= 1; l--)
+                    {
+                        float frac = l / 5f;
+                        float sp = 8f * frac;
+                        float fall = 1f - frac * 0.82f;
+                        int ga = Math.Clamp((int)(34 * fall * fall), 1, 32);
+                        using var gp = WonderTheme.RoundRect(new RectangleF(cardRect.X - sp, cardRect.Y - sp, cardRect.Width + sp * 2, cardRect.Height + sp * 2), rad + sp);
+                        using var gbr = new SolidBrush(Color.FromArgb(ga, cardAccent));
+                        bg.FillPath(gbr, gp);
+                    }
                 }
-            };
-            g.FillPath(topSheen, bgPath);
 
-            if (bw > 0)
-            {
-                using var rimGrad = new LinearGradientBrush(cardRect,
-                    Color.FromArgb(Math.Clamp((int)(op * 0.34f), 24, 88), 255, 255, 255),
-                    Color.FromArgb(Math.Clamp((int)(op * 0.12f), 10, 34), 255, 255, 255), 90f);
-                using var rimPen = new Pen(rimGrad, bw);
-                g.DrawPath(rimPen, bgPath);
+                using var bgPath = WonderTheme.RoundRect(cardRect, rad);
+
+                if (_cfg.CardStyle == "Outline")
+                {
+                    using var pen = new Pen(Color.FromArgb(Math.Clamp(op, 60, 245), cardAccent), MathF.Max(1.2f, bw));
+                    bg.DrawPath(pen, bgPath);
+                }
+                else if (_cfg.CardStyle == "Gradient Card")
+                {
+                    using var grad = new LinearGradientBrush(cardRect, fillCol, Color.FromArgb(op, cardAccent), 25f);
+                    bg.FillPath(grad, bgPath);
+                    if (bw > 0)
+                    {
+                        using var rim = new Pen(Color.FromArgb(Math.Min(140, op), cardAccent), bw);
+                        bg.DrawPath(rim, bgPath);
+                    }
+                }
+                else if (_cfg.CardStyle == "Glass Card")
+                {
+                    Color topGlass = Color.FromArgb(Math.Clamp((int)(op * 0.88f), 20, 235),
+                        Math.Min(255, fillCol.R + 18), Math.Min(255, fillCol.G + 22), Math.Min(255, fillCol.B + 22));
+                    Color botGlass = Color.FromArgb(Math.Clamp((int)(op * 0.96f), 25, 242),
+                        fillCol.R, fillCol.G, fillCol.B);
+                    using var glassGrad = new LinearGradientBrush(cardRect, topGlass, botGlass, 90f);
+                    bg.FillPath(glassGrad, bgPath);
+
+                    using var topSheen = new LinearGradientBrush(cardRect, Color.Transparent, Color.Transparent, 90f)
+                    {
+                        InterpolationColors = new ColorBlend
+                        {
+                            Colors =
+                            [
+                                Color.FromArgb(Math.Clamp(op / 8, 8, 30), 255, 255, 255),
+                                Color.FromArgb(0, 255, 255, 255),
+                                Color.FromArgb(0, 255, 255, 255)
+                            ],
+                            Positions = [0f, 0.42f, 1f]
+                        }
+                    };
+                    bg.FillPath(topSheen, bgPath);
+
+                    if (bw > 0)
+                    {
+                        using var rimGrad = new LinearGradientBrush(cardRect,
+                            Color.FromArgb(Math.Clamp((int)(op * 0.34f), 24, 88), 255, 255, 255),
+                            Color.FromArgb(Math.Clamp((int)(op * 0.12f), 10, 34), 255, 255, 255), 90f);
+                        using var rimPen = new Pen(rimGrad, bw);
+                        bg.DrawPath(rimPen, bgPath);
+                    }
+                }
+                else
+                {
+                    using var bgBr = new SolidBrush(fillCol);
+                    bg.FillPath(bgBr, bgPath);
+                    if (bw > 0)
+                    {
+                        using var rim = new Pen(Color.FromArgb(Math.Min(140, op), cardAccent), bw);
+                        bg.DrawPath(rim, bgPath);
+                    }
+                }
             }
         }
-        else
-        {
-            using var bgBr = new SolidBrush(fillCol);
-            g.FillPath(bgBr, bgPath);
-            if (bw > 0)
-            {
-                using var rim = new Pen(Color.FromArgb(Math.Min(140, op), cardAccent), bw);
-                g.DrawPath(rim, bgPath);
-            }
-        }
 
+        g.DrawImageUnscaled(_backdropCache, 0, 0);
         g.Restore(cardState);
     }
 
@@ -1691,24 +1775,45 @@ public sealed class WonderSpotifyAddon : IWidgetAddon
         g.Restore(state);
     }
 
+    private GraphicsPath GetOrCreateTextPath(string text, string family, float pixelSize, string weight, RectangleF rect, StringFormat fmt, out float extraStroke)
+    {
+        var (fam, style, stroke) = ResolveWeightedFont(family, weight);
+        extraStroke = stroke;
+        float emSize = MathF.Max(8f, pixelSize);
+        int halfPx = (int)MathF.Round(emSize * 2f);
+        int rw = Math.Max(4, (int)MathF.Round(rect.Width));
+        int rh = Math.Max(4, (int)MathF.Round(rect.Height));
+        var key = (text, family ?? "", halfPx, weight ?? "", rw, rh, fmt.Alignment);
+        if (_textPathCache.TryGetValue(key, out var cached))
+            return cached;
+
+        if (_textPathCache.Count >= 16)
+        {
+            foreach (var p in _textPathCache.Values) p.Dispose();
+            _textPathCache.Clear();
+        }
+        var path = new GraphicsPath();
+        path.AddString(text, fam, (int)style, emSize, new RectangleF(0f, 0f, rect.Width, rect.Height), fmt);
+        _textPathCache[key] = path;
+        return path;
+    }
+
     private void DrawVectorWeightedString(Graphics g, string text, string family, float pixelSize, string weight,
         Color color, RectangleF rect, StringFormat fmt, bool shadow)
     {
         if (string.IsNullOrEmpty(text)) return;
-        var (fam, style, extraStroke) = ResolveWeightedFont(family, weight);
         float emSize = MathF.Max(8f, pixelSize);
+        var path = GetOrCreateTextPath(text, family, emSize, weight, rect, fmt, out float extraStroke);
 
-        // Clip cleanly if string is long; GraphicsPath.AddString renders true anti-aliased Bezier curves (ZERO grid-fit jitter!)
-        using var path = new GraphicsPath();
-        path.AddString(text, fam, (int)style, emSize, rect, fmt);
+        var st = g.Save();
+        g.TranslateTransform(rect.X, rect.Y);
 
         if (shadow)
         {
-            var shState = g.Save();
             g.TranslateTransform(0f, 1.5f);
             using var shBr = new SolidBrush(Color.FromArgb(140, 0, 0, 0));
             g.FillPath(shBr, path);
-            g.Restore(shState);
+            g.TranslateTransform(0f, -1.5f);
         }
 
         if (extraStroke > 0.05f)
@@ -1718,6 +1823,7 @@ public sealed class WonderSpotifyAddon : IWidgetAddon
         }
         using var fillBr = new SolidBrush(color);
         g.FillPath(fillBr, path);
+        g.Restore(st);
     }
 
     private void DrawEffectText(Graphics g, string text, string family, float pixelSize, string weight,
@@ -1765,14 +1871,15 @@ public sealed class WonderSpotifyAddon : IWidgetAddon
             int ga = Math.Clamp((int)((_cfg.PlayerEffect == "Beat Glow" ? 50 : 36) * (0.15f + pulse * 0.85f) * strength), 0, 95);
             if (ga > 2)
             {
-                var (fam, style, _) = ResolveWeightedFont(family, weight);
-                using var glowPath = new GraphicsPath();
-                glowPath.AddString(text, fam, (int)style, MathF.Max(8f, pixelSize), rect, fmt);
+                var glowPath = GetOrCreateTextPath(text, family, MathF.Max(8f, pixelSize), weight, rect, fmt, out _);
                 float spread = (2.0f + pulse * 4.5f) * MathF.Min(1.4f, strength);
+                var gs = g.Save();
+                g.TranslateTransform(rect.X, rect.Y);
                 using var penOuter = new Pen(Color.FromArgb(ga / 2, accent), spread * 1.8f) { LineJoin = LineJoin.Round };
                 using var penInner = new Pen(Color.FromArgb(ga, accent), spread * 0.9f) { LineJoin = LineJoin.Round };
                 g.DrawPath(penOuter, glowPath);
                 g.DrawPath(penInner, glowPath);
+                g.Restore(gs);
             }
         }
 
@@ -1876,54 +1983,100 @@ public sealed class WonderSpotifyAddon : IWidgetAddon
         g.DrawString(text, font, br, rect, fmt);
     }
 
+    private Bitmap GetOrBakeAlbumArt(int pw, int ph, float rad, bool includeRim)
+    {
+        string key = $"{_artTrackKey}|{pw}x{ph}|{(int)MathF.Round(rad * 2f)}|{includeRim}";
+        if (_artCacheBmp != null && _artCacheKey == key)
+            return _artCacheBmp;
+
+        _artCacheBmp?.Dispose();
+        _artCacheBmp = new Bitmap(pw, ph, PixelFormat.Format32bppPArgb);
+        _artCacheKey = key;
+
+        using var ag = Graphics.FromImage(_artCacheBmp);
+        ag.Clear(Color.Transparent);
+        ag.SmoothingMode = SmoothingMode.AntiAlias;
+        ag.InterpolationMode = InterpolationMode.HighQualityBicubic;
+        ag.PixelOffsetMode = PixelOffsetMode.HighQuality;
+
+        var localRect = new RectangleF(0f, 0f, pw, ph);
+        using var clipPath = WonderTheme.RoundRect(localRect, MathF.Min(rad, MathF.Min(pw, ph) * 0.5f));
+
+        float srcRatio = _artBmp!.Width / (float)Math.Max(1, _artBmp.Height);
+        float dstRatio = pw / (float)Math.Max(1, ph);
+        float sx, sy, sw, sh;
+        if (srcRatio > dstRatio)
+        {
+            sh = _artBmp.Height;
+            sw = sh * dstRatio;
+            sx = (_artBmp.Width - sw) * 0.5f;
+            sy = 0;
+        }
+        else
+        {
+            sw = _artBmp.Width;
+            sh = sw / dstRatio;
+            sx = 0;
+            sy = (_artBmp.Height - sh) * 0.5f;
+        }
+
+        using var ia = new ImageAttributes();
+        ia.SetWrapMode(WrapMode.TileFlipXY);
+        using var texBrush = new TextureBrush(_artBmp, new RectangleF(sx, sy, MathF.Max(1f, sw), MathF.Max(1f, sh)), ia);
+        texBrush.WrapMode = WrapMode.Clamp;
+        texBrush.ScaleTransform(pw / MathF.Max(1f, sw), ph / MathF.Max(1f, sh));
+        ag.FillPath(texBrush, clipPath);
+
+        if (includeRim)
+        {
+            using var rim = new Pen(Color.FromArgb(70, 255, 255, 255), 1f);
+            ag.DrawPath(rim, clipPath);
+        }
+        return _artCacheBmp;
+    }
+
     private void DrawAlbumArt(Graphics g, RectangleF rect, float radius, Color accent, float opacity)
     {
         if (opacity <= 0.01f || rect.Width < 2f || rect.Height < 2f) return;
         float rad = MathF.Min(radius, MathF.Min(rect.Width, rect.Height) * 0.5f);
-        using var clipPath = WonderTheme.RoundRect(rect, rad);
 
         if (_artBmp != null)
         {
-            float srcRatio = _artBmp.Width / (float)Math.Max(1, _artBmp.Height);
-            float dstRatio = rect.Width / MathF.Max(1f, rect.Height);
-            float sx, sy, sw, sh;
-            if (srcRatio > dstRatio)
+            if (opacity >= 0.99f)
             {
-                sh = _artBmp.Height;
-                sw = sh * dstRatio;
-                sx = (_artBmp.Width - sw) * 0.5f;
-                sy = 0;
-            }
-            else
-            {
-                sw = _artBmp.Width;
-                sh = sw / dstRatio;
-                sx = 0;
-                sy = (_artBmp.Height - sh) * 0.5f;
+                int pw = Math.Max(4, (int)MathF.Round(rect.Width));
+                int ph = Math.Max(4, (int)MathF.Round(rect.Height));
+                var cached = GetOrBakeAlbumArt(pw, ph, rad, includeRim: true);
+                g.DrawImage(cached, rect);
+                return;
             }
 
-            // FillPath with TextureBrush renders TRUE sub-pixel anti-aliased rounded corners & circles (NO hard-aliased SetClip!)
-            using var ia = new ImageAttributes();
-            ia.SetWrapMode(WrapMode.TileFlipXY);
-            if (opacity < 0.99f)
-                ia.SetColorMatrix(new ColorMatrix { Matrix33 = Math.Clamp(opacity, 0f, 1f) });
+            // Transparent Ghost Echo: reuse the baked art bitmap with an alpha ColorMatrix (zero TextureBrush churn)
+            Bitmap? ghostSrc = _artCacheBmp;
+            if (ghostSrc == null)
+            {
+                int pw = Math.Max(4, (int)MathF.Round(rect.Width));
+                int ph = Math.Max(4, (int)MathF.Round(rect.Height));
+                ghostSrc = GetOrBakeAlbumArt(pw, ph, rad, includeRim: false);
+            }
+            _artAlphaAttr ??= new ImageAttributes();
+            _artAlphaMatrix.Matrix33 = Math.Clamp(opacity, 0f, 1f);
+            _artAlphaAttr.SetColorMatrix(_artAlphaMatrix, ColorMatrixFlag.Default, ColorAdjustType.Bitmap);
+            _artDestPts[0] = new PointF(rect.Left, rect.Top);
+            _artDestPts[1] = new PointF(rect.Right, rect.Top);
+            _artDestPts[2] = new PointF(rect.Left, rect.Bottom);
+            g.DrawImage(ghostSrc, _artDestPts, new RectangleF(0, 0, ghostSrc.Width, ghostSrc.Height), GraphicsUnit.Pixel, _artAlphaAttr);
+            return;
+        }
 
-            using var texBrush = new TextureBrush(_artBmp, new RectangleF(sx, sy, MathF.Max(1f, sw), MathF.Max(1f, sh)), ia);
-            texBrush.WrapMode = WrapMode.Clamp;
-            texBrush.TranslateTransform(rect.X, rect.Y);
-            texBrush.ScaleTransform(rect.Width / MathF.Max(1f, sw), rect.Height / MathF.Max(1f, sh));
-            g.FillPath(texBrush, clipPath);
-        }
-        else
-        {
-            int a = Math.Clamp((int)(220 * opacity), 0, 220);
-            using var grad = new LinearGradientBrush(rect, Color.FromArgb(a, 22, 32, 26), Color.FromArgb(a, accent.R / 4, accent.G / 4, accent.B / 4), 45f);
-            g.FillPath(grad, clipPath);
-            using var noteBr = new SolidBrush(Color.FromArgb(Math.Clamp((int)(255 * opacity), 0, 255), accent));
-            using var noteFont = new Font("Segoe UI", MathF.Max(10f, rect.Height * 0.42f), FontStyle.Bold, GraphicsUnit.Pixel);
-            using var cFmt = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center };
-            g.DrawString("♫", noteFont, noteBr, rect, cFmt);
-        }
+        using var clipPath = WonderTheme.RoundRect(rect, rad);
+        int a = Math.Clamp((int)(220 * opacity), 0, 220);
+        using var grad = new LinearGradientBrush(rect, Color.FromArgb(a, 22, 32, 26), Color.FromArgb(a, accent.R / 4, accent.G / 4, accent.B / 4), 45f);
+        g.FillPath(grad, clipPath);
+        using var noteBr = new SolidBrush(Color.FromArgb(Math.Clamp((int)(255 * opacity), 0, 255), accent));
+        using var noteFont = new Font("Segoe UI", MathF.Max(10f, rect.Height * 0.42f), FontStyle.Bold, GraphicsUnit.Pixel);
+        using var cFmt = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center };
+        g.DrawString("♫", noteFont, noteBr, rect, cFmt);
 
         if (opacity >= 0.95f)
         {
