@@ -44,7 +44,7 @@ public sealed unsafe class LayeredWidgetWindow : Form
 
     private const int WM_DISPLAYCHANGE = 0x007E;
     private const int WM_DPICHANGED = 0x02E0;
-    private int _lastX, _lastY;
+    private int _lastX, _lastY, _lastW, _lastH;
 
     public LayeredWidgetWindow(string title, int x, int y, int w, int h)
     {
@@ -54,8 +54,10 @@ public sealed unsafe class LayeredWidgetWindow : Form
         StartPosition = FormStartPosition.Manual;
         _lastX = x;
         _lastY = y;
+        _lastW = Math.Max(32, w);
+        _lastH = Math.Max(32, h);
         Location = new Point(x, y);
-        Size = new Size(Math.Max(32, w), Math.Max(32, h));
+        Size = new Size(_lastW, _lastH);
     }
 
     protected override CreateParams CreateParams
@@ -122,6 +124,8 @@ public sealed unsafe class LayeredWidgetWindow : Form
         h = Math.Max(32, h);
         _lastX = x;
         _lastY = y;
+        _lastW = w;
+        _lastH = h;
 
         // Render and move+resize ATOMICALLY in one UpdateLayeredWindow call -> zero visual bounce!
         if (_surfW != w || _surfH != h || _surfaceGfx == null)
@@ -130,7 +134,8 @@ public sealed unsafe class LayeredWidgetWindow : Form
         if (_surfaceGfx == null || _pBits == IntPtr.Zero) return;
 
         new Span<byte>((void*)_pBits, _surfW * _surfH * 4).Clear();
-        RenderFrame?.Invoke(_surfaceGfx, _surfW, _surfH);
+        if (MasterOpacity > 0)
+            RenderFrame?.Invoke(_surfaceGfx, _surfW, _surfH);
 
         IntPtr hdcScreen = Win32.GetDC(IntPtr.Zero);
         var ptDst = new Win32.POINT { X = x, Y = y };
@@ -161,8 +166,8 @@ public sealed unsafe class LayeredWidgetWindow : Form
     public void Redraw()
     {
         if (!IsHandleCreated || IsDisposed) return;
-        int w = _surfW > 0 ? _surfW : Math.Max(32, Width);
-        int h = _surfH > 0 ? _surfH : Math.Max(32, Height);
+        int w = _lastW > 0 ? _lastW : (_surfW > 0 ? _surfW : Math.Max(32, Width));
+        int h = _lastH > 0 ? _lastH : (_surfH > 0 ? _surfH : Math.Max(32, Height));
         UpdateBoundsAndRedraw(_lastX, _lastY, w, h);
     }
 

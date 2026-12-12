@@ -192,6 +192,12 @@ public static class Win32
     private static extern bool IsZoomed(IntPtr hWnd);
 
     [DllImport("user32.dll")]
+    private static extern bool IsIconic(IntPtr hWnd);
+
+    [DllImport("user32.dll")]
+    private static extern bool IsWindowVisible(IntPtr hWnd);
+
+    [DllImport("user32.dll")]
     private static extern bool GetWindowRect(IntPtr hWnd, out RECT lpRect);
 
     [DllImport("user32.dll")]
@@ -220,7 +226,7 @@ public static class Win32
         try
         {
             IntPtr fg = GetForegroundWindow();
-            if (fg == IntPtr.Zero || fg == widgetHandle)
+            if (fg == IntPtr.Zero || fg == widgetHandle || !IsWindowVisible(fg) || IsIconic(fg))
             {
                 _lastOcclusionResult = false;
                 return false;
@@ -233,10 +239,19 @@ public static class Win32
                 return false;
             }
 
+            // Ignore layered/transparent overlays and tool windows (e.g. desktop docks or shell overlays)
+            nint exStyle = GetWindowLongPtr(fg, GWL_EXSTYLE);
+            if ((exStyle & (WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW | WS_EX_LAYERED)) != 0)
+            {
+                _lastOcclusionResult = false;
+                return false;
+            }
+
             var cls = new System.Text.StringBuilder(64);
             GetClassName(fg, cls, cls.Capacity);
             string className = cls.ToString();
-            if (className is "Progman" or "WorkerW" or "Shell_TrayWnd" or "Shell_SecondaryTrayWnd" or "Windows.UI.Core.CoreWindow")
+            if (className is "Progman" or "WorkerW" or "Shell_TrayWnd" or "Shell_SecondaryTrayWnd"
+                or "Windows.UI.Core.CoreWindow" or "XamlExplorerHostIslandWindow" or "ForegroundStaging")
             {
                 _lastOcclusionResult = false;
                 return false;
