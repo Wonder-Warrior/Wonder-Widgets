@@ -946,7 +946,7 @@ public sealed class WonderLyricsAddon : IWidgetAddon
             double vocalEnd = curLine.Words is { Length: > 0 } wArr
                 ? wArr[^1].TimeSec + 1.2
                 : curStart + Math.Min((nextStart - curStart) * 0.65, Math.Max(2.0, curLine.Text.Split(' ', StringSplitOptions.RemoveEmptyEntries).Length * 0.50));
-            if (nextStart - vocalEnd >= 4.5 && posSec >= vocalEnd + 1.0 && posSec < nextStart - 0.35)
+            if (nextStart - vocalEnd >= 4.5 && posSec >= vocalEnd + 1.0 && posSec < nextStart)
                 inLongGap = true;
         }
 
@@ -1235,11 +1235,7 @@ public sealed class WonderLyricsAddon : IWidgetAddon
 
     private string FormatDisplayText(string s) => _cfg.Uppercase ? s.ToUpperInvariant() : s;
 
-    private static string FormatBreathingDots(double posSec)
-    {
-        int phase = (int)(posSec * 2.0) % 3;
-        return phase switch { 0 => "♪   •   •", 1 => "•   ♪   •", _ => "•   •   ♪" };
-    }
+    private static string FormatBreathingDots(double posSec) => "♪   •   ♪";
 
     private Font CreateSafeFont(string family, float size, FontStyle style)
     {

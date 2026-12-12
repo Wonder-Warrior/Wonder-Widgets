@@ -487,7 +487,7 @@ internal sealed class SkyLyricsEngine : IDisposable
             if (nextStart - vocalEnd >= 4.5)
             {
                 gapStartSec = vocalEnd + 1.0;
-                gapEndSec = nextStart - 0.35;
+                gapEndSec = nextStart;
                 if (posSec >= gapStartSec && posSec < gapEndSec)
                     inLongGap = true;
             }
@@ -521,7 +521,14 @@ internal sealed class SkyLyricsEngine : IDisposable
         if (explicitInstrumental)
         {
             if (cfg.ShowInstrumentalDots)
-                DrawMusicSymbol(1f);
+            {
+                float fadeOut = 1f;
+                if (activeIdx < 0 && lyrics.Lines.Count > 0)
+                    fadeOut = Math.Clamp((float)((lyrics.Lines[0].TimeSec - posSec) / 0.45), 0f, 1f);
+                else if (activeIdx >= 0 && activeIdx + 1 < lyrics.Lines.Count)
+                    fadeOut = Math.Clamp((float)((lyrics.Lines[activeIdx + 1].TimeSec - posSec) / 0.45), 0f, 1f);
+                DrawMusicSymbol(fadeOut);
+            }
             return;
         }
 
@@ -543,17 +550,23 @@ internal sealed class SkyLyricsEngine : IDisposable
         bool useLyricFocus = cfg.FocusMode is "AI + Local" or "Local Lyrics";
         bool useAudioDrop  = cfg.FocusMode is "AI + Local" or "Audio Drop";
 
-        // 1. Silky staggered cosine-eased wave dissolve of the previous line (preserves focused-word effects while fading!)
+        // 1. Silky staggered cosine-eased wave dissolve of the previous line (skip if it already dissolved during an instrumental gap)
         if (activeIdx > 0 && cfg.SkyTransition != "Clear Per Line")
         {
             int prevLineIdx = activeIdx - 1;
-            var (activeStart, _) = GetEffectiveLineWindow(lyrics, activeIdx, durSec);
+            var (prevStart, activeStart) = GetEffectiveLineWindow(lyrics, prevLineIdx, durSec);
+            var prevLine = lyrics.Lines[prevLineIdx];
+            double prevVocalEnd = prevLine.Words is { Length: > 0 } pw
+                ? pw[^1].TimeSec + 1.2
+                : prevStart + Math.Min((activeStart - prevStart) * 0.65, Math.Max(2.0, prevLine.Text.Split(' ', StringSplitOptions.RemoveEmptyEntries).Length * 0.50));
+            bool prevClearedByGap = string.IsNullOrWhiteSpace(prevLine.Text) || (activeStart - prevVocalEnd >= 4.5);
+
             double sinceNewLine = Math.Max(0.0, posSec - activeStart);
             double trailDur = cfg.SkyTransition == "Constellation Trail" ? 2.00 : 1.15;
-            var prevWords = GetOrBuildLineWords(g, lyrics, prevLineIdx, durSec, skyRect, cfg, fontFactory);
+            var prevWords = prevClearedByGap ? [] : GetOrBuildLineWords(g, lyrics, prevLineIdx, durSec, skyRect, cfg, fontFactory);
             double maxStagger = Math.Min(0.32, prevWords.Count * 0.048);
 
-            if (sinceNewLine < trailDur + maxStagger)
+            if (!prevClearedByGap && prevWords.Count > 0 && sinceNewLine < trailDur + maxStagger)
             {
                 float[] prevAlphas = new float[prevWords.Count];
                 float[] prevDrifts = new float[prevWords.Count];
