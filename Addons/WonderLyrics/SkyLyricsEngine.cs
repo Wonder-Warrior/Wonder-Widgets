@@ -464,34 +464,78 @@ internal sealed class SkyLyricsEngine : IDisposable
             }
         }
 
-        bool inInstrumental = (activeIdx < 0 && lyrics.Lines.Count > 0 && lyrics.Lines[0].TimeSec > posSec + 0.3)
-                           || (activeIdx >= 0 && activeIdx < lyrics.Lines.Count && string.IsNullOrWhiteSpace(lyrics.Lines[activeIdx].Text));
+        bool explicitInstrumental = (activeIdx < 0 && lyrics.Lines.Count > 0 && lyrics.Lines[0].TimeSec > posSec + 0.3)
+                                 || (activeIdx >= 0 && activeIdx < lyrics.Lines.Count && string.IsNullOrWhiteSpace(lyrics.Lines[activeIdx].Text));
 
-        if (inInstrumental)
+        bool inLongGap = false;
+        double gapStartSec = 0, gapEndSec = 0;
+        if (!explicitInstrumental && activeIdx >= 0 && activeIdx < lyrics.Lines.Count)
+        {
+            var (curStart, nextStart) = GetEffectiveLineWindow(lyrics, activeIdx, durSec);
+            var curLine = lyrics.Lines[activeIdx];
+            double vocalEnd;
+            if (curLine.Words is { Length: > 0 } wArr)
+            {
+                vocalEnd = wArr[^1].TimeSec + 1.2;
+            }
+            else
+            {
+                int wc = curLine.Text.Split(' ', StringSplitOptions.RemoveEmptyEntries).Length;
+                vocalEnd = curStart + Math.Min((nextStart - curStart) * 0.65, Math.Max(2.0, wc * 0.50));
+            }
+
+            if (nextStart - vocalEnd >= 4.5)
+            {
+                gapStartSec = vocalEnd + 1.0;
+                gapEndSec = nextStart - 0.35;
+                if (posSec >= gapStartSec && posSec < gapEndSec)
+                    inLongGap = true;
+            }
+        }
+
+        void DrawMusicSymbol(float fadeMul)
+        {
+            if (fadeMul <= 0.02f) return;
+            float pulse = 0.58f + 0.42f * MathF.Sin((float)(posSec * 2.8));
+            int a = Math.Clamp((int)(pulse * fadeMul * 210f), 0, 225);
+            if (a < 6) return;
+            var f = GetCachedFont(cfg.FontFamily, MathF.Max(20f, cfg.ActiveFontSize * 0.88f), FontStyle.Regular, fontFactory);
+            using var br = new SolidBrush(Color.FromArgb(a, activeColor));
+            var align = cfg.InstrumentalDotsPosition switch
+            {
+                "Top Left" or "Bottom Left" => StringAlignment.Near,
+                "Top Right" or "Bottom Right" => StringAlignment.Far,
+                _ => StringAlignment.Center
+            };
+            var lineAlign = cfg.InstrumentalDotsPosition switch
+            {
+                "Top" or "Top Left" or "Top Right" => StringAlignment.Near,
+                "Bottom" or "Bottom Left" or "Bottom Right" => StringAlignment.Far,
+                _ => StringAlignment.Center
+            };
+            using var fmt = new StringFormat { Alignment = align, LineAlignment = lineAlign, FormatFlags = StringFormatFlags.NoWrap | StringFormatFlags.NoClip };
+            var padRect = new RectangleF(skyRect.X + 24f, skyRect.Y + 24f, MathF.Max(40f, skyRect.Width - 48f), MathF.Max(40f, skyRect.Height - 48f));
+            g.DrawString("♪   •   ♪", f, br, padRect, fmt);
+        }
+
+        if (explicitInstrumental)
         {
             if (cfg.ShowInstrumentalDots)
-            {
-                float pulse = 0.55f + 0.45f * MathF.Sin((float)(posSec * 2.8));
-                int a = Math.Clamp((int)(pulse * 190f), 40, 210);
-                var f = GetCachedFont(cfg.FontFamily, MathF.Max(18f, cfg.ActiveFontSize * 0.85f), FontStyle.Regular, fontFactory);
-                using var br = new SolidBrush(Color.FromArgb(a, activeColor));
-                var align = cfg.InstrumentalDotsPosition switch
-                {
-                    "Top Left" or "Bottom Left" => StringAlignment.Near,
-                    "Top Right" or "Bottom Right" => StringAlignment.Far,
-                    _ => StringAlignment.Center
-                };
-                var lineAlign = cfg.InstrumentalDotsPosition switch
-                {
-                    "Top" or "Top Left" or "Top Right" => StringAlignment.Near,
-                    "Bottom" or "Bottom Left" or "Bottom Right" => StringAlignment.Far,
-                    _ => StringAlignment.Center
-                };
-                using var fmt = new StringFormat { Alignment = align, LineAlignment = lineAlign, FormatFlags = StringFormatFlags.NoWrap | StringFormatFlags.NoClip };
-                var padRect = new RectangleF(skyRect.X + 24f, skyRect.Y + 24f, MathF.Max(40f, skyRect.Width - 48f), MathF.Max(40f, skyRect.Height - 48f));
-                g.DrawString("✦   •   ✦", f, br, padRect, fmt);
-            }
+                DrawMusicSymbol(1f);
             return;
+        }
+
+        if (inLongGap)
+        {
+            // Smoothly fade in the music playing symbol and fade it back out right before the next line arrives
+            float symIn = Math.Clamp((float)((posSec - gapStartSec) / 0.55), 0f, 1f);
+            float symOut = Math.Clamp((float)((gapEndSec - posSec) / 0.45), 0f, 1f);
+            DrawMusicSymbol(symIn * symOut);
+
+            // Let the finished line dissolve smoothly over the first 0.85s of the gap, then stay clean
+            double sinceGap = posSec - gapStartSec;
+            if (sinceGap >= 0.85)
+                return;
         }
 
         if (activeIdx < 0) return;
@@ -612,6 +656,8 @@ internal sealed class SkyLyricsEngine : IDisposable
                 bool isNewestLink = i == newestIdx;
                 float parenMul = (prev.IsParenthetical || curr.IsParenthetical) ? 0.42f : 1.0f;
                 float linkAlpha = (isNewestLink ? 0.78f : Math.Clamp(0.26f - (newestIdx - i) * 0.035f, 0.08f, 0.26f)) * parenMul;
+                if (inLongGap)
+                    linkAlpha *= 0.5f * (1f + MathF.Cos((float)(Math.PI * Math.Clamp((posSec - gapStartSec) / 0.85, 0.0, 1.0))));
 
                 DrawWordGuideArc(g, prev, curr, posSec, ease, linkAlpha, isNewestLink && !curr.IsParenthetical,
                     extraYPrev: 0f, extraYCurr: (1f - ease) * 6f, cfg, activeColor, gradColor, glowColor);
@@ -619,6 +665,9 @@ internal sealed class SkyLyricsEngine : IDisposable
         }
 
         // 3. Render active words (focused words keep their full effects until the line disappears)
+        float gapWordFade = inLongGap
+            ? 0.5f * (1f + MathF.Cos((float)(Math.PI * Math.Clamp((posSec - gapStartSec) / 0.85, 0.0, 1.0))))
+            : 1f;
         float GetWordFocusScore(int wordIdx, bool isNew)
         {
             if (words[wordIdx].IsParenthetical || cfg.FocusMode == "Off") return 0f;
@@ -671,7 +720,7 @@ internal sealed class SkyLyricsEngine : IDisposable
                 baseOpacity = Math.Clamp(settle, 0.38f, 0.92f);
             }
 
-            float finalOpacity = baseOpacity * ease;
+            float finalOpacity = baseOpacity * ease * gapWordFade;
             float dropScaleBonus = wordDrop * 0.22f;
             float popScale;
             if (wordDrop > 0.45f && cfg.FocusEffect is "Kinetic Pop" or "Ghost Pop")

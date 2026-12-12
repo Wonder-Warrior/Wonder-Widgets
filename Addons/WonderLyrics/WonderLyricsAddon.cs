@@ -935,8 +935,24 @@ public sealed class WonderLyricsAddon : IWidgetAddon
         float slotH = _cfg.InactiveFontSize * (_cfg.WordWrap ? 1.75f : 1.35f) + _cfg.LineSpacing;
         float actSlotH = _cfg.ActiveFontSize * (_cfg.WordWrap ? 2.15f : 1.45f) + _cfg.LineSpacing;
 
+        bool inLongGap = false;
+        if (activeIdx >= 0 && activeIdx < lyrics.Lines.Count && !string.IsNullOrWhiteSpace(lyrics.Lines[activeIdx].Text))
+        {
+            double curStart = lyrics.IsSynced ? lyrics.Lines[activeIdx].TimeSec : (durSec > 1 ? activeIdx * (durSec / lyrics.Lines.Count) : 0);
+            double nextStart = (activeIdx + 1 < lyrics.Lines.Count)
+                ? (lyrics.IsSynced ? lyrics.Lines[activeIdx + 1].TimeSec : (durSec > 1 ? (activeIdx + 1) * (durSec / lyrics.Lines.Count) : curStart + 4))
+                : (durSec > curStart + 0.5 ? durSec : curStart + 4);
+            var curLine = lyrics.Lines[activeIdx];
+            double vocalEnd = curLine.Words is { Length: > 0 } wArr
+                ? wArr[^1].TimeSec + 1.2
+                : curStart + Math.Min((nextStart - curStart) * 0.65, Math.Max(2.0, curLine.Text.Split(' ', StringSplitOptions.RemoveEmptyEntries).Length * 0.50));
+            if (nextStart - vocalEnd >= 4.5 && posSec >= vocalEnd + 1.0 && posSec < nextStart - 0.35)
+                inLongGap = true;
+        }
+
         bool inInstrumental = (activeIdx < 0 && lyrics.Lines.Count > 0 && lyrics.Lines[0].TimeSec > posSec + 0.3)
-                           || (activeIdx >= 0 && activeIdx < lyrics.Lines.Count && string.IsNullOrWhiteSpace(lyrics.Lines[activeIdx].Text));
+                           || (activeIdx >= 0 && activeIdx < lyrics.Lines.Count && string.IsNullOrWhiteSpace(lyrics.Lines[activeIdx].Text))
+                           || inLongGap;
 
         float anchorY = (_cfg.FocusPosition == "Top" && visLines > 1)
             ? topY + actSlotH * 0.5f
@@ -945,7 +961,7 @@ public sealed class WonderLyricsAddon : IWidgetAddon
         if (visLines == 1)
         {
             string lineText = inInstrumental
-                ? (_cfg.ShowInstrumentalDots ? FormatBreathingDots(posSec) : "")
+                ? ((_cfg.ShowInstrumentalDots || inLongGap) ? FormatBreathingDots(posSec) : "")
                 : (activeIdx >= 0 ? lyrics.Lines[activeIdx].Text : "");
 
             if (!string.IsNullOrWhiteSpace(lineText))
@@ -972,7 +988,7 @@ public sealed class WonderLyricsAddon : IWidgetAddon
 
             for (int i = minIdx; i <= maxIdx; i++)
             {
-                string txt = lyrics.Lines[i].Text;
+                string txt = (i == activeIdx && inLongGap) ? FormatBreathingDots(posSec) : lyrics.Lines[i].Text;
                 if (string.IsNullOrWhiteSpace(txt))
                 {
                     if (i == activeIdx && _cfg.ShowInstrumentalDots) txt = FormatBreathingDots(posSec);
@@ -1221,8 +1237,8 @@ public sealed class WonderLyricsAddon : IWidgetAddon
 
     private static string FormatBreathingDots(double posSec)
     {
-        int phase = (int)(posSec * 2.2) % 4;
-        return phase switch { 0 => "•", 1 => "•  •", 2 => "•  •  •", _ => "  •  •  " };
+        int phase = (int)(posSec * 2.0) % 3;
+        return phase switch { 0 => "♪   •   •", 1 => "•   ♪   •", _ => "•   •   ♪" };
     }
 
     private Font CreateSafeFont(string family, float size, FontStyle style)
