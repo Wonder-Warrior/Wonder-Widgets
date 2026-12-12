@@ -422,6 +422,8 @@ public sealed class WonderLyricsAddon : IWidgetAddon
             try { _window.Close(); _window.Dispose(); } catch { }
             _window = null;
         }
+        _skyEngine.InvalidateLayout();
+        _skyEngine.Dispose();
     }
 
     private void OnSnapshotUpdated(LyricsMediaSnapshot snap)
@@ -489,9 +491,14 @@ public sealed class WonderLyricsAddon : IWidgetAddon
 
     private async Task LoadLyricsForTrackAsync(LyricsMediaSnapshot snap)
     {
-        _fetchCts?.Cancel();
+        var prevCts = _fetchCts;
         var cts = new CancellationTokenSource();
         _fetchCts = cts;
+        if (prevCts != null)
+        {
+            try { prevCts.Cancel(); } catch { }
+            try { prevCts.Dispose(); } catch { }
+        }
 
         lock (_snapLock)
         {
@@ -637,19 +644,9 @@ public sealed class WonderLyricsAddon : IWidgetAddon
             }
         }
 
-        bool occluded = _cfg.LayerMode == "Desktop Wallpaper"
-            && !_previewMode
-            && Win32.IsDesktopOccluded(_window.Handle);
-
-        bool needAudioDrop = !occluded && isPlaying && _cfg.FocusMode == "Audio Drop";
+        bool needAudioDrop = isPlaying && _cfg.FocusMode == "Audio Drop";
         if (needAudioDrop) _beatReactor?.Start();
         else _beatReactor?.Stop();
-
-        if (occluded)
-        {
-            if (_uiTimer != null && _uiTimer.Interval != 900) _uiTimer.Interval = 900;
-            return;
-        }
 
         bool shouldHide = !_previewMode && ((!hasSession && _cfg.HideWhenIdle) || (hasSession && !isPlaying && _cfg.HideWhenPaused));
         float targetVis = shouldHide ? 0f : 1f;

@@ -437,9 +437,6 @@ public sealed class WonderClockAddon : IWidgetAddon
 
     private void CheckClockTick()
     {
-        if (_cfg.LayerMode == "Desktop Wallpaper" && _window != null && Win32.IsDesktopOccluded(_window.Handle))
-            return;
-
         string key = _cfg.ShowSeconds ? DateTime.Now.ToString("yyyyMMddHHmmss") : DateTime.Now.ToString("yyyyMMddHHmm");
         if (key != _lastKey)
         {

@@ -1000,27 +1000,14 @@ public sealed class WonderSpotifyAddon : IWidgetAddon
         bool popupActive = _popupWindow != null && !_popupWindow.IsDisposed;
         if (popupActive) UpdatePopupAnimation(now);
 
-        bool occluded = _cfg.LayerMode == "Desktop Wallpaper"
-            && !popupActive
-            && _beatMeterUiCallback == null
-            && _nowPlayingUiCallback == null
-            && Win32.IsDesktopOccluded(_window.Handle);
-
         if (snap.HasSession && snap.IsPlaying)
             _lastActivePlaybackTick = now;
 
-        bool audioCaptureAllowed = !occluded && (snap.IsPlaying || (now - _lastActivePlaybackTick) < 3500);
+        bool audioCaptureAllowed = snap.IsPlaying || (now - _lastActivePlaybackTick) < 3500;
         SyncBeatDetector(audioCaptureAllowed);
 
         bool eqInLayout = HasModule("Equalizer");
         _eq.EnsureCaptureRunning(eqInLayout && audioCaptureAllowed);
-
-        if (occluded)
-        {
-            if (_uiTimer != null && _uiTimer.Interval != 900)
-                _uiTimer.Interval = 900;
-            return;
-        }
 
         bool audioLive = _beatDetector != null && _beatDetector.HasActiveAudio;
         bool playing = (snap.HasSession && snap.IsPlaying) || (snap.HasSession && _cfg.BeatResponsive && audioLive);
