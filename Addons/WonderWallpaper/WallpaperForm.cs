@@ -30,6 +30,12 @@ public sealed class WallpaperForm : Form
     [DllImport("kernel32.dll")]
     private static extern bool SetProcessWorkingSetSize(IntPtr hProcess, IntPtr dwMinimumWorkingSetSize, IntPtr dwMaximumWorkingSetSize);
 
+    private const int SW_HIDE = 0;
+    private const int SW_SHOWNOACTIVATE = 4;
+
+    [DllImport("user32.dll")]
+    private static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
+
     [DllImport("user32.dll")]
     private static extern bool SetWindowPos(IntPtr hWnd, IntPtr hWndInsertAfter, int X, int Y, int cx, int cy, uint uFlags);
 
@@ -82,6 +88,7 @@ public sealed class WallpaperForm : Form
         out IMFPMediaPlayer ppMediaPlayer);
 
     private const int MFP_EVENT_TYPE_MEDIAITEM_SET = 6;
+    private const int MFP_EVENT_TYPE_ERROR = 10;
     private const int MFP_EVENT_TYPE_PLAYBACK_ENDED = 11;
 
     [StructLayout(LayoutKind.Sequential)]
@@ -172,6 +179,15 @@ public sealed class WallpaperForm : Form
                 }
                 catch { }
             }
+            else if (evt == MFP_EVENT_TYPE_ERROR)
+            {
+                try
+                {
+                    if (!owner.IsDisposed && owner.IsHandleCreated)
+                        owner.BeginInvoke(() => { if (!owner.IsDisposed && owner.IsHandleCreated) ShowWindow(owner.Handle, SW_HIDE); });
+                }
+                catch { }
+            }
         }
     }
 
@@ -223,6 +239,7 @@ public sealed class WallpaperForm : Form
     protected override void OnShown(EventArgs e)
     {
         base.OnShown(e);
+        ShowWindow(Handle, SW_HIDE);
         AttachBelowEverything();
         _ = PrepareAndPlayAsync(forceSyncWallpaper: _cfg.SyncWindowsWallpaper);
         _pauseCheckTimer.Start();
@@ -295,11 +312,14 @@ public sealed class WallpaperForm : Form
     {
         if (IsDisposed || _player == null) return;
         _mediaReady = true;
+        if (!_attachedToDesktop) AttachBelowEverything();
         ApplyLivePlayerSettings();
         try
         {
             if (_pausedByFullscreen) _player.Pause();
             else _player.Play();
+            if (IsHandleCreated) ShowWindow(Handle, SW_SHOWNOACTIVATE);
+            _player.UpdateVideo();
         }
         catch { }
     }
@@ -339,9 +359,13 @@ public sealed class WallpaperForm : Form
             if (progman != IntPtr.Zero)
             {
                 SendMessageTimeout(progman, 0x052C, (IntPtr)0xD, (IntPtr)0x1, 0x0000, 1000, out _);
-
-                // Windows 11 24H2+: WorkerW is a direct child of Progman (behind SHELLDLL_DefView)
                 IntPtr workerW = FindWindowEx(progman, IntPtr.Zero, "WorkerW", null);
+
+                if (workerW == IntPtr.Zero)
+                {
+                    SendMessageTimeout(progman, 0x052C, IntPtr.Zero, IntPtr.Zero, 0x0000, 1000, out _);
+                    workerW = FindWindowEx(progman, IntPtr.Zero, "WorkerW", null);
+                }
 
                 // Windows 10 / Windows 11 23H2 fallback: WorkerW is a top-level sibling after the window hosting SHELLDLL_DefView
                 if (workerW == IntPtr.Zero)
@@ -517,6 +541,7 @@ public sealed class WallpaperForm : Form
     private void ReleasePlayer()
     {
         _mediaReady = false;
+        if (!IsDisposed && IsHandleCreated) try { ShowWindow(Handle, SW_HIDE); } catch { }
         if (_player != null)
         {
             try { _player.Shutdown(); } catch { }
@@ -721,6 +746,11 @@ public sealed class WallpaperForm : Form
             _pauseCheckTimer.Stop();
             _pauseCheckTimer.Dispose();
             ReleasePlayer();
+            if (_attachedToDesktop && IsHandleCreated)
+            {
+                try { SetParent(Handle, IntPtr.Zero); } catch { }
+                _attachedToDesktop = false;
+            }
         }
         base.Dispose(disposing);
     }
