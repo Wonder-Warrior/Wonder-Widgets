@@ -34,6 +34,7 @@ internal sealed class LyricsProvider
     private static readonly Regex NoiseSuffixRx = new(@"\s*[\(\[](?:feat\.?|ft\.?|remaster(?:ed)?|deluxe|bonus|explicit|clean|radio\s+edit|live|version|original|official|video|audio|lyric|tiktok|tik\s*tok|sped\s*up|speed\s*up|slowed|reverb|nightcore|remix|edit|extended|mix|vip)[^\)\]]*[\)\]]", RegexOptions.IgnoreCase | RegexOptions.Compiled);
     private static readonly Regex DashRemasterRx = new(@"\s+[-–—]\s+(?:\d{4}\s+)?(?:remaster(?:ed)?|live|single|radio|acoustic|mono|stereo|tiktok|tik\s*tok|sped\s*up|speed\s*up|slowed|reverb|nightcore|remix|edit|extended|version|mix|vip).*$", RegexOptions.IgnoreCase | RegexOptions.Compiled);
     private static readonly Regex TempoVariantRx = new(@"\b(?:sped\s*up|speed\s*up|slowed|nightcore)\b", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+    private static readonly Regex UnwantedVariantRx = new(@"\b(?:remix|mashup|bootleg|acoustic|live|karaoke|cover|parody|8d|nightcore|slowed|sped\s*up|speed\s*up)\b", RegexOptions.IgnoreCase | RegexOptions.Compiled);
 
     private static readonly Regex NetEaseCreditRx = new(@"^\s*(?:作词|作曲|编曲|制作人|混音|母带|录音|吉他|贝斯|鼓|和声|监制|词|曲)\s*[:：]", RegexOptions.Compiled);
     private static string _cachedSpDc = "";
@@ -184,10 +185,11 @@ internal sealed class LyricsProvider
             return (MaybeScaleTempoVariant(cleanExact, title, cleanDur, durationSec), null);
 
         TrackLyrics? fallbackPlain = exactRes ?? cleanExact;
+        string expectedOpening = ExtractOpeningSignature(fallbackPlain);
 
-        var searchTask = TryFetchSearchAsync(cleanTitle, cleanArtist, durationSec, ct);
+        var searchTask = TryFetchSearchAsync(cleanTitle, cleanArtist, durationSec, title, expectedOpening, ct);
         var origSearchTask = titleOrArtistCleaned
-            ? TryFetchSearchAsync(title, cleanArtist, durationSec, ct)
+            ? TryFetchSearchAsync(title, cleanArtist, durationSec, title, expectedOpening, ct)
             : Task.FromResult<(TrackLyrics?, double)>((null, 0));
 
         await Task.WhenAll(searchTask, origSearchTask).ConfigureAwait(false);
@@ -243,10 +245,11 @@ internal sealed class LyricsProvider
                 // Reject unrelated tracks (e.g. fallback charts when query doesn't match)
                 if (!MatchesTrackTitle(sName, cleanTitle)) continue;
                 double artistPenalty = (!string.IsNullOrWhiteSpace(cleanArtist) && !MatchesArtist(sArtists, cleanArtist)) ? 60.0 : 0.0;
+                double variantPenalty = UnwantedVariantPenalty(sName, originalTitle);
 
                 double dur = s.TryGetProperty("duration", out var dEl) && dEl.ValueKind == JsonValueKind.Number ? dEl.GetDouble() / 1000.0 : 0;
                 double durDiff = (durationSec > 10 && dur > 10) ? Math.Abs(dur - durationSec) : 0;
-                candidates.Add((idEl.GetInt64(), dur, durDiff + artistPenalty));
+                candidates.Add((idEl.GetInt64(), dur, durDiff + artistPenalty + variantPenalty));
             }
             if (candidates.Count == 0) return null;
 
@@ -440,7 +443,8 @@ internal sealed class LyricsProvider
         catch { return (null, 0); }
     }
 
-    private static async Task<(TrackLyrics? Lyrics, double DurationSec)> TryFetchSearchAsync(string title, string artist, double durationSec, CancellationToken ct)
+    private static async Task<(TrackLyrics? Lyrics, double DurationSec)> TryFetchSearchAsync(
+        string title, string artist, double durationSec, string originalTitle, string expectedOpening, CancellationToken ct)
     {
         try
         {
@@ -467,7 +471,10 @@ internal sealed class LyricsProvider
                 double durDiff = (durationSec > 10 && itemDur > 10) ? Math.Abs(itemDur - durationSec) : 0;
                 string itemTrack = item.TryGetProperty("trackName", out var tn) && tn.ValueKind == JsonValueKind.String ? (tn.GetString() ?? "") : "";
                 string itemArtist = item.TryGetProperty("artistName", out var an) && an.ValueKind == JsonValueKind.String ? (an.GetString() ?? "") : "";
-                double matchPenalty = (MatchesTrackTitle(itemTrack, title) ? 0 : 120) + (string.IsNullOrWhiteSpace(artist) || MatchesArtist(itemArtist, artist) ? 0 : 80);
+                double matchPenalty = (MatchesTrackTitle(itemTrack, title) ? 0 : 120)
+                    + (string.IsNullOrWhiteSpace(artist) || MatchesArtist(itemArtist, artist) ? 0 : 80)
+                    + UnwantedVariantPenalty(itemTrack, originalTitle)
+                    + OpeningMismatchPenalty(parsed, expectedOpening);
                 double score = durDiff + matchPenalty;
 
                 if (parsed.IsSynced && parsed.Lines.Count > 0)
@@ -646,6 +653,45 @@ internal sealed class LyricsProvider
             new LyricLine(24.8, "Still awake and listening to the song we played")
         ]
     };
+
+    private static double UnwantedVariantPenalty(string candidateTrack, string originalTitle)
+    {
+        if (string.IsNullOrWhiteSpace(candidateTrack)) return 0;
+        var m = UnwantedVariantRx.Matches(candidateTrack);
+        if (m.Count == 0) return 0;
+        string origLower = originalTitle.ToLowerInvariant();
+        foreach (Match hit in m)
+        {
+            if (!origLower.Contains(hit.Value.ToLowerInvariant(), StringComparison.Ordinal))
+                return 90.0;
+        }
+        return 0;
+    }
+
+    private static string ExtractOpeningSignature(TrackLyrics? lyrics)
+    {
+        if (lyrics == null || lyrics.Lines.Count == 0) return "";
+        var sb = new StringBuilder();
+        int taken = 0;
+        foreach (var l in lyrics.Lines)
+        {
+            if (string.IsNullOrWhiteSpace(l.Text)) continue;
+            sb.Append(' ').Append(l.Text);
+            if (++taken >= 3) break;
+        }
+        return NormalizeForMatch(sb.ToString());
+    }
+
+    private static double OpeningMismatchPenalty(TrackLyrics candidate, string expectedOpening)
+    {
+        if (string.IsNullOrWhiteSpace(expectedOpening)) return 0;
+        string candOpening = ExtractOpeningSignature(candidate);
+        if (string.IsNullOrWhiteSpace(candOpening)) return 0;
+        var expWords = expectedOpening.Split(' ', StringSplitOptions.RemoveEmptyEntries).Where(w => w.Length >= 3).Distinct().ToList();
+        if (expWords.Count < 3) return 0;
+        int overlap = expWords.Count(w => candOpening.Contains(w, StringComparison.Ordinal));
+        return overlap >= 2 ? 0 : 200.0;
+    }
 
     private static bool MatchesTrackTitle(string candidate, string query)
     {
