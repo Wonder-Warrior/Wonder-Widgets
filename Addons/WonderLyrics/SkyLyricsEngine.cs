@@ -496,26 +496,86 @@ internal sealed class SkyLyricsEngine : IDisposable
         void DrawMusicSymbol(float fadeMul)
         {
             if (fadeMul <= 0.02f) return;
-            float pulse = 0.58f + 0.42f * MathF.Sin((float)(posSec * 2.8));
-            int a = Math.Clamp((int)(pulse * fadeMul * 210f), 0, 225);
-            if (a < 6) return;
-            var f = GetCachedFont(cfg.FontFamily, MathF.Max(20f, cfg.ActiveFontSize * 0.88f), FontStyle.Regular, fontFactory);
-            using var br = new SolidBrush(Color.FromArgb(a, activeColor));
-            var align = cfg.InstrumentalDotsPosition switch
+            float pulse = 0.65f + 0.35f * MathF.Sin((float)(posSec * 3.1));
+
+            float padX = 88f, padY = 58f;
+            float cx = cfg.InstrumentalDotsPosition switch
             {
-                "Top Left" or "Bottom Left" => StringAlignment.Near,
-                "Top Right" or "Bottom Right" => StringAlignment.Far,
-                _ => StringAlignment.Center
+                "Top Left" or "Bottom Left" => skyRect.X + padX,
+                "Top Right" or "Bottom Right" => skyRect.Right - padX,
+                _ => skyRect.X + skyRect.Width * 0.5f
             };
-            var lineAlign = cfg.InstrumentalDotsPosition switch
+            float cy = cfg.InstrumentalDotsPosition switch
             {
-                "Top" or "Top Left" or "Top Right" => StringAlignment.Near,
-                "Bottom" or "Bottom Left" or "Bottom Right" => StringAlignment.Far,
-                _ => StringAlignment.Center
+                "Top" or "Top Left" or "Top Right" => skyRect.Y + padY,
+                "Bottom" or "Bottom Left" or "Bottom Right" => skyRect.Bottom - padY,
+                _ => skyRect.Y + skyRect.Height * 0.5f
             };
-            using var fmt = new StringFormat { Alignment = align, LineAlignment = lineAlign, FormatFlags = StringFormatFlags.NoWrap | StringFormatFlags.NoClip };
-            var padRect = new RectangleF(skyRect.X + 24f, skyRect.Y + 24f, MathF.Max(40f, skyRect.Width - 48f), MathF.Max(40f, skyRect.Height - 48f));
-            g.DrawString("♪   •   ♪", f, br, padRect, fmt);
+
+            // 1. Breathing radial ambient glow orb
+            int orbA = Math.Clamp((int)(pulse * fadeMul * 72f), 0, 90);
+            if (orbA > 2)
+            {
+                float orbW = 136f + pulse * 24f;
+                float orbH = 62f + pulse * 12f;
+                using var orbPath = new GraphicsPath();
+                orbPath.AddEllipse(cx - orbW * 0.5f, cy - orbH * 0.5f, orbW, orbH);
+                using var pgb = new PathGradientBrush(orbPath)
+                {
+                    CenterColor = Color.FromArgb(orbA, glowColor),
+                    SurroundColors = [Color.FromArgb(0, glowColor)]
+                };
+                g.FillPath(pgb, orbPath);
+            }
+
+            // 2. Flanking harmonic equalizer wave bars (3 left, 3 right)
+            float barSpacing = 9.5f;
+            float innerOffset = 28f;
+            for (int side = -1; side <= 1; side += 2)
+            {
+                for (int b = 0; b < 3; b++)
+                {
+                    float bx = cx + side * (innerOffset + b * barSpacing);
+                    float wave = 0.30f + 0.70f * (0.5f + 0.5f * MathF.Sin((float)(posSec * 4.4) - b * 0.85f + (side < 0 ? 0f : 0.6f)));
+                    float barH = (7f + (2 - b) * 3.2f) * wave + 5f;
+                    int ba = Math.Clamp((int)((0.55f + 0.45f * wave) * fadeMul * (205 - b * 32)), 0, 225);
+                    if (ba < 6) continue;
+                    Color bc = Blend(activeColor, gradColor, (b + 1) / 4f);
+                    using var bPen = new Pen(Color.FromArgb(ba, bc), 2.8f) { StartCap = LineCap.Round, EndCap = LineCap.Round };
+                    g.DrawLine(bPen, bx, cy - barH * 0.5f, bx, cy + barH * 0.5f);
+                }
+            }
+
+            // 3. Orbiting micro-sparks
+            for (int k = 0; k < 2; k++)
+            {
+                float ang = (float)(posSec * 1.45) + k * MathF.PI;
+                float sx = cx + MathF.Cos(ang) * 58f;
+                float sy = cy + MathF.Sin(ang) * 19f;
+                float tw = 0.55f + 0.45f * MathF.Sin((float)(posSec * 5.2) + k * 2.1f);
+                int sa = Math.Clamp((int)(tw * fadeMul * 185f), 0, 210);
+                DrawFourPointStar(g, sx, sy, 3.8f + tw * 2.4f, Color.FromArgb(sa, activeColor));
+            }
+
+            // 4. Center glowing musical note
+            float noteSize = MathF.Max(22f, MathF.Min(36f, cfg.ActiveFontSize * 0.82f));
+            var f = GetCachedFont(cfg.FontFamily, noteSize, FontStyle.Bold, fontFactory);
+            float noteScale = 0.94f + 0.10f * pulse;
+            var stNote = g.Save();
+            g.TranslateTransform(cx, cy + MathF.Sin((float)(posSec * 2.2)) * 2.2f);
+            g.ScaleTransform(noteScale, noteScale);
+            var nRect = new RectangleF(-32f, -32f, 64f, 64f);
+            int gA = Math.Clamp((int)(pulse * fadeMul * 95f), 0, 120);
+            if (gA > 2)
+            {
+                using var gBr = new SolidBrush(Color.FromArgb(gA, glowColor));
+                g.DrawString("♪", f, gBr, new RectangleF(-33.5f, -32f, 64f, 64f), SharedCenterFmt);
+                g.DrawString("♪", f, gBr, new RectangleF(-30.5f, -32f, 64f, 64f), SharedCenterFmt);
+            }
+            int nA = Math.Clamp((int)((0.78f + 0.22f * pulse) * fadeMul * 245f), 0, 255);
+            using (var br = new SolidBrush(Color.FromArgb(nA, activeColor)))
+                g.DrawString("♪", f, br, nRect, SharedCenterFmt);
+            g.Restore(stNote);
         }
 
         if (explicitInstrumental)
@@ -664,23 +724,42 @@ internal sealed class SkyLyricsEngine : IDisposable
                 double age = posSec - curr.AppearSec;
                 if (age < 0) continue;
 
-                float tIn = Math.Clamp((float)(age / 0.26), 0f, 1f);
+                float tIn = Math.Clamp((float)(age / 0.30), 0f, 1f);
                 float ease = 1f - MathF.Pow(1f - tIn, 3f);
                 bool isNewestLink = i == newestIdx;
                 float parenMul = (prev.IsParenthetical || curr.IsParenthetical) ? 0.42f : 1.0f;
-                float linkAlpha = (isNewestLink ? 0.78f : Math.Clamp(0.26f - (newestIdx - i) * 0.035f, 0.08f, 0.26f)) * parenMul;
+                float linkAlpha = (isNewestLink ? 0.84f : Math.Clamp(0.28f - (newestIdx - i) * 0.032f, 0.09f, 0.28f)) * parenMul;
                 if (inLongGap)
                     linkAlpha *= 0.5f * (1f + MathF.Cos((float)(Math.PI * Math.Clamp((posSec - gapStartSec) / 0.85, 0.0, 1.0))));
 
                 DrawWordGuideArc(g, prev, curr, posSec, ease, linkAlpha, isNewestLink && !curr.IsParenthetical,
-                    extraYPrev: 0f, extraYCurr: (1f - ease) * 6f, cfg, activeColor, gradColor, glowColor);
+                    extraYPrev: 0f, extraYCurr: (1f - ease) * 14f, cfg, activeColor, gradColor, glowColor);
+            }
+        }
+
+        // 2b. Subtle ambient drifting stardust motes around active word constellation
+        float gapWordFade = inLongGap
+            ? 0.5f * (1f + MathF.Cos((float)(Math.PI * Math.Clamp((posSec - gapStartSec) / 0.85, 0.0, 1.0))))
+            : 1f;
+        if (cfg.SkyFloatMotion && newestIdx >= 0 && gapWordFade > 0.05f)
+        {
+            var anchorW = words[newestIdx];
+            for (int m = 0; m < 4; m++)
+            {
+                float seed = (activeIdx * 7 + m * 13) * 0.91f;
+                float ang = seed + (float)(posSec * (0.35 + m * 0.09)) * (m % 2 == 0 ? 1f : -1f);
+                float radX = (anchorW.BaseW * 0.55f + 38f) + m * 22f;
+                float radY = (anchorW.BaseH * 0.55f + 22f) + m * 14f;
+                float mx = anchorW.CenterX + MathF.Cos(ang) * radX;
+                float my = anchorW.CenterY + MathF.Sin(ang * 1.15f) * radY;
+                float tw = 0.35f + 0.65f * (0.5f + 0.5f * MathF.Sin((float)(posSec * 3.4) + seed));
+                int ma = Math.Clamp((int)(tw * gapWordFade * 115f), 0, 130);
+                if (ma > 8)
+                    DrawFourPointStar(g, mx, my, 2.4f + tw * 2.3f, Color.FromArgb(ma, m % 2 == 0 ? activeColor : gradColor));
             }
         }
 
         // 3. Render active words (focused words keep their full effects until the line disappears)
-        float gapWordFade = inLongGap
-            ? 0.5f * (1f + MathF.Cos((float)(Math.PI * Math.Clamp((posSec - gapStartSec) / 0.85, 0.0, 1.0))))
-            : 1f;
         float GetWordFocusScore(int wordIdx, bool isNew)
         {
             if (words[wordIdx].IsParenthetical || cfg.FocusMode == "Off") return 0f;
@@ -707,7 +786,7 @@ internal sealed class SkyLyricsEngine : IDisposable
             double age = posSec - w.AppearSec;
             if (age < 0) continue;
 
-            float tIn = Math.Clamp((float)(age / 0.26), 0f, 1f);
+            float tIn = Math.Clamp((float)(age / 0.30), 0f, 1f);
             float ease = 1f - MathF.Pow(1f - tIn, 3f);
             bool isNewest = i == newestIdx;
 
@@ -718,7 +797,7 @@ internal sealed class SkyLyricsEngine : IDisposable
             if (w.IsParenthetical)
             {
                 // Faint, whispered look for words in parentheses
-                baseOpacity = isNewest ? 0.50f : 0.34f;
+                baseOpacity = isNewest ? 0.52f : 0.34f;
             }
             else if (isNewest || isFocused)
             {
@@ -726,27 +805,29 @@ internal sealed class SkyLyricsEngine : IDisposable
             }
             else
             {
-                float settle = cfg.DimPastLines ? (0.64f + 0.22f * Math.Clamp(1f - (newestIdx - i) * 0.12f, 0f, 1f)) : 0.88f;
+                float settle = cfg.DimPastLines ? (0.62f + 0.24f * Math.Clamp(1f - (newestIdx - i) * 0.12f, 0f, 1f)) : 0.88f;
                 // Slightly dim older non-focused words when a focused word takes center stage
                 if (activeDropSpotlight > 0.5f)
-                    settle *= (1f - activeDropSpotlight * 0.22f);
-                baseOpacity = Math.Clamp(settle, 0.38f, 0.92f);
+                    settle *= (1f - activeDropSpotlight * 0.24f);
+                baseOpacity = Math.Clamp(settle, 0.36f, 0.92f);
             }
 
             float finalOpacity = baseOpacity * ease * gapWordFade;
-            float dropScaleBonus = wordDrop * 0.22f;
+            float dropScaleBonus = wordDrop * 0.24f;
+            float depthRecede = (!isNewest && !isFocused && !w.IsParenthetical) ? 0.96f : 1.0f;
             float popScale;
-            if (wordDrop > 0.45f && cfg.FocusEffect is "Kinetic Pop" or "Ghost Pop")
+            if (wordDrop > 0.40f && cfg.FocusEffect is "Kinetic Pop" or "Ghost Pop")
             {
                 // Elastic overshoot spring settle on focused words
-                float spring = tIn < 1f ? (1f + MathF.Sin(tIn * MathF.PI) * (cfg.FocusEffect == "Ghost Pop" ? 0.16f : 0.22f) * wordDrop) : 1f;
-                popScale = (0.78f + 0.22f * ease) * spring + dropScaleBonus * 0.7f;
+                float spring = tIn < 1f ? (1f + MathF.Sin(tIn * MathF.PI) * (cfg.FocusEffect == "Ghost Pop" ? 0.18f : 0.24f) * wordDrop) : 1f;
+                popScale = (0.76f + 0.24f * ease) * spring + dropScaleBonus * 0.72f;
             }
             else
             {
-                popScale = (0.88f + 0.12f * ease) + dropScaleBonus * ease;
+                float gentlePop = (isNewest && tIn < 1f) ? (1f + MathF.Sin(tIn * MathF.PI) * 0.055f) : 1f;
+                popScale = ((0.86f + 0.14f * ease) * gentlePop + dropScaleBonus * ease) * depthRecede;
             }
-            float riseY = (1f - ease) * 6f;
+            float riseY = (1f - ease) * 14f;
 
             _lastRenderedState[(activeIdx, i)] = (finalOpacity, popScale, wordDrop, isNewest);
             DrawSkyWord(g, w, posSec, age, isNewest, finalOpacity, popScale, riseY, wordDrop,
@@ -846,10 +927,37 @@ internal sealed class SkyLyricsEngine : IDisposable
 
         if (isNewest)
         {
-            using var haloBr = new SolidBrush(Color.FromArgb(Math.Clamp(glowA + 25, 14, 95), glowColor));
-            g.FillEllipse(haloBr, tip.X - 4.6f, tip.Y - 4.6f, 9.2f, 9.2f);
-            using var tipBr = new SolidBrush(Color.FromArgb(coreA, activeColor));
-            g.FillEllipse(tipBr, tip.X - 2.2f, tip.Y - 2.2f, 4.4f, 4.4f);
+            // Luminous comet head + starburst sparkle + trailing luminous pearls
+            using var haloBr = new SolidBrush(Color.FromArgb(Math.Clamp(glowA + 32, 16, 110), glowColor));
+            g.FillEllipse(haloBr, tip.X - 6.2f, tip.Y - 6.2f, 12.4f, 12.4f);
+            DrawFourPointStar(g, tip.X, tip.Y, progress < 0.98f ? 6.2f : 4.2f, Color.FromArgb(Math.Clamp(coreA + 20, 20, 240), activeColor));
+            using var tipBr = new SolidBrush(Color.FromArgb(Math.Clamp(coreA + 25, 24, 255), Color.White));
+            g.FillEllipse(tipBr, tip.X - 1.9f, tip.Y - 1.9f, 3.8f, 3.8f);
+
+            if (progress < 0.96f && pts.Length > 5)
+            {
+                var tr1 = pts[^3];
+                var tr2 = pts[^5];
+                using var tBr1 = new SolidBrush(Color.FromArgb(Math.Clamp(coreA / 2, 10, 120), gradColor));
+                using var tBr2 = new SolidBrush(Color.FromArgb(Math.Clamp(coreA / 4, 6, 70), activeColor));
+                g.FillEllipse(tBr1, tr1.X - 2.1f, tr1.Y - 2.1f, 4.2f, 4.2f);
+                g.FillEllipse(tBr2, tr2.X - 1.5f, tr2.Y - 1.5f, 3.0f, 3.0f);
+            }
+        }
+        else if (progress >= 0.98f)
+        {
+            // Gentle slow traveling starlight pulse along settled constellation links
+            float pulseT = (float)((posSec * 0.55 + curr.WordIndex * 0.27) % 1.0);
+            float u = 1f - pulseT;
+            float sx = u * u * p0.X + 2f * u * pulseT * ctrl.X + pulseT * pulseT * p2.X;
+            float sy = u * u * p0.Y + 2f * u * pulseT * ctrl.Y + pulseT * pulseT * p2.Y;
+            float edgeFade = MathF.Sin(pulseT * MathF.PI);
+            int pA = Math.Clamp((int)(alpha * edgeFade * 210f), 0, 145);
+            if (pA > 8)
+            {
+                using var pBr = new SolidBrush(Color.FromArgb(pA, activeColor));
+                g.FillEllipse(pBr, sx - 2.0f, sy - 2.0f, 4.0f, 4.0f);
+            }
         }
     }
 
@@ -883,8 +991,12 @@ internal sealed class SkyLyricsEngine : IDisposable
         var font = GetCachedFont(fam, cfg.ActiveFontSize * w.ScaleFactor, fStyle, fontFactory);
 
         var st = g.Save();
+        float entryT = Math.Clamp((float)(wordAge / 0.30), 0f, 1f);
+        float entryEase = 1f - MathF.Pow(1f - entryT, 3f);
+        float entryTilt = (1f - entryEase) * (w.WordIndex % 2 == 0 ? -2.4f : 2.4f);
+
         g.TranslateTransform(w.CenterX + floatX, w.CenterY + floatY + extraY);
-        g.RotateTransform(w.AngleDeg + floatRot);
+        g.RotateTransform(w.AngleDeg + floatRot + entryTilt);
         if (MathF.Abs(extraScale - 1f) > 0.001f)
             g.ScaleTransform(extraScale, extraScale);
 
@@ -894,19 +1006,34 @@ internal sealed class SkyLyricsEngine : IDisposable
 
         int alpha255 = Math.Clamp((int)MathF.Round(opacity * 255f), 0, 255);
 
+        // Silky kinetic motion-blur trail while the word glides into place
+        if (wordAge is >= 0 and < 0.24 && !w.IsParenthetical)
+        {
+            float trailStrength = (1f - (float)(wordAge / 0.24)) * opacity;
+            int trA = Math.Clamp((int)(trailStrength * 52f), 0, 60);
+            if (trA > 3)
+            {
+                using var trBr = new SolidBrush(Color.FromArgb(trA, glowColor));
+                float dyTrail = (1f - entryEase) * 9f + 2.5f;
+                g.DrawString(w.Text, font, trBr, new RectangleF(drawRect.X, drawRect.Y + dyTrail, drawRect.Width, drawRect.Height), SharedCenterFmt);
+            }
+        }
+
         // Focused Word Special Effects!
         if (dropFocus > 0.35f && !w.IsParenthetical)
         {
             string fx = string.IsNullOrWhiteSpace(cfg.FocusEffect) ? "Halo Bloom" : cfg.FocusEffect;
 
-            // Soft radial spotlight aura (fades all the way down to 0 with opacity)
-            float pulseMod = fx == "Neon Pulse" ? (0.85f + 0.15f * MathF.Sin((float)(posSec * 6.5))) : 1f;
-            int auraAlpha = Math.Clamp((int)(dropFocus * opacity * (fx == "Neon Pulse" ? 105f : 78f) * pulseMod), 0, 115);
+            // Soft radial spotlight aura (breathes gently & fades all the way down to 0 with opacity)
+            float pulseMod = fx == "Neon Pulse"
+                ? (0.82f + 0.18f * MathF.Sin((float)(posSec * 6.5)))
+                : (0.90f + 0.10f * MathF.Sin((float)(posSec * 3.2) + w.FloatPhase));
+            int auraAlpha = Math.Clamp((int)(dropFocus * opacity * (fx == "Neon Pulse" ? 115f : 88f) * pulseMod), 0, 128);
             if (auraAlpha > 1)
             {
-                float auraScale = 1f + dropFocus * (fx == "Neon Pulse" ? 0.50f : 0.36f);
-                float aw = w.BaseW * auraScale + 36f;
-                float ah = w.BaseH * auraScale + 24f;
+                float auraScale = 1f + dropFocus * (fx == "Neon Pulse" ? 0.54f : 0.40f);
+                float aw = w.BaseW * auraScale + 42f;
+                float ah = w.BaseH * auraScale + 28f;
                 var auraRect = new RectangleF(-aw * 0.5f, -ah * 0.5f, aw, ah);
                 using var ap = new GraphicsPath();
                 ap.AddEllipse(auraRect);
@@ -918,20 +1045,60 @@ internal sealed class SkyLyricsEngine : IDisposable
                 g.FillPath(pgb, ap);
             }
 
-            if (fx == "Ghost Pop" && wordAge is >= 0 and < 0.78)
+            // Impact shockwave halo ring + radial micro-sparks on focused word arrival
+            if (wordAge is >= 0 and < 0.72)
             {
-                // Clean expanding translucent ghost echo when a focused word lands
-                float t = (float)(wordAge / 0.78);
-                float eased = 1f - MathF.Pow(1f - t, 1.8f);
-                float sc = 1f + eased * 0.26f;
-                int ga = Math.Clamp((int)(145f * MathF.Pow(1f - t, 1.45f) * opacity * dropFocus), 0, 185);
-                if (ga > 2)
+                float stWave = (float)(wordAge / 0.72);
+                float waveEase = 1f - MathF.Pow(1f - stWave, 2.4f);
+                int ringA = Math.Clamp((int)((1f - stWave) * (1f - stWave) * opacity * dropFocus * 130f), 0, 145);
+                if (ringA > 4)
                 {
-                    var stG = g.Save();
-                    g.ScaleTransform(sc, sc);
-                    using var gBr = new SolidBrush(Color.FromArgb(ga, gradColor));
-                    g.DrawString(w.Text, font, gBr, drawRect, SharedCenterFmt);
-                    g.Restore(stG);
+                    float ringW = w.BaseW * (0.95f + waveEase * 0.55f) + 22f;
+                    float ringH = w.BaseH * (0.90f + waveEase * 0.70f) + 14f;
+                    using var rPen = new Pen(Color.FromArgb(ringA, gradColor), 1.6f * (1f - stWave * 0.5f));
+                    g.DrawEllipse(rPen, -ringW * 0.5f, -ringH * 0.5f, ringW, ringH);
+                }
+
+                int sparkA = Math.Clamp((int)(MathF.Pow(1f - stWave, 1.35f) * opacity * dropFocus * 220f), 0, 235);
+                if (sparkA > 8)
+                {
+                    for (int s = 0; s < 6; s++)
+                    {
+                        float ang = w.FloatPhase + s * (MathF.PI * 2f / 6f) + 0.3f;
+                        float distX = (w.BaseW * 0.44f + 8f) + waveEase * (26f + (s % 2) * 14f);
+                        float distY = (w.BaseH * 0.44f + 6f) + waveEase * (20f + ((s + 1) % 2) * 12f);
+                        float sx = MathF.Cos(ang) * distX;
+                        float sy = MathF.Sin(ang) * distY;
+                        float sSize = (1f - stWave * 0.55f) * (s % 2 == 0 ? 5.6f : 3.8f);
+                        DrawFourPointStar(g, sx, sy, sSize, Color.FromArgb(sparkA, s % 2 == 0 ? activeColor : gradColor));
+                    }
+                }
+            }
+
+            if (fx == "Ghost Pop" && wordAge is >= 0 and < 0.85)
+            {
+                // Double-layered spectral ghost pop echo when a focused word lands
+                float t = (float)(wordAge / 0.85);
+                float eased = 1f - MathF.Pow(1f - t, 1.9f);
+                float scOuter = 1f + eased * 0.34f;
+                float scInner = 1f + eased * 0.16f;
+                int gaOuter = Math.Clamp((int)(115f * MathF.Pow(1f - t, 1.55f) * opacity * dropFocus), 0, 155);
+                int gaInner = Math.Clamp((int)(155f * MathF.Pow(1f - t, 1.35f) * opacity * dropFocus), 0, 195);
+                if (gaOuter > 2)
+                {
+                    var stG1 = g.Save();
+                    g.ScaleTransform(scOuter, scOuter);
+                    using var gBr1 = new SolidBrush(Color.FromArgb(gaOuter, glowColor));
+                    g.DrawString(w.Text, font, gBr1, drawRect, SharedCenterFmt);
+                    g.Restore(stG1);
+                }
+                if (gaInner > 2)
+                {
+                    var stG2 = g.Save();
+                    g.ScaleTransform(scInner, scInner);
+                    using var gBr2 = new SolidBrush(Color.FromArgb(gaInner, gradColor));
+                    g.DrawString(w.Text, font, gBr2, drawRect, SharedCenterFmt);
+                    g.Restore(stG2);
                 }
             }
             else if (fx == "Echo Ripple" && wordAge is >= 0 and < 0.85)
