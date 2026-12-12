@@ -56,6 +56,8 @@ public sealed class WonderLyricsConfig
 
     // Visibility & Behavior
     public string SourceMode { get; set; } = "All Players"; // All Players | Spotify Priority | Spotify Only
+    public string LyricsProvider { get; set; } = "Auto (Best Synced)"; // Auto (Best Synced) | LRCLIB | NetEase | Spotify (sp_dc)
+    public string SpotifySpDc { get; set; } = "";
     public bool HideWhenIdle { get; set; } = true;
     public bool HideWhenPaused { get; set; } = false;
     public bool ShowTrackHeader { get; set; } = false;
@@ -496,7 +498,9 @@ public sealed class WonderLyricsAddon : IWidgetAddon
         if (_provider == null) return;
         try
         {
-            var fetched = await _provider.FetchLyricsAsync(snap.Title, snap.Artist, snap.Album, snap.Duration.TotalSeconds, cts.Token).ConfigureAwait(false);
+            var fetched = await _provider.FetchLyricsAsync(
+                snap.Title, snap.Artist, snap.Album, snap.Duration.TotalSeconds,
+                cts.Token, _cfg.LyricsProvider, _cfg.SpotifySpDc).ConfigureAwait(false);
             if (cts.IsCancellationRequested) return;
 
             // Step 1: Instant local lyric focus pre-analysis if not already cached
@@ -534,7 +538,7 @@ public sealed class WonderLyricsAddon : IWidgetAddon
                         fetched.FocusWords = aiFocus;
                         fetched.FocusSource = "AI";
                         fetched.FocusSummary = LyricsFocusAnalyzer.BuildFocusPreview(fetched, diag);
-                        await _provider.SaveToCacheAsync(snap.Title, snap.Artist, fetched, cts.Token).ConfigureAwait(false);
+                        await _provider.SaveToCacheAsync(snap.Title, snap.Artist, fetched, _cfg.LyricsProvider, cts.Token).ConfigureAwait(false);
                     }
                     else
                     {
@@ -552,7 +556,7 @@ public sealed class WonderLyricsAddon : IWidgetAddon
             }
             else if (needsLocal && fetched.Lines.Count > 0)
             {
-                await _provider.SaveToCacheAsync(snap.Title, snap.Artist, fetched, cts.Token).ConfigureAwait(false);
+                await _provider.SaveToCacheAsync(snap.Title, snap.Artist, fetched, _cfg.LyricsProvider, cts.Token).ConfigureAwait(false);
             }
         }
         catch { }
@@ -1917,7 +1921,62 @@ public sealed class WonderLyricsAddon : IWidgetAddon
             var pSrc = new WonderPillSelector(["All Players", "Spotify Priority", "Spotify Only"], _cfg.SourceMode, innerW, 32) { Location = new Point(padX, sy) };
             pSrc.SelectionChanged += v => { _cfg.SourceMode = v; _reader?.SetSourceMode(v); SaveConfig(); };
             syncCtrls.Add(pSrc);
+            sy += 42;
+
+            syncCtrls.Add(MakeFieldLabel("Lyrics Provider", padX, sy));
+            sy += 18;
+            var ddProv = new WonderDropdown(
+                ["Auto (Best Synced)", "LRCLIB", "NetEase", "Spotify (sp_dc)"],
+                string.IsNullOrWhiteSpace(_cfg.LyricsProvider) ? "Auto (Best Synced)" : _cfg.LyricsProvider,
+                innerW)
+            { Location = new Point(padX, sy) };
+            ddProv.SelectionChanged += v =>
+            {
+                _cfg.LyricsProvider = v;
+                SaveConfig();
+                LyricsMediaSnapshot curSnap;
+                lock (_snapLock) { curSnap = _snapshot; }
+                if (curSnap.HasSession && !string.IsNullOrWhiteSpace(curSnap.Title))
+                    _ = LoadLyricsForTrackAsync(curSnap);
+                RebuildCards(preserveScroll: true);
+            };
+            syncCtrls.Add(ddProv);
             sy += 44;
+
+            if (_cfg.LyricsProvider is "Spotify (sp_dc)" or "Auto (Best Synced)")
+            {
+                syncCtrls.Add(MakeFieldLabel(
+                    _cfg.LyricsProvider == "Spotify (sp_dc)"
+                        ? "Spotify sp_dc Cookie (required for Spotify lyrics; falls back to LRCLIB/NetEase if empty)"
+                        : "Spotify sp_dc Cookie (optional — uses Spotify lyrics first when provided)",
+                    padX, sy));
+                sy += 18;
+
+                var tbSpDc = new TextBox
+                {
+                    Location = new Point(padX, sy + 2),
+                    Width = innerW - 92,
+                    Height = 28,
+                    BackColor = WonderTheme.BgInput,
+                    ForeColor = WonderTheme.TextMain,
+                    BorderStyle = BorderStyle.FixedSingle,
+                    Font = WonderTheme.FontSmall,
+                    UseSystemPasswordChar = true,
+                    Text = _cfg.SpotifySpDc ?? ""
+                };
+                var btnApplySpDc = new WonderButton("Apply", 80, 30, primary: true) { Location = new Point(cw - padX - 80, sy) };
+                btnApplySpDc.Click += (_, _) =>
+                {
+                    _cfg.SpotifySpDc = tbSpDc.Text.Trim();
+                    SaveConfig();
+                    LyricsMediaSnapshot curSnap;
+                    lock (_snapLock) { curSnap = _snapshot; }
+                    if (curSnap.HasSession && !string.IsNullOrWhiteSpace(curSnap.Title))
+                        _ = LoadLyricsForTrackAsync(curSnap);
+                };
+                syncCtrls.AddRange([tbSpDc, btnApplySpDc]);
+                sy += 42;
+            }
 
             // Song-specific timing offset (saved per song!)
             string curTrackTitle = "";
@@ -1988,6 +2047,8 @@ public sealed class WonderLyricsAddon : IWidgetAddon
             var keepLayer = _cfg.LayerMode;
             var keepLock = _cfg.LockPosition;
             var keepSource = _cfg.SourceMode;
+            var keepProvider = _cfg.LyricsProvider;
+            var keepSpDc = _cfg.SpotifySpDc;
             var keepOffset = _cfg.SyncOffsetMs;
             var keepSongOffsets = _cfg.SongOffsets;
             var keepFocus = _cfg.FocusMode;
@@ -1999,6 +2060,8 @@ public sealed class WonderLyricsAddon : IWidgetAddon
             _cfg.LayerMode = keepLayer;
             _cfg.LockPosition = keepLock;
             _cfg.SourceMode = keepSource;
+            _cfg.LyricsProvider = keepProvider;
+            _cfg.SpotifySpDc = keepSpDc;
             _cfg.SyncOffsetMs = keepOffset;
             _cfg.SongOffsets = keepSongOffsets ?? new();
             _cfg.FocusMode = keepFocus;
