@@ -1045,7 +1045,21 @@ public sealed class WonderSpotifyAddon : IWidgetAddon
                 {
                     using var ms = new MemoryStream(snap.ThumbnailBytes);
                     using var raw = new Bitmap(ms);
-                    _artBmp = new Bitmap(raw);
+                    const int maxArtDim = 256;
+                    if (raw.Width > maxArtDim || raw.Height > maxArtDim)
+                    {
+                        float scale = MathF.Min(maxArtDim / (float)raw.Width, maxArtDim / (float)raw.Height);
+                        int nw = Math.Max(16, (int)MathF.Round(raw.Width * scale));
+                        int nh = Math.Max(16, (int)MathF.Round(raw.Height * scale));
+                        _artBmp = new Bitmap(nw, nh, PixelFormat.Format32bppPArgb);
+                        using var ag = Graphics.FromImage(_artBmp);
+                        ag.InterpolationMode = InterpolationMode.HighQualityBicubic;
+                        ag.DrawImage(raw, 0, 0, nw, nh);
+                    }
+                    else
+                    {
+                        _artBmp = new Bitmap(raw);
+                    }
                     _dynamicAccent = SpotifyMediaReader.ExtractVibrantAccent(_artBmp, WonderTheme.FromHex(_cfg.AccentColor));
                 }
                 catch
@@ -1098,6 +1112,7 @@ public sealed class WonderSpotifyAddon : IWidgetAddon
             {
                 _window.MasterOpacity = 0;
                 _window.UpdateBoundsAndRedraw(_cfg.PosX, _cfg.PosY, _calcW, _calcH);
+                ClearRenderCaches();
                 _lastStaticRenderKey = "";
             }
             if (_uiTimer != null && _uiTimer.Interval != 900)

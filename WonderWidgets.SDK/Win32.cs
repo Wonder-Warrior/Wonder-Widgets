@@ -1,3 +1,4 @@
+using System.Runtime;
 using System.Runtime.InteropServices;
 
 namespace WonderWidgets.SDK;
@@ -206,11 +207,14 @@ public static class Win32
         catch { }
     }
 
-    public static void TrimWorkingSet()
+    public static void TrimWorkingSet(bool compact = false)
     {
         try
         {
-            GC.Collect(2, GCCollectionMode.Optimized, false);
+            GCSettings.LargeObjectHeapCompactionMode = GCLargeObjectHeapCompactionMode.CompactOnce;
+            GC.Collect(2, compact ? GCCollectionMode.Aggressive : GCCollectionMode.Optimized, blocking: compact, compacting: true);
+            if (compact)
+                GC.WaitForPendingFinalizers();
             SetProcessWorkingSetSizeEx(GetCurrentProcess(), new IntPtr(-1), new IntPtr(-1), 0);
         }
         catch { }

@@ -6,6 +6,7 @@ using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
 using System.Windows.Forms;
+using WonderWidgets.SDK;
 
 namespace WonderWallpaperAddon;
 
@@ -26,9 +27,6 @@ public sealed class WallpaperForm : Form
     private const int SPI_SETDESKWALLPAPER = 0x0014;
     private const int SPIF_UPDATEINIFILE = 0x01;
     private const int SPIF_SENDCHANGE = 0x02;
-
-    [DllImport("kernel32.dll")]
-    private static extern bool SetProcessWorkingSetSize(IntPtr hProcess, IntPtr dwMinimumWorkingSetSize, IntPtr dwMaximumWorkingSetSize);
 
     private const int SW_HIDE = 0;
     private const int SW_SHOWNOACTIVATE = 4;
@@ -90,6 +88,7 @@ public sealed class WallpaperForm : Form
     private const int MFP_EVENT_TYPE_MEDIAITEM_SET = 6;
     private const int MFP_EVENT_TYPE_ERROR = 10;
     private const int MFP_EVENT_TYPE_PLAYBACK_ENDED = 11;
+    private const uint MFP_OPTION_NO_MMCSS = 0x2;
 
     [StructLayout(LayoutKind.Sequential)]
     private struct MFP_EVENT_HEADER
@@ -194,6 +193,7 @@ public sealed class WallpaperForm : Form
     private WonderWallpaperConfig _cfg;
     private readonly Action<string>? _statusCallback;
     private readonly System.Windows.Forms.Timer _pauseCheckTimer;
+    private readonly System.Windows.Forms.Timer _postPlayTrimTimer;
     private bool _pausedByFullscreen;
     private bool _lastSpanAllMonitors;
     private bool _attachedToDesktop;
@@ -222,6 +222,13 @@ public sealed class WallpaperForm : Form
 
         _pauseCheckTimer = new System.Windows.Forms.Timer { Interval = 1200 };
         _pauseCheckTimer.Tick += (_, _) => CheckFullscreenPause();
+
+        _postPlayTrimTimer = new System.Windows.Forms.Timer { Interval = 2500 };
+        _postPlayTrimTimer.Tick += (_, _) =>
+        {
+            _postPlayTrimTimer.Stop();
+            Win32.TrimWorkingSet(compact: true);
+        };
     }
 
     protected override CreateParams CreateParams
@@ -320,6 +327,8 @@ public sealed class WallpaperForm : Form
             else _player.Play();
             if (IsHandleCreated) ShowWindow(Handle, SW_SHOWNOACTIVATE);
             _player.UpdateVideo();
+            _postPlayTrimTimer.Stop();
+            _postPlayTrimTimer.Start();
         }
         catch { }
     }
@@ -437,7 +446,7 @@ public sealed class WallpaperForm : Form
 
         string targetPath = _cfg.VideoPath;
         string bakeKey = needsBake
-            ? $"v2|{_cfg.VideoPath}|{_cfg.Resolution}|{_cfg.FrameRate}|{_cfg.Brightness}|{_cfg.Contrast}|{_cfg.Saturation}"
+            ? $"v3|{_cfg.VideoPath}|{_cfg.Resolution}|{_cfg.FrameRate}|{_cfg.Brightness}|{_cfg.Contrast}|{_cfg.Saturation}|{_cfg.VideoMuted}"
             : _cfg.VideoPath;
 
         if (needsBake)
@@ -516,7 +525,7 @@ public sealed class WallpaperForm : Form
         {
             _callback = new PlayerCallback(this);
             _mediaReady = false;
-            int hr = MFPCreateMediaPlayer(path, !_pausedByFullscreen, 0, _callback, Handle, out _player);
+            int hr = MFPCreateMediaPlayer(path, !_pausedByFullscreen, MFP_OPTION_NO_MMCSS, _callback, Handle, out _player);
             if (hr == 0 && _player != null)
             {
                 _activePlaybackPath = path;
@@ -605,7 +614,9 @@ public sealed class WallpaperForm : Form
             }
 
             string vf = filters.Count > 0 ? $"-vf \"{string.Join(",", filters)}\"" : "";
-            string args = $"-y -loglevel quiet -nostats -i \"{inputPath}\" {vf} {extraFpsFlag} -c:v libx264 -preset veryfast -crf 24 -maxrate 10M -bufsize 20M -profile:v main -level 4.2 -pix_fmt yuv420p -movflags +faststart -c:a copy \"{tempOut}\"";
+            string audioArgs = _cfg.VideoMuted ? "-an" : "-c:a copy";
+            // Low-DPB Baseline H.264 (refs=1, no B-frames) minimizes DXVA reference surface pool in RAM
+            string args = $"-y -loglevel quiet -nostats -i \"{inputPath}\" {vf} {extraFpsFlag} -c:v libx264 -preset veryfast -crf 24 -maxrate 10M -bufsize 20M -profile:v baseline -level 4.2 -refs 1 -bf 0 -pix_fmt yuv420p -movflags +faststart {audioArgs} \"{tempOut}\"";
 
             using var proc = new Process
             {
@@ -726,7 +737,7 @@ public sealed class WallpaperForm : Form
                 {
                     _player.Pause();
                     ReportStatus("Paused (covered by app)");
-                    try { SetProcessWorkingSetSize(Process.GetCurrentProcess().Handle, (IntPtr)(-1), (IntPtr)(-1)); } catch { }
+                    Win32.TrimWorkingSet(compact: true);
                 }
                 else
                 {
@@ -743,6 +754,8 @@ public sealed class WallpaperForm : Form
         if (disposing)
         {
             CancelActiveBake();
+            _postPlayTrimTimer.Stop();
+            _postPlayTrimTimer.Dispose();
             _pauseCheckTimer.Stop();
             _pauseCheckTimer.Dispose();
             ReleasePlayer();

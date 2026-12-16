@@ -800,20 +800,6 @@ public sealed class DashboardForm : Form
         catch { }
     }
 
-    [System.Runtime.InteropServices.DllImport("kernel32.dll")]
-    private static extern bool SetProcessWorkingSetSize(IntPtr hProcess, IntPtr dwMinimumWorkingSetSize, IntPtr dwMaximumWorkingSetSize);
-
-    private static void TrimProcessMemory()
-    {
-        try
-        {
-            GC.Collect(2, GCCollectionMode.Optimized, false);
-            GC.WaitForPendingFinalizers();
-            SetProcessWorkingSetSize(Process.GetCurrentProcess().Handle, (IntPtr)(-1), (IntPtr)(-1));
-        }
-        catch { }
-    }
-
     protected override void OnFormClosing(FormClosingEventArgs e)
     {
         _resizeTimer?.Stop();
@@ -824,7 +810,7 @@ public sealed class DashboardForm : Form
         foreach (Control old in _contentHost.Controls) old.Dispose();
         _contentHost.Controls.Clear();
         base.OnFormClosing(e);
-        _ = Task.Delay(250).ContinueWith(_ => TrimProcessMemory());
+        _ = Task.Delay(250).ContinueWith(_ => Win32.TrimWorkingSet(compact: true));
     }
 
     protected override void Dispose(bool disposing)

@@ -38,6 +38,8 @@ internal sealed class HostApplicationContext : ApplicationContext
     private readonly Icon _traySmallIcon;
     private readonly HotkeyMessageWindow _hotkeyWnd;
     private readonly Control _uiInvoker;
+    private readonly System.Windows.Forms.Timer _startupTrimTimer;
+    private readonly System.Windows.Forms.Timer _periodicTrimTimer;
     private DashboardForm? _dashboard;
     private bool _sessionLocked;
     private bool _systemSuspended;
@@ -99,6 +101,24 @@ internal sealed class HostApplicationContext : ApplicationContext
         promoteTimer.Start();
 
         _manager.DiscoverAndStartAll();
+
+        // Trim cold initialization pages once async addon startup (e.g., Media Foundation, SMTC) settles
+        _startupTrimTimer = new System.Windows.Forms.Timer { Interval = 4500 };
+        _startupTrimTimer.Tick += (_, _) =>
+        {
+            _startupTrimTimer.Stop();
+            Win32.TrimWorkingSet(compact: true);
+        };
+        _startupTrimTimer.Start();
+
+        // Gentle periodic working-set trim during multi-hour uptime (skipped while Dashboard is open)
+        _periodicTrimTimer = new System.Windows.Forms.Timer { Interval = 15 * 60 * 1000 };
+        _periodicTrimTimer.Tick += (_, _) =>
+        {
+            if (_dashboard == null || _dashboard.IsDisposed)
+                Win32.TrimWorkingSet(compact: false);
+        };
+        _periodicTrimTimer.Start();
     }
 
     private static void PromoteTrayIconInWindows11()
@@ -178,7 +198,7 @@ internal sealed class HostApplicationContext : ApplicationContext
         {
             _dashboard?.Dispose();
             _dashboard = null;
-            Win32.TrimWorkingSet();
+            Win32.TrimWorkingSet(compact: true);
         };
         _dashboard.Show();
         _dashboard.Activate();
@@ -273,6 +293,10 @@ internal sealed class HostApplicationContext : ApplicationContext
         Win32.UnregisterHotKey(_hotkeyWnd.Handle, HotkeyId);
         _hotkeyWnd.DisposePowerNotification();
         _hotkeyWnd.DestroyHandle();
+        _startupTrimTimer.Stop();
+        _startupTrimTimer.Dispose();
+        _periodicTrimTimer.Stop();
+        _periodicTrimTimer.Dispose();
         _uiInvoker.Dispose();
         _dashboard?.Close();
         _trayIcon.Visible = false;

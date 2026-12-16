@@ -62,6 +62,7 @@ public sealed class WonderWallpaperAddon : IWidgetAddon
             _form = null;
             try { f.Close(); } catch { }
             try { f.Dispose(); } catch { }
+            Win32.TrimWorkingSet(compact: true);
         }
         UpdateStatus("Stopped");
     }
@@ -119,6 +120,7 @@ public sealed class WonderWallpaperAddon : IWidgetAddon
 
         void RebuildVideoDropdown()
         {
+            foreach (Control old in ddHost.Controls) old.Dispose();
             ddHost.Controls.Clear();
             var validPaths = _cfg.SavedVideos.Where(File.Exists).ToList();
             string[] labels = validPaths.Count > 0
@@ -267,7 +269,7 @@ public sealed class WonderWallpaperAddon : IWidgetAddon
 
         var togMute = new WonderToggle("Mute video audio", _cfg.VideoMuted, cw - 32)
         { Location = new Point(16, py) };
-        togMute.Toggled += v => { _cfg.VideoMuted = v; SaveConfig(); _form?.UpdatePlaybackOnly(_cfg); };
+        togMute.Toggled += v => { _cfg.VideoMuted = v; SaveAndApply(forceSyncWallpaper: false); };
         adjCard.Controls.Add(togMute);
         py += 34;
 
