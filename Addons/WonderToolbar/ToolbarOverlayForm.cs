@@ -11,9 +11,9 @@ using WonderWidgets.SDK;
 namespace WonderToolbarAddon;
 
 /// <summary>
-/// Interactive per-pixel alpha layered Fancy Toolbar overlay modeled after Seelen UI.
-/// Supports 3 modular zones (Left | Center | Right), Full Bar / Floating Bar / Floating Pills styles,
-/// Top / Bottom placement, scroll-to-adjust volume, click quick actions, and smooth auto-hide.
+/// Interactive per-pixel alpha layered Fancy Toolbar overlay with 3 modular zones (Left | Center | Right),
+/// custom module visuals (circular CPU/RAM arc gauges, inline volume bar, media pulse bars),
+/// custom anti-aliased module flyouts, DWM VSync spring slide/hover animations, and off-thread telemetry.
 /// </summary>
 internal sealed unsafe class ToolbarOverlayForm : Form
 {
@@ -35,7 +35,14 @@ internal sealed unsafe class ToolbarOverlayForm : Form
     private Graphics? _surfaceGfx;
     private int _surfW, _surfH;
 
-    private readonly System.Windows.Forms.Timer _tickTimer;
+    // DWM VSync animator (0% CPU when idle, exact monitor refresh rate when sliding or hovering)
+    private readonly ManualResetEventSlim _animWake = new(false);
+    private readonly CancellationTokenSource _animCts = new();
+    private Thread? _vsyncThread;
+    private int _frameQueued;
+
+    private readonly System.Windows.Forms.Timer _idleTimer;
+    private int _pollBusy;
     private long _lastFrameTs = Stopwatch.GetTimestamp();
     private long _lastTelemetryTick;
     private long _lastFastPollTick;
@@ -44,13 +51,17 @@ internal sealed unsafe class ToolbarOverlayForm : Form
     private long _hoverLeaveTick;
 
     private float _revealProgress = 1f;
+    private float _revealVel;
     private bool _wantVisible = true;
-    private bool _overlappedByWindow;
+    private volatile bool _overlappedByWindow;
     private bool _popupOpen;
-    private ToolbarPowerPopup? _powerPopup;
+    private ToolbarFlyoutForm? _activeFlyout;
 
+    // Smooth animated hover pill state
     private readonly List<ModuleHit> _hits = [];
     private string _hoveredId = "";
+    private float _hoverX, _hoverXVel, _hoverW, _hoverWVel, _hoverY, _hoverH, _hoverAlpha;
+    private bool _hasHoverPos;
     private string _lastRenderKey = "";
 
     private Font _textFont = null!;
@@ -73,8 +84,8 @@ internal sealed unsafe class ToolbarOverlayForm : Form
 
         EnsureFonts();
 
-        _tickTimer = new System.Windows.Forms.Timer { Interval = 250 };
-        _tickTimer.Tick += OnTick;
+        _idleTimer = new System.Windows.Forms.Timer { Interval = 220 };
+        _idleTimer.Tick += OnIdleTick;
     }
 
     protected override CreateParams CreateParams
@@ -93,12 +104,14 @@ internal sealed unsafe class ToolbarOverlayForm : Form
     {
         base.OnShown(e);
         RebuildSurfaceBounds();
-        PollTelemetry(force: true);
+        _monitor.Refresh(_cfg.ShowCpuUsage, _cfg.ShowRamUsage, _cfg.ShowNetSpeed, _cfg.ShowNetwork, _cfg.ShowBattery, _cfg.ShowVolume, _cfg.ShowActiveApp, _cfg.ShowMediaPill);
         _wantVisible = _cfg.HideMode != "Always";
         _revealProgress = _wantVisible ? 1f : 0f;
+        _revealVel = 0f;
         _lastFrameTs = Stopwatch.GetTimestamp();
         RenderAndCommit(force: true);
-        _tickTimer.Start();
+        StartVsyncLoop();
+        _idleTimer.Start();
     }
 
     public void UpdateConfig(WonderToolbarConfig cfg)
@@ -107,10 +120,60 @@ internal sealed unsafe class ToolbarOverlayForm : Form
         EnsureFonts();
         _lastRenderKey = "";
         RebuildSurfaceBounds();
-        PollTelemetry(force: true);
         if (_cfg.HideMode == "Never") _wantVisible = true;
         RenderAndCommit(force: true);
+        WakeAnimator();
     }
+
+    private void StartVsyncLoop()
+    {
+        _vsyncThread = new Thread(() =>
+        {
+            var token = _animCts.Token;
+            while (!token.IsCancellationRequested)
+            {
+                try { _animWake.Wait(token); }
+                catch (OperationCanceledException) { break; }
+                if (token.IsCancellationRequested) break;
+                DwmFlush();
+
+                if (Interlocked.CompareExchange(ref _frameQueued, 1, 0) == 0)
+                {
+                    try
+                    {
+                        if (!IsDisposed && IsHandleCreated)
+                            BeginInvoke(StepVsyncFrame);
+                        else
+                            Interlocked.Exchange(ref _frameQueued, 0);
+                    }
+                    catch
+                    {
+                        Interlocked.Exchange(ref _frameQueued, 0);
+                        break;
+                    }
+                }
+            }
+        })
+        {
+            IsBackground = true,
+            Priority = ThreadPriority.AboveNormal,
+            Name = "WonderToolbar.VSync"
+        };
+        _vsyncThread.Start();
+    }
+
+    private void WakeAnimator()
+    {
+        if (!IsDisposed && !_animWake.IsSet)
+        {
+            _lastFrameTs = Stopwatch.GetTimestamp();
+            _animWake.Set();
+        }
+    }
+
+    protected override void OnMouseEnter(EventArgs e) { base.OnMouseEnter(e); WakeAnimator(); }
+    protected override void OnMouseMove(MouseEventArgs e) { base.OnMouseMove(e); WakeAnimator(); }
+    protected override void OnMouseLeave(EventArgs e) { base.OnMouseLeave(e); WakeAnimator(); }
 
     private void EnsureFonts()
     {
@@ -121,7 +184,7 @@ internal sealed unsafe class ToolbarOverlayForm : Form
         _smallFont?.Dispose();
         _textFont = new Font("Segoe UI Semibold", sz, FontStyle.Regular, GraphicsUnit.Pixel);
         _boldFont = new Font("Segoe UI", sz, FontStyle.Bold, GraphicsUnit.Pixel);
-        _smallFont = new Font("Segoe UI Semibold", Math.Max(9.5f, sz - 1f), FontStyle.Regular, GraphicsUnit.Pixel);
+        _smallFont = new Font("Segoe UI Semibold", Math.Max(9.5f, sz - 0.8f), FontStyle.Regular, GraphicsUnit.Pixel);
         _cachedFontSize = sz;
     }
 
@@ -132,7 +195,7 @@ internal sealed unsafe class ToolbarOverlayForm : Form
         var scr = Screen.PrimaryScreen!.Bounds;
         int barH = Math.Clamp(_cfg.BarHeight, 26, 44);
         int margin = _cfg.BarStyle == "Full Bar" ? 0 : Math.Clamp(_cfg.EdgeMargin, 0, 24);
-        int surfH = barH + margin + 10;
+        int surfH = barH + margin + 12;
         return IsBottom
             ? new Rectangle(scr.Left, scr.Bottom - surfH, scr.Width, surfH)
             : new Rectangle(scr.Left, scr.Top, scr.Width, surfH);
@@ -164,120 +227,182 @@ internal sealed unsafe class ToolbarOverlayForm : Form
             CreateSurface(rc.Width, rc.Height);
     }
 
-    private void PollTelemetry(bool force)
+    private void QueueBackgroundPoll(long now)
     {
-        long now = Environment.TickCount64;
-        if (force || now - _lastTelemetryTick >= 2000)
+        bool fullPoll = now - _lastTelemetryTick >= 2000;
+        bool fastPoll = !fullPoll && now - _lastFastPollTick >= 1000 && (_cfg.ShowActiveApp || _cfg.ShowVolume);
+        bool overlapPoll = _cfg.HideMode == "OnOverlap" && now - _lastOverlapTick >= 700;
+        if (!fullPoll && !fastPoll && !overlapPoll) return;
+        if (Interlocked.CompareExchange(ref _pollBusy, 1, 0) != 0) return;
+
+        if (fullPoll) _lastTelemetryTick = now;
+        if (fastPoll) _lastFastPollTick = now;
+        if (overlapPoll) _lastOverlapTick = now;
+
+        IntPtr selfHwnd = IsHandleCreated ? Handle : IntPtr.Zero;
+        Rectangle band = overlapPoll ? GetOverlapBand() : Rectangle.Empty;
+        var cfg = _cfg;
+
+        ThreadPool.QueueUserWorkItem(_ =>
         {
-            _lastTelemetryTick = now;
-            _monitor.Refresh(
-                wantCpu: _cfg.ShowCpuUsage,
-                wantRam: _cfg.ShowRamUsage,
-                wantNetSpeed: _cfg.ShowNetSpeed,
-                wantNetStatus: _cfg.ShowNetwork,
-                wantBattery: _cfg.ShowBattery,
-                wantVolume: _cfg.ShowVolume,
-                wantActiveApp: _cfg.ShowActiveApp,
-                wantMedia: _cfg.ShowMediaPill);
-        }
-        else if (now - _lastFastPollTick >= 1000)
-        {
-            _lastFastPollTick = now;
-            if (_cfg.ShowActiveApp || _cfg.ShowVolume)
+            try
             {
-                _monitor.Refresh(false, false, false, false, false, _cfg.ShowVolume, _cfg.ShowActiveApp, false);
+                if (fullPoll)
+                {
+                    _monitor.Refresh(cfg.ShowCpuUsage, cfg.ShowRamUsage, cfg.ShowNetSpeed, cfg.ShowNetwork,
+                        cfg.ShowBattery, cfg.ShowVolume, cfg.ShowActiveApp, cfg.ShowMediaPill);
+                }
+                else if (fastPoll)
+                {
+                    _monitor.Refresh(false, false, false, false, false, cfg.ShowVolume, cfg.ShowActiveApp, false);
+                }
+
+                if (overlapPoll)
+                    _overlappedByWindow = _monitor.IsAnyWindowOverlappingEdge(selfHwnd, band);
+
+                if (!IsDisposed && IsHandleCreated)
+                {
+                    BeginInvoke(() =>
+                    {
+                        if (!IsDisposed && !_animWake.IsSet)
+                            RenderAndCommit(force: false);
+                    });
+                }
             }
-        }
+            catch { }
+            finally
+            {
+                Interlocked.Exchange(ref _pollBusy, 0);
+            }
+        });
     }
 
-    private void OnTick(object? sender, EventArgs e)
+    private void OnIdleTick(object? sender, EventArgs e)
     {
         if (IsDisposed || !IsHandleCreated) return;
-
-        long nowTs = Stopwatch.GetTimestamp();
-        float dt = Math.Clamp((float)((nowTs - _lastFrameTs) / (double)Stopwatch.Frequency), 0.001f, 0.08f);
-        _lastFrameTs = nowTs;
-
         long nowMs = Environment.TickCount64;
-        PollTelemetry(force: false);
-
-        if (_cfg.HideMode == "OnOverlap" && nowMs - _lastOverlapTick >= 700)
-        {
-            _lastOverlapTick = nowMs;
-            _overlappedByWindow = _monitor.IsAnyWindowOverlappingEdge(Handle, GetOverlapBand());
-        }
-        else if (_cfg.HideMode != "OnOverlap")
-        {
-            _overlappedByWindow = false;
-        }
+        QueueBackgroundPoll(nowMs);
 
         Point screenCursor = Cursor.Position;
         Point localCursor = new(screenCursor.X - Left, screenCursor.Y - Top);
         bool inOverlay = Bounds.Contains(screenCursor);
         bool inEdge = GetEdgeTriggerRect().Contains(screenCursor);
+        bool cursorOverBar = inOverlay && _revealProgress > 0.4f &&
+            (_hits.Any(h => h.Bounds.Contains(localCursor)) || (_cfg.BarStyle != "Floating Pills" && localCursor.Y >= 0 && localCursor.Y <= _surfH));
 
-        string nextHover = "";
-        if (inOverlay && _revealProgress > 0.7f)
+        UpdateAutoHide(nowMs, inEdge, cursorOverBar);
+
+        float targetReveal = _wantVisible ? 1f : 0f;
+        bool needSlide = MathF.Abs(targetReveal - _revealProgress) > 0.002f;
+        if (inOverlay || inEdge || needSlide || _hoverAlpha > 0.01f)
+            WakeAnimator();
+        else
+            RenderAndCommit(force: false);
+
+        int nextIdle = (_revealProgress <= 0.002f && _cfg.HideMode != "Never") ? 75 : 220;
+        if (_idleTimer.Interval != nextIdle) _idleTimer.Interval = nextIdle;
+    }
+
+    private void StepVsyncFrame()
+    {
+        Interlocked.Exchange(ref _frameQueued, 0);
+        if (IsDisposed || !IsHandleCreated) return;
+
+        long nowTs = Stopwatch.GetTimestamp();
+        float dt = Math.Clamp((float)((nowTs - _lastFrameTs) / (double)Stopwatch.Frequency), 0.001f, 0.04f);
+        _lastFrameTs = nowTs;
+
+        long nowMs = Environment.TickCount64;
+        Point screenCursor = Cursor.Position;
+        Point localCursor = new(screenCursor.X - Left, screenCursor.Y - Top);
+        bool inOverlay = Bounds.Contains(screenCursor);
+        bool inEdge = GetEdgeTriggerRect().Contains(screenCursor);
+
+        ModuleHit? hoveredHit = null;
+        if (inOverlay && _revealProgress > 0.65f)
         {
             for (int i = 0; i < _hits.Count; i++)
             {
-                if (_hits[i].Bounds.Contains(localCursor))
-                {
-                    nextHover = _hits[i].Id;
-                    break;
-                }
+                if (_hits[i].Bounds.Contains(localCursor)) { hoveredHit = _hits[i]; break; }
             }
         }
-        bool hoverChanged = nextHover != _hoveredId;
-        if (hoverChanged)
+
+        string nextHover = hoveredHit?.Id ?? "";
+        if (nextHover != _hoveredId)
         {
             _hoveredId = nextHover;
             Cursor = string.IsNullOrEmpty(_hoveredId) ? Cursors.Default : Cursors.Hand;
         }
 
         bool cursorOverBar = inOverlay && _revealProgress > 0.4f &&
-            (_hits.Any(h => h.Bounds.Contains(localCursor)) ||
-             (_cfg.BarStyle != "Floating Pills" && localCursor.Y >= 0 && localCursor.Y <= _surfH));
-
+            (hoveredHit != null || (_cfg.BarStyle != "Floating Pills" && localCursor.Y >= 0 && localCursor.Y <= _surfH));
         UpdateAutoHide(nowMs, inEdge, cursorOverBar);
 
+        // Smooth critically-damped auto-hide slide spring
         float targetReveal = _wantVisible ? 1f : 0f;
-        float speed = _wantVisible ? 8.5f : 6.0f;
-        bool revealMoving = false;
-        if (MathF.Abs(_revealProgress - targetReveal) > 0.003f)
+        StepSpring(ref _revealProgress, ref _revealVel, targetReveal, _wantVisible ? 18f : 13.5f, dt);
+        _revealProgress = Math.Clamp(_revealProgress, 0f, 1f);
+        bool sliding = MathF.Abs(targetReveal - _revealProgress) > 0.0015f || MathF.Abs(_revealVel) > 0.004f;
+        if (!sliding) { _revealProgress = targetReveal; _revealVel = 0f; }
+
+        // Smooth sliding & fading hover highlight capsule
+        bool hoverMoving = false;
+        float targetHoverAlpha = hoveredHit != null ? 1f : 0f;
+        _hoverAlpha += (targetHoverAlpha - _hoverAlpha) * (1f - MathF.Exp(-22f * dt));
+        if (MathF.Abs(targetHoverAlpha - _hoverAlpha) > 0.006f) hoverMoving = true;
+        else _hoverAlpha = targetHoverAlpha;
+
+        if (hoveredHit != null)
         {
-            _revealProgress = _revealProgress < targetReveal
-                ? MathF.Min(targetReveal, _revealProgress + dt * speed)
-                : MathF.Max(targetReveal, _revealProgress - dt * speed);
-            revealMoving = true;
+            if (!_hasHoverPos || MathF.Abs(hoveredHit.Bounds.X - _hoverX) > 220f)
+            {
+                // Snap immediately if jumping across separate pills (Left -> Center -> Right)
+                _hoverX = hoveredHit.Bounds.X;
+                _hoverW = hoveredHit.Bounds.Width;
+                _hoverXVel = _hoverWVel = 0f;
+                _hasHoverPos = true;
+            }
+            else
+            {
+                StepSpring(ref _hoverX, ref _hoverXVel, hoveredHit.Bounds.X, 28f, dt);
+                StepSpring(ref _hoverW, ref _hoverWVel, hoveredHit.Bounds.Width, 28f, dt);
+                if (MathF.Abs(hoveredHit.Bounds.X - _hoverX) > 0.1f || MathF.Abs(hoveredHit.Bounds.Width - _hoverW) > 0.1f)
+                    hoverMoving = true;
+            }
+            _hoverY = hoveredHit.Bounds.Y;
+            _hoverH = hoveredHit.Bounds.Height;
         }
-        else
+        else if (_hoverAlpha < 0.01f)
         {
-            _revealProgress = targetReveal;
+            _hasHoverPos = false;
         }
 
-        bool needsFast = revealMoving || inOverlay || inEdge || _popupOpen;
-        int desiredInterval = needsFast ? 16 : 250;
-        if (_tickTimer.Interval != desiredInterval)
-            _tickTimer.Interval = desiredInterval;
+        bool activeAnim = sliding || hoverMoving || inOverlay || inEdge;
+        RenderAndCommit(force: sliding || hoverMoving);
 
-        RenderAndCommit(force: revealMoving || hoverChanged);
+        if (!activeAnim)
+            _animWake.Reset();
+    }
+
+    private static void StepSpring(ref float val, ref float vel, float target, float omega, float dt)
+    {
+        float x = val - target;
+        float exp = MathF.Exp(-omega * dt);
+        float c1 = x;
+        float c2 = vel + omega * x;
+        float poly = c1 + c2 * dt;
+        val = target + poly * exp;
+        vel = (c2 - omega * poly) * exp;
     }
 
     private void UpdateAutoHide(long nowMs, bool inEdge, bool cursorOverBar)
     {
-        if (_cfg.HideMode == "Never")
-        {
-            _wantVisible = true;
-            return;
-        }
-
+        if (_cfg.HideMode == "Never") { _wantVisible = true; return; }
         bool shouldAutoHide = _cfg.HideMode == "Always" || (_cfg.HideMode == "OnOverlap" && _overlappedByWindow);
         if (!shouldAutoHide || _popupOpen)
         {
             _wantVisible = true;
-            _edgeEnterTick = 0;
-            _hoverLeaveTick = 0;
+            _edgeEnterTick = _hoverLeaveTick = 0;
             return;
         }
 
@@ -292,17 +417,11 @@ internal sealed unsafe class ToolbarOverlayForm : Form
                     _hoverLeaveTick = 0;
                 }
             }
-            else
-            {
-                _edgeEnterTick = 0;
-            }
+            else _edgeEnterTick = 0;
         }
         else
         {
-            if (cursorOverBar || inEdge)
-            {
-                _hoverLeaveTick = 0;
-            }
+            if (cursorOverBar || inEdge) _hoverLeaveTick = 0;
             else
             {
                 if (_hoverLeaveTick == 0) _hoverLeaveTick = nowMs;
@@ -319,7 +438,8 @@ internal sealed unsafe class ToolbarOverlayForm : Form
     {
         var s = _monitor.Current;
         var sb = new StringBuilder(128);
-        sb.Append(clockStr).Append('|').Append(_hoveredId).Append('|').Append((int)(_revealProgress * 100));
+        sb.Append(clockStr).Append('|').Append(_hoveredId).Append('|').Append((int)(_hoverAlpha * 100))
+          .Append('|').Append((int)_hoverX).Append('|').Append((int)(_revealProgress * 100));
         if (_cfg.ShowActiveApp) sb.Append('|').Append(s.ActiveAppName);
         if (_cfg.ShowCpuUsage) sb.Append("|C").Append(s.CpuPct);
         if (_cfg.ShowRamUsage) sb.Append("|R").Append(s.RamPct);
@@ -343,7 +463,7 @@ internal sealed unsafe class ToolbarOverlayForm : Form
         new Span<byte>((void*)_pBits, _surfW * _surfH * 4).Clear();
         _hits.Clear();
 
-        if (_revealProgress > 0.005f)
+        if (_revealProgress > 0.004f)
             DrawToolbar(_surfaceGfx, clockStr);
 
         IntPtr hdcScreen = Win32.GetDC(IntPtr.Zero);
@@ -380,11 +500,11 @@ internal sealed unsafe class ToolbarOverlayForm : Form
 
     private void DrawToolbar(Graphics g, string clockStr)
     {
-        g.SmoothingMode = SmoothingMode.AntiAlias;
-        g.InterpolationMode = InterpolationMode.Bilinear;
-        g.PixelOffsetMode = PixelOffsetMode.Half;
+        g.SmoothingMode = SmoothingMode.HighQuality;
+        g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+        g.PixelOffsetMode = PixelOffsetMode.HighQuality;
         g.CompositingQuality = CompositingQuality.HighSpeed;
-        g.TextRenderingHint = TextRenderingHint.AntiAlias;
+        g.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
 
         int barH = Math.Clamp(_cfg.BarHeight, 26, 44);
         int margin = _cfg.BarStyle == "Full Bar" ? 0 : Math.Clamp(_cfg.EdgeMargin, 0, 24);
@@ -392,7 +512,7 @@ internal sealed unsafe class ToolbarOverlayForm : Form
         float radius = _cfg.BarStyle == "Full Bar" ? 0f : Math.Clamp(_cfg.CornerRadius, 0, barH / 2);
 
         float eased = 1f - MathF.Pow(1f - _revealProgress, 3f);
-        float slideOffset = (1f - eased) * (barH + margin + 10f);
+        float slideOffset = (1f - eased) * (barH + margin + 12f);
         float barY = IsBottom ? (_surfH - margin - barH + slideOffset) : (margin - slideOffset);
 
         Color bgBase = WonderTheme.FromHex(_cfg.BgColor, 255);
@@ -400,13 +520,12 @@ internal sealed unsafe class ToolbarOverlayForm : Form
         Color textCol = WonderTheme.FromHex(_cfg.TextColor, 255);
         Color mutedCol = WonderTheme.FromHex(_cfg.MutedColor, 255);
         Color accentCol = WonderTheme.FromHex(_cfg.AccentColor, 255);
-        int bgAlpha = Math.Clamp(_cfg.BgOpacity, 40, 252);
-        int bdAlpha = Math.Clamp(_cfg.BorderOpacity, 0, 255);
+        int bgAlpha = Math.Clamp((int)(Math.Clamp(_cfg.BgOpacity, 40, 252) * eased), 0, 252);
+        int bdAlpha = Math.Clamp((int)(Math.Clamp(_cfg.BorderOpacity, 0, 255) * eased), 0, 255);
 
-        // Build left, center, and right segments
-        var leftSegs = BuildLeftSegments(g, textCol, mutedCol, accentCol, barH);
-        var centerSegs = BuildCenterSegments(g, clockStr, textCol, mutedCol, accentCol, barH);
-        var rightSegs = BuildRightSegments(g, textCol, mutedCol, accentCol, barH);
+        var leftSegs = BuildLeftSegments(g, textCol, mutedCol, accentCol);
+        var centerSegs = BuildCenterSegments(g, clockStr, textCol, mutedCol, accentCol);
+        var rightSegs = BuildRightSegments(g, textCol, mutedCol, accentCol);
 
         const float gap = 6f;
 
@@ -419,66 +538,86 @@ internal sealed unsafe class ToolbarOverlayForm : Form
             if (leftSegs.Count > 0)
             {
                 var rL = new RectangleF(margin, barY, leftW, barH);
-                DrawGlassPill(g, rL, radius, bgBase, bgAlpha, bdBase, bdAlpha, fullBar: false);
-                RenderZone(g, leftSegs, rL.X + sidePad, barY, barH, gap, accentCol);
+                DrawGlassPill(g, rL, radius, bgBase, bgAlpha, bdBase, bdAlpha, fullBar: false, eased);
+                DrawSmoothHoverPillIfInside(g, rL, accentCol, eased);
+                RenderZone(g, leftSegs, rL.X + sidePad, barY, barH, gap);
             }
 
             if (centerSegs.Count > 0)
             {
                 float cx = (_surfW - centerW) * 0.5f;
-                // Avoid colliding with left/right pills on narrow displays
                 if (leftSegs.Count > 0) cx = MathF.Max(cx, margin + leftW + 8f);
                 if (rightSegs.Count > 0) cx = MathF.Min(cx, _surfW - margin - rightW - centerW - 8f);
                 var rC = new RectangleF(cx, barY, centerW, barH);
-                DrawGlassPill(g, rC, radius, bgBase, bgAlpha, bdBase, bdAlpha, fullBar: false);
-                RenderZone(g, centerSegs, rC.X + sidePad, barY, barH, gap, accentCol);
+                DrawGlassPill(g, rC, radius, bgBase, bgAlpha, bdBase, bdAlpha, fullBar: false, eased);
+                DrawSmoothHoverPillIfInside(g, rC, accentCol, eased);
+                RenderZone(g, centerSegs, rC.X + sidePad, barY, barH, gap);
             }
 
             if (rightSegs.Count > 0)
             {
                 var rR = new RectangleF(_surfW - margin - rightW, barY, rightW, barH);
-                DrawGlassPill(g, rR, radius, bgBase, bgAlpha, bdBase, bdAlpha, fullBar: false);
-                RenderZone(g, rightSegs, rR.X + sidePad, barY, barH, gap, accentCol);
+                DrawGlassPill(g, rR, radius, bgBase, bgAlpha, bdBase, bdAlpha, fullBar: false, eased);
+                DrawSmoothHoverPillIfInside(g, rR, accentCol, eased);
+                RenderZone(g, rightSegs, rR.X + sidePad, barY, barH, gap);
             }
         }
         else
         {
             bool isFull = _cfg.BarStyle == "Full Bar";
             var barRect = new RectangleF(margin, barY, _surfW - margin * 2, barH);
-            DrawGlassPill(g, barRect, radius, bgBase, bgAlpha, bdBase, bdAlpha, fullBar: isFull);
+            DrawGlassPill(g, barRect, radius, bgBase, bgAlpha, bdBase, bdAlpha, fullBar: isFull, eased);
+            DrawSmoothHoverPillIfInside(g, barRect, accentCol, eased);
 
             if (leftSegs.Count > 0)
-                RenderZone(g, leftSegs, barRect.X + sidePad, barY, barH, gap, accentCol);
+                RenderZone(g, leftSegs, barRect.X + sidePad, barY, barH, gap);
 
             if (centerSegs.Count > 0)
             {
                 float cContentW = MeasureContentOnly(centerSegs, gap);
                 float cx = (_surfW - cContentW) * 0.5f;
-                RenderZone(g, centerSegs, cx, barY, barH, gap, accentCol);
+                RenderZone(g, centerSegs, cx, barY, barH, gap);
             }
 
             if (rightSegs.Count > 0)
             {
                 float rContentW = MeasureContentOnly(rightSegs, gap);
                 float rx = barRect.Right - sidePad - rContentW;
-                RenderZone(g, rightSegs, rx, barY, barH, gap, accentCol);
+                RenderZone(g, rightSegs, rx, barY, barH, gap);
             }
         }
     }
 
-    private void DrawGlassPill(Graphics g, RectangleF r, float radius, Color bg, int bgAlpha, Color bd, int bdAlpha, bool fullBar)
+    private void DrawSmoothHoverPillIfInside(Graphics g, RectangleF container, Color accent, float eased)
+    {
+        if (!_hasHoverPos || _hoverAlpha <= 0.01f || _hoverW <= 2f) return;
+        float midX = _hoverX + _hoverW * 0.5f;
+        if (midX < container.Left || midX > container.Right) return;
+
+        var hr = new RectangleF(_hoverX, _hoverY, _hoverW, _hoverH);
+        using var hp = WonderTheme.RoundRect(hr, MathF.Min(9f, _hoverH * 0.45f));
+        using var hb = new SolidBrush(Color.FromArgb(Math.Clamp((int)(34 * _hoverAlpha * eased), 0, 48), accent));
+        using var hpen = new Pen(Color.FromArgb(Math.Clamp((int)(95 * _hoverAlpha * eased), 0, 120), accent), 1f);
+        g.FillPath(hb, hp);
+        g.DrawPath(hpen, hp);
+    }
+
+    private void DrawGlassPill(Graphics g, RectangleF r, float radius, Color bg, int bgAlpha, Color bd, int bdAlpha, bool fullBar, float eased)
     {
         if (!fullBar)
         {
-            // Subtle drop shadow
-            var shRect = new RectangleF(r.X, r.Y + 2f, r.Width, r.Height);
-            using var shPath = WonderTheme.RoundRect(shRect, radius);
-            using var shBrush = new SolidBrush(Color.FromArgb(48, 0, 0, 0));
-            g.FillPath(shBrush, shPath);
+            for (int s = 2; s >= 1; s--)
+            {
+                float sp = s * 2.2f;
+                int sa = Math.Clamp((int)(24 * eased * (1f - s / 3.2f)), 2, 28);
+                using var shPath = WonderTheme.RoundRect(new RectangleF(r.X - sp * 0.5f, r.Y + sp * 0.6f, r.Width + sp, r.Height + sp * 0.6f), radius + sp * 0.3f);
+                using var shBrush = new SolidBrush(Color.FromArgb(sa, 0, 0, 0));
+                g.FillPath(shBrush, shPath);
+            }
         }
 
         using var path = radius > 0.5f ? WonderTheme.RoundRect(r, radius) : null;
-        var topCol = Color.FromArgb(bgAlpha, Math.Min(255, bg.R + 10), Math.Min(255, bg.G + 12), Math.Min(255, bg.B + 15));
+        var topCol = Color.FromArgb(bgAlpha, Math.Min(255, bg.R + 10), Math.Min(255, bg.G + 14), Math.Min(255, bg.B + 12));
         var botCol = Color.FromArgb(bgAlpha, bg.R, bg.G, bg.B);
 
         using (var grad = new LinearGradientBrush(new RectangleF(r.X, r.Y, Math.Max(1f, r.Width), Math.Max(1f, r.Height)), topCol, botCol, 90f))
@@ -487,11 +626,10 @@ internal sealed unsafe class ToolbarOverlayForm : Form
             else g.FillRectangle(grad, r);
         }
 
-        // Top glass specular sheen
         if (r.Height >= 18f)
         {
             var sheenRect = new RectangleF(r.X + 1f, r.Y + 0.5f, Math.Max(1f, r.Width - 2f), r.Height * 0.45f);
-            using var sheenGrad = new LinearGradientBrush(sheenRect, Color.FromArgb(18, 255, 255, 255), Color.FromArgb(0, 255, 255, 255), 90f);
+            using var sheenGrad = new LinearGradientBrush(sheenRect, Color.FromArgb((int)(18 * eased), 255, 255, 255), Color.FromArgb(0, 255, 255, 255), 90f);
             if (path != null)
             {
                 var oldClip = g.Clip;
@@ -499,10 +637,7 @@ internal sealed unsafe class ToolbarOverlayForm : Form
                 g.FillRectangle(sheenGrad, sheenRect);
                 g.Clip = oldClip;
             }
-            else
-            {
-                g.FillRectangle(sheenGrad, sheenRect);
-            }
+            else g.FillRectangle(sheenGrad, sheenRect);
         }
 
         if (bdAlpha > 0)
@@ -513,21 +648,15 @@ internal sealed unsafe class ToolbarOverlayForm : Form
                 float lineY = IsBottom ? r.Y + 0.5f : r.Bottom - 0.5f;
                 g.DrawLine(pen, r.X, lineY, r.Right, lineY);
             }
-            else if (path != null)
-            {
-                g.DrawPath(pen, path);
-            }
-            else
-            {
-                g.DrawRectangle(pen, r.X, r.Y, r.Width, r.Height);
-            }
+            else if (path != null) g.DrawPath(pen, path);
+            else g.DrawRectangle(pen, r.X, r.Y, r.Width, r.Height);
         }
     }
 
-    private void RenderZone(Graphics g, List<ZoneSegment> segs, float startX, float barY, float barH, float gap, Color accent)
+    private void RenderZone(Graphics g, List<ZoneSegment> segs, float startX, float barY, float barH, float gap)
     {
         float x = startX;
-        float itemH = Math.Max(18f, barH - 6f);
+        float itemH = Math.Max(20f, barH - 6f);
         float itemY = barY + (barH - itemH) * 0.5f;
 
         for (int i = 0; i < segs.Count; i++)
@@ -535,15 +664,6 @@ internal sealed unsafe class ToolbarOverlayForm : Form
             var seg = segs[i];
             var rect = new RectangleF(x, itemY, seg.Width, itemH);
             bool hovered = _hoveredId == seg.Id;
-
-            if (hovered)
-            {
-                using var hp = WonderTheme.RoundRect(rect, Math.Min(8f, itemH * 0.45f));
-                using var hb = new SolidBrush(Color.FromArgb(32, 255, 255, 255));
-                using var hpen = new Pen(Color.FromArgb(65, accent), 1f);
-                g.FillPath(hb, hp);
-                g.DrawPath(hpen, hp);
-            }
 
             seg.Draw?.Invoke(g, rect, hovered);
 
@@ -574,7 +694,7 @@ internal sealed unsafe class ToolbarOverlayForm : Form
     private float MeasureTextW(Graphics g, string text, Font font) =>
         g.MeasureString(text, font, 600, StringFormat.GenericTypographic).Width;
 
-    private List<ZoneSegment> BuildLeftSegments(Graphics g, Color text, Color muted, Color accent, int barH)
+    private List<ZoneSegment> BuildLeftSegments(Graphics g, Color text, Color muted, Color accent)
     {
         var list = new List<ZoneSegment>();
         var s = _monitor.Current;
@@ -584,24 +704,19 @@ internal sealed unsafe class ToolbarOverlayForm : Form
             string user = s.UserName;
             string initial = string.IsNullOrWhiteSpace(user) ? "U" : user[..1].ToUpperInvariant();
             float tw = MeasureTextW(g, user, _boldFont);
-            float w = 26f + tw + 10f;
             list.Add(new ZoneSegment
             {
                 Id = "user",
-                Width = w,
-                OnLeftClick = () => TogglePowerPopup("user"),
+                Width = 28f + tw + 10f,
+                OnLeftClick = () => ToggleFlyout(ToolbarFlyoutKind.UserPower, "user"),
                 Draw = (gfx, r, hov) =>
                 {
-                    float d = Math.Min(18f, r.Height - 4f);
+                    float d = Math.Min(19f, r.Height - 3f);
                     var av = new RectangleF(r.X + 5f, r.Y + (r.Height - d) * 0.5f, d, d);
-                    using (var ab = new SolidBrush(Color.FromArgb(hov ? 70 : 42, accent)))
-                        gfx.FillEllipse(ab, av);
-                    using (var ap = new Pen(Color.FromArgb(180, accent), 1.2f))
-                        gfx.DrawEllipse(ap, av);
-                    using (var at = new SolidBrush(accent))
-                        gfx.DrawString(initial, _smallFont, at, av, _centerFmt);
-                    using (var tb = new SolidBrush(text))
-                        gfx.DrawString(user, _boldFont, tb, new RectangleF(av.Right + 6f, r.Y, r.Width - d - 12f, r.Height), _leftFmt);
+                    using (var ab = new SolidBrush(Color.FromArgb(hov ? 78 : 44, accent))) gfx.FillEllipse(ab, av);
+                    using (var ap = new Pen(Color.FromArgb(195, accent), 1.3f)) gfx.DrawEllipse(ap, av);
+                    using (var at = new SolidBrush(accent)) gfx.DrawString(initial, _smallFont, at, av, _centerFmt);
+                    using (var tb = new SolidBrush(text)) gfx.DrawString(user, _boldFont, tb, new RectangleF(av.Right + 6f, r.Y, r.Width - d - 12f, r.Height), _leftFmt);
                 }
             });
         }
@@ -609,16 +724,16 @@ internal sealed unsafe class ToolbarOverlayForm : Form
         if (_cfg.ShowActiveApp)
         {
             string app = string.IsNullOrWhiteSpace(s.ActiveAppName) ? "Desktop" : s.ActiveAppName;
-            float w = Math.Clamp(MeasureTextW(g, app, _textFont) + 16f, 52f, 165f);
+            float w = Math.Clamp(MeasureTextW(g, app, _textFont) + 18f, 54f, 165f);
             list.Add(new ZoneSegment
             {
                 Id = "active-app",
                 Width = w,
                 OnLeftClick = OpenTaskView,
-                Draw = (gfx, r, _) =>
+                Draw = (gfx, r, hov) =>
                 {
-                    using var tb = new SolidBrush(muted);
-                    gfx.DrawString(app, _textFont, tb, new RectangleF(r.X + 7f, r.Y, r.Width - 14f, r.Height), _leftFmt);
+                    using var tb = new SolidBrush(hov ? text : muted);
+                    gfx.DrawString(app, _textFont, tb, new RectangleF(r.X + 8f, r.Y, r.Width - 16f, r.Height), _leftFmt);
                 }
             });
         }
@@ -626,24 +741,21 @@ internal sealed unsafe class ToolbarOverlayForm : Form
         if (_cfg.ShowCpuUsage)
         {
             string txt = $"{s.CpuPct}%";
-            Color valCol = s.CpuPct >= 88 ? Color.FromArgb(255, 248, 113, 113)
-                         : s.CpuPct >= 65 ? Color.FromArgb(255, 251, 191, 36)
-                         : text;
-            float w = 22f + MeasureTextW(g, "CPU " + txt, _smallFont) + 10f;
+            Color ringCol = s.CpuPct >= 88 ? Color.FromArgb(255, 248, 113, 113)
+                          : s.CpuPct >= 65 ? Color.FromArgb(255, 251, 191, 36) : accent;
+            float w = 24f + MeasureTextW(g, "CPU " + txt, _smallFont) + 10f;
             list.Add(new ZoneSegment
             {
                 Id = "cpu",
                 Width = w,
-                OnLeftClick = OpenTaskManager,
-                Draw = (gfx, r, hov) =>
+                OnLeftClick = () => ToggleFlyout(ToolbarFlyoutKind.Performance, "cpu"),
+                Draw = (gfx, r, _) =>
                 {
-                    DrawCpuGlyph(gfx, r.X + 6f, r.Y + (r.Height - 12f) * 0.5f, hov ? accent : muted);
-                    float tx = r.X + 22f;
-                    float lblW = MeasureTextW(gfx, "CPU ", _smallFont);
-                    using (var mb = new SolidBrush(muted))
-                        gfx.DrawString("CPU ", _smallFont, mb, new RectangleF(tx, r.Y, lblW + 6f, r.Height), _leftFmt);
-                    using (var vb = new SolidBrush(valCol))
-                        gfx.DrawString(txt, _smallFont, vb, new RectangleF(tx + lblW, r.Y, r.Right - tx - lblW, r.Height), _leftFmt);
+                    DrawMiniArcGauge(gfx, r.X + 6f, r.Y + (r.Height - 13f) * 0.5f, 13f, s.CpuPct / 100f, ringCol);
+                    float tx = r.X + 23f;
+                    float lblW = MeasureTextW(g, "CPU ", _smallFont);
+                    using (var mb = new SolidBrush(muted)) gfx.DrawString("CPU ", _smallFont, mb, new RectangleF(tx, r.Y, lblW + 6f, r.Height), _leftFmt);
+                    using (var vb = new SolidBrush(s.CpuPct >= 65 ? ringCol : text)) gfx.DrawString(txt, _smallFont, vb, new RectangleF(tx + lblW, r.Y, r.Right - tx - lblW, r.Height), _leftFmt);
                 }
             });
         }
@@ -651,24 +763,21 @@ internal sealed unsafe class ToolbarOverlayForm : Form
         if (_cfg.ShowRamUsage)
         {
             string txt = $"{s.RamPct}%";
-            Color valCol = s.RamPct >= 88 ? Color.FromArgb(255, 248, 113, 113)
-                         : s.RamPct >= 72 ? Color.FromArgb(255, 251, 191, 36)
-                         : text;
-            float w = 22f + MeasureTextW(g, "RAM " + txt, _smallFont) + 10f;
+            Color ringCol = s.RamPct >= 88 ? Color.FromArgb(255, 248, 113, 113)
+                          : s.RamPct >= 72 ? Color.FromArgb(255, 251, 191, 36) : Color.FromArgb(255, 74, 222, 128);
+            float w = 24f + MeasureTextW(g, "RAM " + txt, _smallFont) + 10f;
             list.Add(new ZoneSegment
             {
                 Id = "ram",
                 Width = w,
-                OnLeftClick = OpenTaskManager,
-                Draw = (gfx, r, hov) =>
+                OnLeftClick = () => ToggleFlyout(ToolbarFlyoutKind.Performance, "ram"),
+                Draw = (gfx, r, _) =>
                 {
-                    DrawRamGlyph(gfx, r.X + 6f, r.Y + (r.Height - 12f) * 0.5f, hov ? accent : muted);
-                    float tx = r.X + 22f;
-                    float lblW = MeasureTextW(gfx, "RAM ", _smallFont);
-                    using (var mb = new SolidBrush(muted))
-                        gfx.DrawString("RAM ", _smallFont, mb, new RectangleF(tx, r.Y, lblW + 6f, r.Height), _leftFmt);
-                    using (var vb = new SolidBrush(valCol))
-                        gfx.DrawString(txt, _smallFont, vb, new RectangleF(tx + lblW, r.Y, r.Right - tx - lblW, r.Height), _leftFmt);
+                    DrawMiniArcGauge(gfx, r.X + 6f, r.Y + (r.Height - 13f) * 0.5f, 13f, s.RamPct / 100f, ringCol);
+                    float tx = r.X + 23f;
+                    float lblW = MeasureTextW(g, "RAM ", _smallFont);
+                    using (var mb = new SolidBrush(muted)) gfx.DrawString("RAM ", _smallFont, mb, new RectangleF(tx, r.Y, lblW + 6f, r.Height), _leftFmt);
+                    using (var vb = new SolidBrush(s.RamPct >= 72 ? ringCol : text)) gfx.DrawString(txt, _smallFont, vb, new RectangleF(tx + lblW, r.Y, r.Right - tx - lblW, r.Height), _leftFmt);
                 }
             });
         }
@@ -677,17 +786,19 @@ internal sealed unsafe class ToolbarOverlayForm : Form
         {
             string down = $"↓{ToolbarSystemMonitor.FormatSpeed(s.DownBytesPerSec)}";
             string up = $"↑{ToolbarSystemMonitor.FormatSpeed(s.UpBytesPerSec)}";
-            string full = $"{down}  {up}";
-            float w = MeasureTextW(g, full, _smallFont) + 16f;
+            float dw = MeasureTextW(g, down, _smallFont);
+            float uw = MeasureTextW(g, up, _smallFont);
             list.Add(new ZoneSegment
             {
                 Id = "net-speed",
-                Width = w,
-                OnLeftClick = ToolbarSystemMonitor.OpenNetworkSettings,
+                Width = dw + uw + 22f,
+                OnLeftClick = () => ToggleFlyout(ToolbarFlyoutKind.Performance, "net-speed"),
                 Draw = (gfx, r, _) =>
                 {
-                    using var mb = new SolidBrush(muted);
-                    gfx.DrawString(full, _smallFont, mb, new RectangleF(r.X + 7f, r.Y, r.Width - 14f, r.Height), _leftFmt);
+                    using (var db = new SolidBrush(accent))
+                        gfx.DrawString(down, _smallFont, db, new RectangleF(r.X + 7f, r.Y, dw + 6f, r.Height), _leftFmt);
+                    using (var ub = new SolidBrush(Color.FromArgb(225, 96, 165, 250)))
+                        gfx.DrawString(up, _smallFont, ub, new RectangleF(r.X + 13f + dw, r.Y, uw + 6f, r.Height), _leftFmt);
                 }
             });
         }
@@ -695,23 +806,27 @@ internal sealed unsafe class ToolbarOverlayForm : Form
         return list;
     }
 
-    private List<ZoneSegment> BuildCenterSegments(Graphics g, string clockStr, Color text, Color muted, Color accent, int barH)
+    private List<ZoneSegment> BuildCenterSegments(Graphics g, string clockStr, Color text, Color muted, Color accent)
     {
         var list = new List<ZoneSegment>();
         var s = _monitor.Current;
 
         if (_cfg.ShowDateTime)
         {
-            float w = MeasureTextW(g, clockStr, _boldFont) + 18f;
+            float w = MeasureTextW(g, clockStr, _boldFont) + 26f;
             list.Add(new ZoneSegment
             {
                 Id = "clock",
                 Width = w,
-                OnLeftClick = ToolbarSystemMonitor.OpenNotificationsAndCalendar,
+                OnLeftClick = () => ToggleFlyout(ToolbarFlyoutKind.Calendar, "clock"),
+                OnRightClick = ToolbarSystemMonitor.OpenNotificationsAndCalendar,
                 Draw = (gfx, r, _) =>
                 {
+                    // Subtle accent indicator dot before clock
+                    using (var dot = new SolidBrush(accent))
+                        gfx.FillEllipse(dot, r.X + 8f, r.Y + (r.Height - 5f) * 0.5f, 5f, 5f);
                     using var tb = new SolidBrush(text);
-                    gfx.DrawString(clockStr, _boldFont, tb, r, _centerFmt);
+                    gfx.DrawString(clockStr, _boldFont, tb, new RectangleF(r.X + 16f, r.Y, r.Width - 20f, r.Height), _leftFmt);
                 }
             });
         }
@@ -720,20 +835,24 @@ internal sealed unsafe class ToolbarOverlayForm : Form
         {
             bool hasTitle = !string.IsNullOrWhiteSpace(s.MediaTitle);
             string label = hasTitle ? s.MediaTitle : "Media";
-            if (label.Length > 26) label = label[..25] + "…";
-            float w = 24f + MeasureTextW(g, label, _smallFont) + 10f;
+            if (label.Length > 24) label = label[..23] + "…";
+            float w = 28f + MeasureTextW(g, label, _smallFont) + 12f;
             list.Add(new ZoneSegment
             {
                 Id = "media",
-                Width = Math.Min(w, 220f),
-                OnLeftClick = () => { ToolbarSystemMonitor.SendMediaPlayPause(); _lastTelemetryTick = 0; },
-                OnRightClick = () => { ToolbarSystemMonitor.SendMediaNext(); _lastTelemetryTick = 0; },
+                Width = Math.Min(w, 224f),
+                OnLeftClick = () => ToggleFlyout(ToolbarFlyoutKind.AudioMedia, "media"),
+                OnRightClick = () => { ToolbarSystemMonitor.SendMediaPlayPause(); _lastTelemetryTick = 0; },
                 Draw = (gfx, r, hov) =>
                 {
-                    Color iconCol = s.MediaPlaying ? accent : muted;
-                    DrawMediaGlyph(gfx, r.X + 7f, r.Y + (r.Height - 11f) * 0.5f, s.MediaPlaying, hov ? accent : iconCol);
+                    // Subtle inner capsule chip for media
+                    using (var mp = WonderTheme.RoundRect(r, MathF.Min(9f, r.Height * 0.45f)))
+                    using (var mb = new SolidBrush(Color.FromArgb(s.MediaPlaying ? 26 : 14, accent)))
+                        gfx.FillPath(mb, mp);
+
+                    DrawMediaEqGlyph(gfx, r.X + 8f, r.Y + (r.Height - 11f) * 0.5f, s.MediaPlaying, hov || s.MediaPlaying ? accent : muted);
                     using var tb = new SolidBrush(hasTitle ? text : muted);
-                    gfx.DrawString(label, _smallFont, tb, new RectangleF(r.X + 22f, r.Y, r.Width - 28f, r.Height), _leftFmt);
+                    gfx.DrawString(label, _smallFont, tb, new RectangleF(r.X + 24f, r.Y, r.Width - 30f, r.Height), _leftFmt);
                 }
             });
         }
@@ -741,7 +860,7 @@ internal sealed unsafe class ToolbarOverlayForm : Form
         return list;
     }
 
-    private List<ZoneSegment> BuildRightSegments(Graphics g, Color text, Color muted, Color accent, int barH)
+    private List<ZoneSegment> BuildRightSegments(Graphics g, Color text, Color muted, Color accent)
     {
         var list = new List<ZoneSegment>();
         var s = _monitor.Current;
@@ -752,10 +871,11 @@ internal sealed unsafe class ToolbarOverlayForm : Form
             {
                 Id = "network",
                 Width = 28f,
-                OnLeftClick = ToolbarSystemMonitor.OpenNetworkSettings,
+                OnLeftClick = () => ToggleFlyout(ToolbarFlyoutKind.QuickControls, "network"),
+                OnRightClick = ToolbarSystemMonitor.OpenNetworkSettings,
                 Draw = (gfx, r, hov) =>
                 {
-                    Color c = !s.NetConnected ? Color.FromArgb(220, 248, 113, 113) : (hov ? accent : text);
+                    Color c = !s.NetConnected ? Color.FromArgb(230, 248, 113, 113) : (hov ? accent : text);
                     DrawNetworkGlyph(gfx, r.X + (r.Width - 14f) * 0.5f, r.Y + (r.Height - 12f) * 0.5f, s.IsWifi, s.NetConnected, c);
                 }
             });
@@ -767,7 +887,8 @@ internal sealed unsafe class ToolbarOverlayForm : Form
             {
                 Id = "bluetooth",
                 Width = 26f,
-                OnLeftClick = ToolbarSystemMonitor.OpenBluetoothSettings,
+                OnLeftClick = () => ToggleFlyout(ToolbarFlyoutKind.QuickControls, "bluetooth"),
+                OnRightClick = ToolbarSystemMonitor.OpenBluetoothSettings,
                 Draw = (gfx, r, hov) =>
                 {
                     DrawBluetoothGlyph(gfx, r.X + (r.Width - 10f) * 0.5f, r.Y + (r.Height - 13f) * 0.5f, hov ? accent : muted);
@@ -778,20 +899,36 @@ internal sealed unsafe class ToolbarOverlayForm : Form
         if (_cfg.ShowVolume)
         {
             string volTxt = s.IsMuted ? "Mute" : $"{s.VolumePct}%";
-            float w = 24f + MeasureTextW(g, volTxt, _smallFont) + 8f;
+            float txtW = MeasureTextW(g, volTxt, _smallFont);
+            // Speaker + inline mini volume bar + percentage
+            float w = 23f + 26f + txtW + 12f;
             list.Add(new ZoneSegment
             {
                 Id = "volume",
                 Width = w,
                 SupportsVolumeWheel = true,
-                OnLeftClick = () => { _monitor.ToggleMute(); RenderAndCommit(force: true); },
-                OnRightClick = () => TryStart("ms-settings:sound", ""),
+                OnLeftClick = () => ToggleFlyout(ToolbarFlyoutKind.AudioMedia, "volume"),
+                OnRightClick = () => { _monitor.ToggleMute(); RenderAndCommit(force: true); },
                 Draw = (gfx, r, hov) =>
                 {
-                    Color ic = s.IsMuted ? Color.FromArgb(230, 248, 113, 113) : (hov ? accent : text);
+                    Color ic = s.IsMuted ? Color.FromArgb(235, 248, 113, 113) : (hov ? accent : text);
                     DrawVolumeGlyph(gfx, r.X + 6f, r.Y + (r.Height - 12f) * 0.5f, s.VolumePct, s.IsMuted, ic);
+
+                    // Inline mini volume progress bar
+                    var barR = new RectangleF(r.X + 23f, r.Y + (r.Height - 4.5f) * 0.5f, 24f, 4.5f);
+                    using (var bp = WonderTheme.RoundRect(barR, 2.2f))
+                    using (var bb = new SolidBrush(Color.FromArgb(46, 255, 255, 255)))
+                        gfx.FillPath(bb, bp);
+                    if (!s.IsMuted && s.VolumePct > 0)
+                    {
+                        float fw = MathF.Max(4f, barR.Width * Math.Clamp(s.VolumePct / 100f, 0f, 1f));
+                        using var fp = WonderTheme.RoundRect(new RectangleF(barR.X, barR.Y, fw, barR.Height), 2.2f);
+                        using var fb = new SolidBrush(accent);
+                        gfx.FillPath(fb, fp);
+                    }
+
                     using var tb = new SolidBrush(s.IsMuted ? muted : text);
-                    gfx.DrawString(volTxt, _smallFont, tb, new RectangleF(r.X + 23f, r.Y, r.Width - 26f, r.Height), _leftFmt);
+                    gfx.DrawString(volTxt, _smallFont, tb, new RectangleF(barR.Right + 5f, r.Y, txtW + 6f, r.Height), _leftFmt);
                 }
             });
         }
@@ -799,20 +936,19 @@ internal sealed unsafe class ToolbarOverlayForm : Form
         if (_cfg.ShowBattery && s.HasBattery)
         {
             string batTxt = $"{s.BatteryPct}%";
-            float w = 28f + MeasureTextW(g, batTxt, _smallFont) + 8f;
+            float w = 29f + MeasureTextW(g, batTxt, _smallFont) + 8f;
             list.Add(new ZoneSegment
             {
                 Id = "battery",
                 Width = w,
-                OnLeftClick = () => TryStart("ms-settings:powersleep", ""),
+                OnLeftClick = () => ToggleFlyout(ToolbarFlyoutKind.QuickControls, "battery"),
                 Draw = (gfx, r, hov) =>
                 {
                     Color fillCol = s.IsCharging ? accent
-                                  : s.BatteryPct <= 20 ? Color.FromArgb(255, 248, 113, 113)
-                                  : text;
+                                  : s.BatteryPct <= 20 ? Color.FromArgb(255, 248, 113, 113) : text;
                     DrawBatteryGlyph(gfx, r.X + 6f, r.Y + (r.Height - 11f) * 0.5f, s.BatteryPct, s.IsCharging, hov ? accent : text, fillCol);
                     using var tb = new SolidBrush(text);
-                    gfx.DrawString(batTxt, _smallFont, tb, new RectangleF(r.X + 27f, r.Y, r.Width - 30f, r.Height), _leftFmt);
+                    gfx.DrawString(batTxt, _smallFont, tb, new RectangleF(r.X + 28f, r.Y, r.Width - 30f, r.Height), _leftFmt);
                 }
             });
         }
@@ -823,11 +959,9 @@ internal sealed unsafe class ToolbarOverlayForm : Form
             {
                 Id = "quick-settings",
                 Width = 26f,
-                OnLeftClick = ToolbarSystemMonitor.OpenQuickSettings,
-                Draw = (gfx, r, hov) =>
-                {
-                    DrawQuickSettingsGlyph(gfx, r.X + (r.Width - 13f) * 0.5f, r.Y + (r.Height - 11f) * 0.5f, hov ? accent : muted);
-                }
+                OnLeftClick = () => ToggleFlyout(ToolbarFlyoutKind.QuickControls, "quick-settings"),
+                OnRightClick = ToolbarSystemMonitor.OpenQuickSettings,
+                Draw = (gfx, r, hov) => DrawQuickSettingsGlyph(gfx, r.X + (r.Width - 13f) * 0.5f, r.Y + (r.Height - 11f) * 0.5f, hov ? accent : muted)
             });
         }
 
@@ -837,11 +971,9 @@ internal sealed unsafe class ToolbarOverlayForm : Form
             {
                 Id = "notifications",
                 Width = 26f,
-                OnLeftClick = ToolbarSystemMonitor.OpenNotificationsAndCalendar,
-                Draw = (gfx, r, hov) =>
-                {
-                    DrawBellGlyph(gfx, r.X + (r.Width - 12f) * 0.5f, r.Y + (r.Height - 13f) * 0.5f, hov ? accent : muted);
-                }
+                OnLeftClick = () => ToggleFlyout(ToolbarFlyoutKind.Calendar, "notifications"),
+                OnRightClick = ToolbarSystemMonitor.OpenNotificationsAndCalendar,
+                Draw = (gfx, r, hov) => DrawBellGlyph(gfx, r.X + (r.Width - 12f) * 0.5f, r.Y + (r.Height - 13f) * 0.5f, hov ? accent : muted)
             });
         }
 
@@ -851,60 +983,47 @@ internal sealed unsafe class ToolbarOverlayForm : Form
             {
                 Id = "power",
                 Width = 28f,
-                OnLeftClick = () => TogglePowerPopup("power"),
-                Draw = (gfx, r, hov) =>
-                {
-                    Color c = hov ? Color.FromArgb(255, 248, 113, 113) : muted;
-                    DrawPowerGlyph(gfx, r.X + (r.Width - 12f) * 0.5f, r.Y + (r.Height - 12f) * 0.5f, c);
-                }
+                OnLeftClick = () => ToggleFlyout(ToolbarFlyoutKind.UserPower, "power"),
+                Draw = (gfx, r, hov) => DrawPowerGlyph(gfx, r.X + (r.Width - 12f) * 0.5f, r.Y + (r.Height - 12f) * 0.5f, hov ? Color.FromArgb(255, 248, 113, 113) : muted)
             });
         }
 
         return list;
     }
 
-    // ---- Crisp Vector Glyphs ----
+    // ---- Crisp Anti-Aliased Custom Module Glyphs ----
 
-    private static void DrawCpuGlyph(Graphics g, float x, float y, Color c)
+    private static void DrawMiniArcGauge(Graphics g, float x, float y, float d, float pct, Color col)
     {
-        using var pen = new Pen(c, 1.25f);
-        g.DrawRectangle(pen, x + 2.5f, y + 2.5f, 7f, 7f);
-        g.DrawLine(pen, x + 4.5f, y + 0.5f, x + 4.5f, y + 2.5f);
-        g.DrawLine(pen, x + 7.5f, y + 0.5f, x + 7.5f, y + 2.5f);
-        g.DrawLine(pen, x + 4.5f, y + 9.5f, x + 4.5f, y + 11.5f);
-        g.DrawLine(pen, x + 7.5f, y + 9.5f, x + 7.5f, y + 11.5f);
-        g.DrawLine(pen, x + 0.5f, y + 4.5f, x + 2.5f, y + 4.5f);
-        g.DrawLine(pen, x + 0.5f, y + 7.5f, x + 2.5f, y + 7.5f);
-        g.DrawLine(pen, x + 9.5f, y + 4.5f, x + 11.5f, y + 4.5f);
-        g.DrawLine(pen, x + 9.5f, y + 7.5f, x + 11.5f, y + 7.5f);
+        using var track = new Pen(Color.FromArgb(46, 255, 255, 255), 2.1f);
+        g.DrawEllipse(track, x + 1f, y + 1f, d - 2f, d - 2f);
+        float sweep = Math.Clamp(pct, 0.04f, 1f) * 360f;
+        using var arc = new Pen(col, 2.2f) { StartCap = LineCap.Round, EndCap = LineCap.Round };
+        g.DrawArc(arc, x + 1f, y + 1f, d - 2f, d - 2f, -90f, sweep);
     }
 
-    private static void DrawRamGlyph(Graphics g, float x, float y, Color c)
-    {
-        using var pen = new Pen(c, 1.25f);
-        g.DrawRectangle(pen, x + 0.8f, y + 2.5f, 10.4f, 6f);
-        g.DrawLine(pen, x + 3f, y + 8.5f, x + 3f, y + 11f);
-        g.DrawLine(pen, x + 6f, y + 8.5f, x + 6f, y + 11f);
-        g.DrawLine(pen, x + 9f, y + 8.5f, x + 9f, y + 11f);
-    }
-
-    private static void DrawMediaGlyph(Graphics g, float x, float y, bool playing, Color c)
+    private static void DrawMediaEqGlyph(Graphics g, float x, float y, bool playing, Color c)
     {
         using var br = new SolidBrush(c);
         if (playing)
         {
-            g.FillRectangle(br, x + 1.5f, y + 1f, 2.8f, 9f);
-            g.FillRectangle(br, x + 6.5f, y + 1f, 2.8f, 9f);
+            // Crisp 3-bar audio badge
+            using var p1 = WonderTheme.RoundRect(new RectangleF(x + 1f, y + 3.5f, 2.4f, 7.5f), 1.2f);
+            using var p2 = WonderTheme.RoundRect(new RectangleF(x + 4.8f, y + 1f, 2.4f, 10f), 1.2f);
+            using var p3 = WonderTheme.RoundRect(new RectangleF(x + 8.6f, y + 4.8f, 2.4f, 6.2f), 1.2f);
+            g.FillPath(br, p1);
+            g.FillPath(br, p2);
+            g.FillPath(br, p3);
         }
         else
         {
-            g.FillPolygon(br, [new PointF(x + 2f, y + 0.8f), new PointF(x + 10f, y + 5.5f), new PointF(x + 2f, y + 10.2f)]);
+            g.FillPolygon(br, [new PointF(x + 2f, y + 0.8f), new PointF(x + 10.5f, y + 5.5f), new PointF(x + 2f, y + 10.2f)]);
         }
     }
 
     private static void DrawNetworkGlyph(Graphics g, float x, float y, bool wifi, bool connected, Color c)
     {
-        using var pen = new Pen(c, 1.4f) { StartCap = LineCap.Round, EndCap = LineCap.Round };
+        using var pen = new Pen(c, 1.45f) { StartCap = LineCap.Round, EndCap = LineCap.Round };
         if (wifi)
         {
             g.DrawArc(pen, x + 0.5f, y + 1f, 13f, 13f, 225, 90);
@@ -924,32 +1043,15 @@ internal sealed unsafe class ToolbarOverlayForm : Form
 
     private static void DrawBluetoothGlyph(Graphics g, float x, float y, Color c)
     {
-        using var pen = new Pen(c, 1.3f) { StartCap = LineCap.Round, EndCap = LineCap.Round, LineJoin = LineJoin.Round };
+        using var pen = new Pen(c, 1.35f) { StartCap = LineCap.Round, EndCap = LineCap.Round, LineJoin = LineJoin.Round };
         float mx = x + 5f;
-        g.DrawLines(pen,
-        [
-            new PointF(x + 1.5f, y + 3.5f),
-            new PointF(x + 8.5f, y + 9.2f),
-            new PointF(mx, y + 12.2f),
-            new PointF(mx, y + 0.8f),
-            new PointF(x + 8.5f, y + 3.8f),
-            new PointF(x + 1.5f, y + 9.5f)
-        ]);
+        g.DrawLines(pen, [new PointF(x + 1.5f, y + 3.5f), new PointF(x + 8.5f, y + 9.2f), new PointF(mx, y + 12.2f), new PointF(mx, y + 0.8f), new PointF(x + 8.5f, y + 3.8f), new PointF(x + 1.5f, y + 9.5f)]);
     }
 
     private static void DrawVolumeGlyph(Graphics g, float x, float y, int pct, bool muted, Color c)
     {
         using var br = new SolidBrush(c);
-        g.FillPolygon(br,
-        [
-            new PointF(x + 0.5f, y + 4f),
-            new PointF(x + 3.5f, y + 4f),
-            new PointF(x + 7f, y + 1f),
-            new PointF(x + 7f, y + 11f),
-            new PointF(x + 3.5f, y + 8f),
-            new PointF(x + 0.5f, y + 8f)
-        ]);
-
+        g.FillPolygon(br, [new PointF(x + 0.5f, y + 4f), new PointF(x + 3.5f, y + 4f), new PointF(x + 7f, y + 1f), new PointF(x + 7f, y + 11f), new PointF(x + 3.5f, y + 8f), new PointF(x + 0.5f, y + 8f)]);
         using var pen = new Pen(c, 1.35f) { StartCap = LineCap.Round };
         if (muted || pct == 0)
         {
@@ -959,35 +1061,36 @@ internal sealed unsafe class ToolbarOverlayForm : Form
         else
         {
             g.DrawArc(pen, x + 6f, y + 3.2f, 4.5f, 5.6f, -45, 90);
-            if (pct >= 45)
-                g.DrawArc(pen, x + 6.5f, y + 1.2f, 7f, 9.6f, -48, 96);
+            if (pct >= 45) g.DrawArc(pen, x + 6.5f, y + 1.2f, 7f, 9.6f, -48, 96);
         }
     }
 
     private static void DrawBatteryGlyph(Graphics g, float x, float y, int pct, bool charging, Color outline, Color fill)
     {
-        using var pen = new Pen(outline, 1.25f);
-        g.DrawRectangle(pen, x + 0.5f, y + 1f, 15.5f, 9f);
+        using (var cap = WonderTheme.RoundRect(new RectangleF(x + 0.5f, y + 1f, 15.5f, 9f), 2.5f))
+        using (var pen = new Pen(outline, 1.25f))
+            g.DrawPath(pen, cap);
         using (var nub = new SolidBrush(outline))
             g.FillRectangle(nub, x + 16.5f, y + 3.6f, 2f, 3.8f);
 
         float fillW = Math.Clamp(pct / 100f, 0f, 1f) * 12.2f;
         if (fillW > 0.5f)
         {
+            using var fp = WonderTheme.RoundRect(new RectangleF(x + 2.1f, y + 2.6f, fillW, 5.8f), 1.4f);
             using var fb = new SolidBrush(fill);
-            g.FillRectangle(fb, x + 2.1f, y + 2.6f, fillW, 5.8f);
+            g.FillPath(fb, fp);
         }
 
         if (charging)
         {
-            using var bolt = new Pen(Color.FromArgb(245, 16, 18, 22), 1.4f);
+            using var bolt = new Pen(Color.FromArgb(245, 10, 14, 11), 1.4f);
             g.DrawLines(bolt, [new PointF(x + 9.2f, y + 2f), new PointF(x + 7.2f, y + 5.6f), new PointF(x + 9.6f, y + 5.6f), new PointF(x + 7.6f, y + 9f)]);
         }
     }
 
     private static void DrawQuickSettingsGlyph(Graphics g, float x, float y, Color c)
     {
-        using var pen = new Pen(c, 1.3f) { StartCap = LineCap.Round };
+        using var pen = new Pen(c, 1.35f) { StartCap = LineCap.Round };
         using var br = new SolidBrush(c);
         g.DrawLine(pen, x + 0.5f, y + 2.8f, x + 12.5f, y + 2.8f);
         g.FillEllipse(br, x + 2.5f, y + 0.8f, 4f, 4f);
@@ -997,7 +1100,7 @@ internal sealed unsafe class ToolbarOverlayForm : Form
 
     private static void DrawBellGlyph(Graphics g, float x, float y, Color c)
     {
-        using var pen = new Pen(c, 1.3f) { StartCap = LineCap.Round, LineJoin = LineJoin.Round };
+        using var pen = new Pen(c, 1.35f) { StartCap = LineCap.Round, LineJoin = LineJoin.Round };
         g.DrawArc(pen, x + 2f, y + 1f, 8f, 8f, 180, 180);
         g.DrawLine(pen, x + 2f, y + 5f, x + 1.2f, y + 9.5f);
         g.DrawLine(pen, x + 10f, y + 5f, x + 10.8f, y + 9.5f);
@@ -1018,56 +1121,56 @@ internal sealed unsafe class ToolbarOverlayForm : Form
     {
         base.OnMouseUp(e);
         var hit = _hits.FirstOrDefault(h => h.Bounds.Contains(e.Location));
-
         if (e.Button == MouseButtons.Left)
-        {
             hit?.OnLeftClick?.Invoke();
-        }
         else if (e.Button == MouseButtons.Right)
         {
-            if (hit?.OnRightClick != null)
-                hit.OnRightClick();
-            else
-                ShowContextMenu(e.Location);
+            if (hit?.OnRightClick != null) hit.OnRightClick();
+            else ShowContextMenu(e.Location);
         }
     }
 
     protected override void OnMouseWheel(MouseEventArgs e)
     {
         base.OnMouseWheel(e);
-        HandleWheel(e.Location, e.Delta);
-    }
-
-    private void HandleWheel(Point localPt, int delta)
-    {
-        var hit = _hits.FirstOrDefault(h => h.Bounds.Contains(localPt));
+        var hit = _hits.FirstOrDefault(h => h.Bounds.Contains(e.Location));
         if (hit is { SupportsVolumeWheel: true })
         {
-            _monitor.AdjustVolume(delta > 0 ? 4 : -4);
+            _monitor.AdjustVolume(e.Delta > 0 ? 4 : -4);
             RenderAndCommit(force: true);
         }
     }
 
-    private void TogglePowerPopup(string anchorId)
+    private void ToggleFlyout(ToolbarFlyoutKind kind, string anchorId)
     {
-        if (_powerPopup != null && !_powerPopup.IsDisposed)
+        if (_activeFlyout != null && !_activeFlyout.IsDisposed)
         {
-            _powerPopup.Close();
-            return;
+            bool same = _activeFlyout.Kind == kind;
+            _activeFlyout.Close();
+            if (same) return;
         }
 
         var hit = _hits.FirstOrDefault(h => h.Id == anchorId);
-        int ax = hit != null ? Left + (int)(hit.Bounds.X + hit.Bounds.Width * 0.5f) : Left + Width - 80;
-        int ay = IsBottom ? Top + (hit != null ? (int)hit.Bounds.Top : 0) : Top + (hit != null ? (int)hit.Bounds.Bottom : _surfH);
+        int ax = hit != null ? Left + (int)(hit.Bounds.X + hit.Bounds.Width * 0.5f) : Left + Width / 2;
+        int ay = IsBottom
+            ? Top + (hit != null ? (int)hit.Bounds.Top - 6 : 0)
+            : Top + (hit != null ? (int)hit.Bounds.Bottom + 6 : _surfH);
 
         _popupOpen = true;
-        _powerPopup = new ToolbarPowerPopup(_cfg, new Point(ax, ay), openUpward: IsBottom, onClosed: () =>
-        {
-            _popupOpen = false;
-            _powerPopup = null;
-        });
-        _powerPopup.Show();
-        _powerPopup.Activate();
+        _activeFlyout = new ToolbarFlyoutForm(
+            _cfg,
+            _monitor,
+            kind,
+            new Point(ax, ay),
+            openUpward: IsBottom,
+            onStateChanged: () => RenderAndCommit(force: true),
+            onClosed: () =>
+            {
+                _popupOpen = false;
+                _activeFlyout = null;
+                WakeAnimator();
+            });
+        _activeFlyout.Show();
     }
 
     private void ShowContextMenu(Point localPt)
@@ -1075,32 +1178,21 @@ internal sealed unsafe class ToolbarOverlayForm : Form
         var menu = new ContextMenuStrip { Renderer = new DarkMenuRenderer(), ShowImageMargin = false };
         menu.Items.Add("Fancy Toolbar Settings...", null, (_, _) => _onOpenSettings());
         menu.Items.Add(new ToolStripSeparator());
-        menu.Items.Add("Task Manager", null, (_, _) => OpenTaskManager());
-        menu.Items.Add("Quick Settings (Win+A)", null, (_, _) => ToolbarSystemMonitor.OpenQuickSettings());
-        menu.Items.Add("Power & User Menu...", null, (_, _) => TogglePowerPopup("power"));
+        menu.Items.Add("System Telemetry", null, (_, _) => ToggleFlyout(ToolbarFlyoutKind.Performance, "cpu"));
+        menu.Items.Add("Quick Controls", null, (_, _) => ToggleFlyout(ToolbarFlyoutKind.QuickControls, "quick-settings"));
+        menu.Items.Add("Power & User Menu", null, (_, _) => ToggleFlyout(ToolbarFlyoutKind.UserPower, "power"));
 
         _popupOpen = true;
-        menu.Closed += (_, _) =>
-        {
-            _popupOpen = false;
-            menu.Dispose();
-        };
+        menu.Closed += (_, _) => { _popupOpen = false; menu.Dispose(); WakeAnimator(); };
         menu.Show(this, localPt);
     }
 
-    private static void OpenTaskManager() => TryStart("taskmgr.exe", "");
-
     private static void OpenTaskView()
     {
-        keybd_event(0x5B /* LWin */, 0, 0, UIntPtr.Zero);
-        keybd_event(0x09 /* Tab */, 0, 0, UIntPtr.Zero);
+        keybd_event(0x5B, 0, 0, UIntPtr.Zero);
+        keybd_event(0x09, 0, 0, UIntPtr.Zero);
         keybd_event(0x09, 0, 0x0002, UIntPtr.Zero);
         keybd_event(0x5B, 0, 0x0002, UIntPtr.Zero);
-    }
-
-    private static void TryStart(string file, string args)
-    {
-        try { Process.Start(new ProcessStartInfo(file, args) { UseShellExecute = true }); } catch { }
     }
 
     // ---- Surface & Win32 ----
@@ -1157,10 +1249,15 @@ internal sealed unsafe class ToolbarOverlayForm : Form
     {
         if (disposing)
         {
-            _tickTimer.Stop();
-            _tickTimer.Dispose();
-            try { _powerPopup?.Close(); } catch { }
-            _powerPopup?.Dispose();
+            _idleTimer.Stop();
+            _idleTimer.Dispose();
+            _animCts.Cancel();
+            _animWake.Set();
+            try { _vsyncThread?.Join(150); } catch { }
+            _animCts.Dispose();
+            _animWake.Dispose();
+            try { _activeFlyout?.Close(); } catch { }
+            _activeFlyout?.Dispose();
             _textFont?.Dispose();
             _boldFont?.Dispose();
             _smallFont?.Dispose();
@@ -1171,6 +1268,7 @@ internal sealed unsafe class ToolbarOverlayForm : Form
         base.Dispose(disposing);
     }
 
+    [DllImport("dwmapi.dll")] private static extern int DwmFlush();
     [DllImport("user32.dll")] private static extern void keybd_event(byte bVk, byte bScan, uint dwFlags, UIntPtr dwExtraInfo);
 
     private sealed class DarkMenuRenderer : ToolStripProfessionalRenderer
@@ -1185,11 +1283,11 @@ internal sealed unsafe class ToolbarOverlayForm : Form
 
     private sealed class DarkColorTable : ProfessionalColorTable
     {
-        public override Color ToolStripDropDownBackground => Color.FromArgb(20, 24, 28);
-        public override Color MenuBorder => Color.FromArgb(52, 60, 72);
-        public override Color MenuItemSelected => Color.FromArgb(40, 56, 48);
+        public override Color ToolStripDropDownBackground => Color.FromArgb(14, 19, 16);
+        public override Color MenuBorder => Color.FromArgb(59, 255, 83);
+        public override Color MenuItemSelected => Color.FromArgb(26, 52, 34);
         public override Color MenuItemBorder => Color.FromArgb(59, 255, 83);
-        public override Color SeparatorDark => Color.FromArgb(48, 56, 66);
-        public override Color SeparatorLight => Color.FromArgb(48, 56, 66);
+        public override Color SeparatorDark => Color.FromArgb(36, 52, 42);
+        public override Color SeparatorLight => Color.FromArgb(36, 52, 42);
     }
 }

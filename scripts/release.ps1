@@ -71,8 +71,8 @@ $addons = @(
     @{ Proj = "Addons\WonderGameMode\WonderGameMode.csproj";     Dll = "WonderGameMode.dll";   Wwa = "GameMode.wwa";     Id = "wonder-gamemode";   Name = "Game Mode";         Desc = "Universal Game Mode that pauses selected widgets while gaming." },
     @{ Proj = "Addons\WonderDiscordRpc\WonderDiscordRpc.csproj"; Dll = "WonderDiscordRpc.dll"; Wwa = "DiscordRPC.wwa";   Id = "wonder-discordrpc"; Name = "Discord RPC";       Desc = "Customizable Discord Rich Presence status changer with live preview." },
     @{ Proj = "Addons\WonderWallpaper\WonderWallpaper.csproj";   Dll = "WonderWallpaper.dll";  Wwa = "Wallpaper.wwa";    Id = "wonder-wallpaper";  Name = "Live Wallpaper";    Desc = "Lightweight hardware-accelerated video desktop wallpaper that pauses when covered." },
-    @{ Proj = "Addons\WonderDock\WonderDock.csproj";             Dll = "WonderDock.dll";       Wwa = "Dock.wwa";         Id = "wonder-dock";       Name = "Dock";              Desc = "Seelen-inspired floating glass dock with macOS wave magnification and auto-hide." },
-    @{ Proj = "Addons\WonderToolbar\WonderToolbar.csproj";       Dll = "WonderToolbar.dll";    Wwa = "FancyToolbar.wwa"; Id = "wonder-toolbar";    Name = "Fancy Toolbar";     Desc = "Seelen-inspired 3-zone status bar with zero-WMI telemetry, scroll volume, and power menu." }
+    @{ Proj = "Addons\WonderDock\WonderDock.csproj";             Dll = "WonderDock.dll";       Wwa = "Dock.wwa";         Id = "wonder-dock";       Name = "Dock";              Desc = "Floating glass dock with macOS wave magnification, custom Start menu, and auto-hide." },
+    @{ Proj = "Addons\WonderToolbar\WonderToolbar.csproj";       Dll = "WonderToolbar.dll";    Wwa = "FancyToolbar.wwa"; Id = "wonder-toolbar";    Name = "Fancy Toolbar";     Desc = "Modular 3-zone status bar with custom telemetry & calendar flyouts, audio controls, and power menu." }
 )
 
 # Remove legacy standalone Equalizer.wwa if present

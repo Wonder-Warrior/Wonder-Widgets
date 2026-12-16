@@ -9,15 +9,15 @@ public sealed class WonderDockAddon : IWidgetAddon
 {
     public string Id => "wonder-dock";
     public string Name => "Dock";
-    public string Description => "Seelen-inspired floating glass dock with macOS parabolic wave magnification, icon pop-up lift, launch bounce, and smart edge auto-hide.";
-    public string Version => "1.0";
+    public string Description => "Floating glass dock with macOS parabolic wave magnification, icon pop-up lift, custom Start menu, launch bounce, and smart edge auto-hide.";
+    public string Version => "1.1";
     public string IconGlyph => "▤";
     public bool EnabledByDefault => false;
     public bool IsRunning => _overlay != null && !_overlay.IsDisposed;
 
     private IWidgetHost? _host;
     private string _cfgPath = "";
-    private WonderDockConfig _cfg = DockPresets.All["Seelen Glass"]();
+    private WonderDockConfig _cfg = DockPresets.All["Wonder Emerald"]();
     private DockWindowTracker? _tracker;
     private DockOverlayForm? _overlay;
 
@@ -84,7 +84,7 @@ public sealed class WonderDockAddon : IWidgetAddon
     public void ResetDefaults()
     {
         var keepPins = _cfg.PinnedApps;
-        _cfg = DockPresets.All["Seelen Glass"]();
+        _cfg = DockPresets.All["Wonder Emerald"]();
         _cfg.PinnedApps = keepPins;
         _cfg.ImportedTaskbarPins = true;
         SaveAndApply();
@@ -258,20 +258,25 @@ public sealed class WonderDockAddon : IWidgetAddon
 
             var tStart = new WonderToggle("Start Button", _cfg.ShowStartButton, colW) { Location = new Point(padX, sy) };
             tStart.Toggled += v => { _cfg.ShowStartButton = v; SaveAndApply(); };
-            var tRun = new WonderToggle("Running Apps", _cfg.ShowRunningApps, colW) { Location = new Point(padX + colStep, sy) };
+            var tCustomStart = new WonderToggle("Custom Start Menu", _cfg.UseCustomStartMenu, colW) { Location = new Point(padX + colStep, sy) };
+            tCustomStart.Toggled += v => { _cfg.UseCustomStartMenu = v; SaveAndApply(); };
+            var tRun = new WonderToggle("Running Apps", _cfg.ShowRunningApps, colW) { Location = new Point(padX + colStep * 2, sy) };
             tRun.Toggled += v => { _cfg.ShowRunningApps = v; SaveAndApply(); };
-            var tTip = new WonderToggle("Hover Tooltips", _cfg.ShowTooltips, colW) { Location = new Point(padX + colStep * 2, sy) };
-            tTip.Toggled += v => { _cfg.ShowTooltips = v; SaveAndApply(); };
-            sCtrls.AddRange([tStart, tRun, tTip]);
+            sCtrls.AddRange([tStart, tCustomStart, tRun]);
             sy += 36;
 
-            var tDots = new WonderToggle("Running Dots", _cfg.ShowRunningDots, colW) { Location = new Point(padX, sy) };
+            var tTip = new WonderToggle("Hover Tooltips", _cfg.ShowTooltips, colW) { Location = new Point(padX, sy) };
+            tTip.Toggled += v => { _cfg.ShowTooltips = v; SaveAndApply(); };
+            var tDots = new WonderToggle("Running Dots", _cfg.ShowRunningDots, colW) { Location = new Point(padX + colStep, sy) };
             tDots.Toggled += v => { _cfg.ShowRunningDots = v; SaveAndApply(); };
-            var tCnt = new WonderToggle("Instance Counter", _cfg.ShowInstanceCounter, colW) { Location = new Point(padX + colStep, sy) };
+            var tCnt = new WonderToggle("Instance Counter", _cfg.ShowInstanceCounter, colW) { Location = new Point(padX + colStep * 2, sy) };
             tCnt.Toggled += v => { _cfg.ShowInstanceCounter = v; SaveAndApply(); };
-            var tSep = new WonderToggle("Divider Line", _cfg.SeparateRunningApps, colW) { Location = new Point(padX + colStep * 2, sy) };
+            sCtrls.AddRange([tTip, tDots, tCnt]);
+            sy += 36;
+
+            var tSep = new WonderToggle("Divider Between Pinned & Running Apps", _cfg.SeparateRunningApps, innerW) { Location = new Point(padX, sy) };
             tSep.Toggled += v => { _cfg.SeparateRunningApps = v; SaveAndApply(); };
-            sCtrls.AddRange([tDots, tCnt, tSep]);
+            sCtrls.Add(tSep);
             sy += 40;
 
             sCtrls.Add(MakeFieldLabel("Icon Color Filter", padX, sy));
@@ -440,10 +445,10 @@ public sealed class WonderDockAddon : IWidgetAddon
         try
         {
             if (File.Exists(_cfgPath))
-                _cfg = JsonSerializer.Deserialize<WonderDockConfig>(File.ReadAllText(_cfgPath)) ?? DockPresets.All["Seelen Glass"]();
+                _cfg = JsonSerializer.Deserialize<WonderDockConfig>(File.ReadAllText(_cfgPath)) ?? DockPresets.All["Wonder Emerald"]();
             _cfg.PinnedApps ??= [];
         }
-        catch { _cfg = DockPresets.All["Seelen Glass"](); }
+        catch { _cfg = DockPresets.All["Wonder Emerald"](); }
     }
 
     private void SaveConfig()

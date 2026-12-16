@@ -9,8 +9,8 @@ public sealed class WonderToolbarAddon : IWidgetAddon
 {
     public string Id => "wonder-toolbar";
     public string Name => "Fancy Toolbar";
-    public string Description => "Seelen-inspired 3-zone top or bottom status bar with zero-WMI CPU/RAM/network telemetry, scroll volume, media pill, and user power menu.";
-    public string Version => "1.0";
+    public string Description => "Modular 3-zone top or bottom status bar with custom telemetry & calendar flyouts, inline audio/media controls, smooth VSync glass UI, and power menu.";
+    public string Version => "1.1";
     public string IconGlyph => "▬";
     public bool EnabledByDefault => false;
     public bool IsRunning => _overlay != null && !_overlay.IsDisposed;
@@ -27,7 +27,7 @@ public sealed class WonderToolbarAddon : IWidgetAddon
 
     private IWidgetHost? _host;
     private string _cfgPath = "";
-    private WonderToolbarConfig _cfg = ToolbarPresets.All["Seelen Dark Glass"]();
+    private WonderToolbarConfig _cfg = ToolbarPresets.All["Wonder Emerald"]();
     private ToolbarSystemMonitor? _monitor;
     private ToolbarOverlayForm? _overlay;
 
@@ -71,7 +71,7 @@ public sealed class WonderToolbarAddon : IWidgetAddon
 
     public void ResetDefaults()
     {
-        _cfg = ToolbarPresets.All["Seelen Dark Glass"]();
+        _cfg = ToolbarPresets.All["Wonder Emerald"]();
         SaveAndApply();
     }
 
@@ -341,9 +341,9 @@ public sealed class WonderToolbarAddon : IWidgetAddon
         try
         {
             if (File.Exists(_cfgPath))
-                _cfg = JsonSerializer.Deserialize<WonderToolbarConfig>(File.ReadAllText(_cfgPath)) ?? ToolbarPresets.All["Seelen Dark Glass"]();
+                _cfg = JsonSerializer.Deserialize<WonderToolbarConfig>(File.ReadAllText(_cfgPath)) ?? ToolbarPresets.All["Wonder Emerald"]();
         }
-        catch { _cfg = ToolbarPresets.All["Seelen Dark Glass"](); }
+        catch { _cfg = ToolbarPresets.All["Wonder Emerald"](); }
     }
 
     private void SaveConfig()

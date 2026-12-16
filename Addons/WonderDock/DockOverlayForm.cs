@@ -4,15 +4,16 @@ using System.Drawing.Drawing2D;
 using System.Drawing.Imaging;
 using System.Drawing.Text;
 using System.Runtime.InteropServices;
+using System.Text;
 using System.Windows.Forms;
 using WonderWidgets.SDK;
 
 namespace WonderDockAddon;
 
 /// <summary>
-/// Interactive per-pixel alpha layered Dock overlay with macOS parabolic wave magnification,
-/// pop-up lift, click launch bounce, floating hover tooltips, running dots, instance counters,
-/// and smooth edge auto-hide.
+/// Interactive per-pixel alpha layered Dock overlay with DWM VSync-locked critically-damped
+/// macOS wave spring physics, pop-up lift, click launch bounce, custom Start Menu,
+/// dirty-rect partial layered uploads, and smooth edge auto-hide.
 /// </summary>
 internal sealed unsafe class DockOverlayForm : Form
 {
@@ -29,8 +30,18 @@ internal sealed unsafe class DockOverlayForm : Form
     private Bitmap? _surfaceBmp;
     private Graphics? _surfaceGfx;
     private int _surfW, _surfH;
+    private bool _fullSurfaceInitialized;
+    private Rectangle _prevDirtyRect;
 
-    private readonly System.Windows.Forms.Timer _tickTimer;
+    // VSync animation thread (0% CPU when idle via ManualResetEventSlim, monitor refresh rate when active)
+    private readonly ManualResetEventSlim _animWake = new(false);
+    private readonly CancellationTokenSource _animCts = new();
+    private Thread? _vsyncThread;
+    private int _frameQueued;
+
+    // Low-frequency idle watcher & off-thread window poll trigger
+    private readonly System.Windows.Forms.Timer _idleTimer;
+    private int _pollBusy;
     private long _lastFrameTs = Stopwatch.GetTimestamp();
     private long _lastWindowPollTick;
     private long _lastOverlapPollTick;
@@ -38,21 +49,26 @@ internal sealed unsafe class DockOverlayForm : Form
     private long _hoverLeaveTick;
 
     private float _revealProgress = 1f;
+    private float _revealVel;
     private bool _wantVisible = true;
-    private bool _overlappedByWindow;
+    private volatile bool _overlappedByWindow;
     private bool _cursorInDock;
     private bool _menuOpen;
-    private Point _lastCursorLocal;
+    private DockStartMenuForm? _startMenu;
+
+    private float _smoothCursorAxis;
+    private bool _hasSmoothCursor;
     private int _hoveredIndex = -1;
     private float _tooltipAlpha;
     private string _tooltipText = "";
-    private float _tooltipX, _tooltipY;
+    private float _tooltipX, _tooltipXVel, _tooltipY;
+    private bool _hasTooltipPos;
     private RectangleF _pillBounds;
 
     private readonly Font _tooltipFont = new("Segoe UI Semibold", 12f, FontStyle.Regular, GraphicsUnit.Pixel);
     private readonly Font _badgeFont = new("Segoe UI", 9.5f, FontStyle.Bold, GraphicsUnit.Pixel);
     private readonly StringFormat _centerFmt = new() { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center, FormatFlags = StringFormatFlags.NoWrap };
-    private ImageAttributes? _filterAttr;
+    private ImageAttributes? _iconAttr;
     private string _filterKey = "";
     private string _lastIdleRenderKey = "";
 
@@ -74,8 +90,8 @@ internal sealed unsafe class DockOverlayForm : Form
         ShowInTaskbar = false;
         StartPosition = FormStartPosition.Manual;
 
-        _tickTimer = new System.Windows.Forms.Timer { Interval = 16 };
-        _tickTimer.Tick += OnTick;
+        _idleTimer = new System.Windows.Forms.Timer { Interval = 160 };
+        _idleTimer.Tick += OnIdleTick;
     }
 
     protected override CreateParams CreateParams
@@ -95,12 +111,14 @@ internal sealed unsafe class DockOverlayForm : Form
         base.OnShown(e);
         _tracker.SetWindowsTaskbarHidden(_cfg.HideWindowsTaskbar);
         RebuildSurfaceBounds();
-        RefreshItemsFromWindows();
+        ApplyWindowSnapshot(_tracker.SnapshotRunningWindows(Handle));
         _wantVisible = _cfg.HideMode != "Always";
         _revealProgress = _wantVisible ? 1f : 0f;
+        _revealVel = 0f;
         _lastFrameTs = Stopwatch.GetTimestamp();
-        RenderAndCommit(force: true);
-        _tickTimer.Start();
+        RenderAndCommit(forceFull: true);
+        StartVsyncLoop();
+        _idleTimer.Start();
     }
 
     public void UpdateConfig(WonderDockConfig cfg)
@@ -110,11 +128,75 @@ internal sealed unsafe class DockOverlayForm : Form
         _lastIdleRenderKey = "";
         _tracker.SetWindowsTaskbarHidden(_cfg.HideWindowsTaskbar);
         RebuildSurfaceBounds();
-        RefreshItemsFromWindows();
-        if (_cfg.HideMode == "Never")
-            _wantVisible = true;
-        RenderAndCommit(force: true);
-        if (_tickTimer.Interval != 16) _tickTimer.Interval = 16;
+        ApplyWindowSnapshot(_tracker.SnapshotRunningWindows(IsHandleCreated ? Handle : IntPtr.Zero));
+        if (_cfg.HideMode == "Never") _wantVisible = true;
+        RenderAndCommit(forceFull: true);
+        WakeAnimator();
+    }
+
+    private void StartVsyncLoop()
+    {
+        _vsyncThread = new Thread(() =>
+        {
+            var token = _animCts.Token;
+            while (!token.IsCancellationRequested)
+            {
+                try { _animWake.Wait(token); }
+                catch (OperationCanceledException) { break; }
+
+                if (token.IsCancellationRequested) break;
+                DwmFlush();
+
+                if (Interlocked.CompareExchange(ref _frameQueued, 1, 0) == 0)
+                {
+                    try
+                    {
+                        if (!IsDisposed && IsHandleCreated)
+                            BeginInvoke(StepVsyncFrame);
+                        else
+                            Interlocked.Exchange(ref _frameQueued, 0);
+                    }
+                    catch
+                    {
+                        Interlocked.Exchange(ref _frameQueued, 0);
+                        break;
+                    }
+                }
+            }
+        })
+        {
+            IsBackground = true,
+            Priority = ThreadPriority.AboveNormal,
+            Name = "WonderDock.VSync"
+        };
+        _vsyncThread.Start();
+    }
+
+    private void WakeAnimator()
+    {
+        if (!IsDisposed && !_animWake.IsSet)
+        {
+            _lastFrameTs = Stopwatch.GetTimestamp();
+            _animWake.Set();
+        }
+    }
+
+    protected override void OnMouseEnter(EventArgs e)
+    {
+        base.OnMouseEnter(e);
+        WakeAnimator();
+    }
+
+    protected override void OnMouseMove(MouseEventArgs e)
+    {
+        base.OnMouseMove(e);
+        WakeAnimator();
+    }
+
+    protected override void OnMouseLeave(EventArgs e)
+    {
+        base.OnMouseLeave(e);
+        WakeAnimator();
     }
 
     private bool IsVertical => _cfg.Position is "Left" or "Right";
@@ -127,13 +209,13 @@ internal sealed unsafe class DockOverlayForm : Form
         int lift = _cfg.EnableMagnification ? Math.Clamp(_cfg.PopLiftPx, 0, 32) : 0;
         int pad = Math.Clamp(_cfg.Padding, 4, 20);
         int margin = Math.Clamp(_cfg.EdgeMargin, 0, 32);
-        int depth = margin + pad * 2 + zoomSz + lift + 42; // extra headroom for pop-up + tooltip
+        int depth = margin + pad * 2 + zoomSz + lift + 46;
 
         return _cfg.Position switch
         {
             "Top"   => new Rectangle(scr.Left, scr.Top, scr.Width, Math.Min(scr.Height / 2, depth)),
-            "Left"  => new Rectangle(scr.Left, scr.Top, Math.Min(scr.Width / 2, depth + 60), scr.Height),
-            "Right" => new Rectangle(scr.Right - Math.Min(scr.Width / 2, depth + 60), scr.Top, Math.Min(scr.Width / 2, depth + 60), scr.Height),
+            "Left"  => new Rectangle(scr.Left, scr.Top, Math.Min(scr.Width / 2, depth + 64), scr.Height),
+            "Right" => new Rectangle(scr.Right - Math.Min(scr.Width / 2, depth + 64), scr.Top, Math.Min(scr.Width / 2, depth + 64), scr.Height),
             _       => new Rectangle(scr.Left, scr.Bottom - Math.Min(scr.Height / 2, depth), scr.Width, Math.Min(scr.Height / 2, depth))
         };
     }
@@ -168,16 +250,58 @@ internal sealed unsafe class DockOverlayForm : Form
     {
         var b = GetOverlayBounds();
         if (b.Width != _surfW || b.Height != _surfH || _surfaceGfx == null)
+        {
             CreateSurface(b.Width, b.Height);
+            _fullSurfaceInitialized = false;
+            _prevDirtyRect = new Rectangle(0, 0, _surfW, _surfH);
+        }
         Location = b.Location;
         Size = b.Size;
         if (IsHandleCreated)
             Win32.SetWindowPos(Handle, Win32.HWND_TOPMOST, b.X, b.Y, b.Width, b.Height, Win32.SWP_NOACTIVATE | Win32.SWP_SHOWWINDOW);
     }
 
-    private void RefreshItemsFromWindows()
+    private void QueueBackgroundPoll(long nowTick)
     {
-        var running = _tracker.SnapshotRunningWindows(IsHandleCreated ? Handle : IntPtr.Zero);
+        bool needWins = nowTick - _lastWindowPollTick >= 650;
+        bool needOverlap = _cfg.HideMode == "OnOverlap" && nowTick - _lastOverlapPollTick >= 550;
+        if (!needWins && !needOverlap) return;
+        if (Interlocked.CompareExchange(ref _pollBusy, 1, 0) != 0) return;
+
+        if (needWins) _lastWindowPollTick = nowTick;
+        if (needOverlap) _lastOverlapPollTick = nowTick;
+        IntPtr selfHwnd = IsHandleCreated ? Handle : IntPtr.Zero;
+        Rectangle overlapBand = needOverlap ? GetOverlapCheckBand() : Rectangle.Empty;
+
+        ThreadPool.QueueUserWorkItem(_ =>
+        {
+            try
+            {
+                List<DockWindowTracker.RunningWindowInfo>? wins = needWins ? _tracker.SnapshotRunningWindows(selfHwnd) : null;
+                bool? overlap = needOverlap ? _tracker.IsAnyWindowOverlappingEdge(selfHwnd, overlapBand) : null;
+
+                if (!IsDisposed && IsHandleCreated)
+                {
+                    BeginInvoke(() =>
+                    {
+                        if (IsDisposed) return;
+                        if (overlap.HasValue) _overlappedByWindow = overlap.Value;
+                        if (wins != null) ApplyWindowSnapshot(wins);
+                        if (!_animWake.IsSet)
+                            RenderAndCommit(forceFull: false);
+                    });
+                }
+            }
+            catch { }
+            finally
+            {
+                Interlocked.Exchange(ref _pollBusy, 0);
+            }
+        });
+    }
+
+    private void ApplyWindowSnapshot(List<DockWindowTracker.RunningWindowInfo> running)
+    {
         var byProc = new Dictionary<string, List<DockWindowTracker.RunningWindowInfo>>(StringComparer.OrdinalIgnoreCase);
         foreach (var w in running)
         {
@@ -206,7 +330,6 @@ internal sealed unsafe class DockOverlayForm : Form
             return created;
         }
 
-        // 1. Start Menu button
         if (_cfg.ShowStartButton)
         {
             var start = ReuseOrCreate("__start__", DockEntryKind.StartButton);
@@ -218,7 +341,6 @@ internal sealed unsafe class DockOverlayForm : Form
             nextItems.Add(start);
         }
 
-        // 2. Pinned Apps
         foreach (var pin in _cfg.PinnedApps)
         {
             string key = $"pin:{pin.TargetPath}|{pin.Name}";
@@ -249,7 +371,6 @@ internal sealed unsafe class DockOverlayForm : Form
             nextItems.Add(item);
         }
 
-        // 3. Running Unpinned Apps (temporal items)
         if (_cfg.ShowRunningApps)
         {
             var tempApps = new List<DockItemModel>();
@@ -282,7 +403,6 @@ internal sealed unsafe class DockOverlayForm : Form
         _items.Clear();
         _items.AddRange(nextItems);
 
-        // Trim stale keys from animation cache
         if (_itemByKey.Count > _items.Count + 24)
         {
             var activeKeys = new HashSet<string>(_items.Select(x => x.Key), StringComparer.OrdinalIgnoreCase);
@@ -303,97 +423,120 @@ internal sealed unsafe class DockOverlayForm : Form
         return title.Length > 24 ? title[..24] + "…" : title;
     }
 
-    private void OnTick(object? sender, EventArgs e)
+    private void OnIdleTick(object? sender, EventArgs e)
     {
+        if (IsDisposed || !IsHandleCreated) return;
+        long nowTick = Environment.TickCount64;
+        QueueBackgroundPoll(nowTick);
+
+        Point cursorScreen = Cursor.Position;
+        Point local = new(cursorScreen.X - Left, cursorScreen.Y - Top);
+        bool inEdge = GetEdgeTriggerRect().Contains(cursorScreen);
+        RectangleF hoverZone = _pillBounds.IsEmpty ? RectangleF.Empty : RectangleF.Inflate(_pillBounds, 18f, 30f);
+        bool overDockNow = _revealProgress > 0.25f && hoverZone.Contains(local);
+
+        EvaluateAutoHide(nowTick, inEdge, overDockNow || _menuOpen);
+
+        float targetReveal = _wantVisible ? 1f : 0f;
+        bool needSlide = MathF.Abs(targetReveal - _revealProgress) > 0.002f;
+        if (overDockNow || inEdge || needSlide)
+            WakeAnimator();
+
+        int nextIdleMs = (_revealProgress <= 0.002f && _cfg.HideMode != "Never") ? 70 : 180;
+        if (_idleTimer.Interval != nextIdleMs)
+            _idleTimer.Interval = nextIdleMs;
+    }
+
+    private void EvaluateAutoHide(long nowTick, bool inEdge, bool cursorInDock)
+    {
+        _cursorInDock = cursorInDock;
+        if (_cfg.HideMode == "Never")
+        {
+            _wantVisible = true;
+            return;
+        }
+
+        bool shouldAutoHide = _cfg.HideMode == "Always" || _overlappedByWindow;
+        if (!shouldAutoHide || _cursorInDock)
+        {
+            _wantVisible = true;
+            _edgeEnterTick = 0;
+            _hoverLeaveTick = 0;
+            return;
+        }
+
+        if (inEdge)
+        {
+            if (_edgeEnterTick == 0) _edgeEnterTick = nowTick;
+            if (nowTick - _edgeEnterTick >= Math.Clamp(_cfg.DelayToShowMs, 0, 1000))
+            {
+                _wantVisible = true;
+                _hoverLeaveTick = 0;
+            }
+        }
+        else
+        {
+            _edgeEnterTick = 0;
+            if (_wantVisible)
+            {
+                if (_hoverLeaveTick == 0) _hoverLeaveTick = nowTick;
+                if (nowTick - _hoverLeaveTick >= Math.Clamp(_cfg.DelayToHideMs, 100, 4000))
+                    _wantVisible = false;
+            }
+        }
+    }
+
+    private void StepVsyncFrame()
+    {
+        Interlocked.Exchange(ref _frameQueued, 0);
         if (IsDisposed || !IsHandleCreated) return;
 
         long nowTick = Environment.TickCount64;
         long nowTs = Stopwatch.GetTimestamp();
-        float dt = Math.Clamp((float)((nowTs - _lastFrameTs) / (double)Stopwatch.Frequency), 0.004f, 0.05f);
+        float dt = Math.Clamp((float)((nowTs - _lastFrameTs) / (double)Stopwatch.Frequency), 0.001f, 0.04f);
         _lastFrameTs = nowTs;
 
-        // 1. Poll running windows every 500ms
-        if (nowTick - _lastWindowPollTick >= 500)
-        {
-            _lastWindowPollTick = nowTick;
-            RefreshItemsFromWindows();
-        }
-
-        // 2. Check cursor position for hover & edge reveal
         Point cursorScreen = Cursor.Position;
         Point local = new(cursorScreen.X - Left, cursorScreen.Y - Top);
-        _lastCursorLocal = local;
 
         bool inEdge = GetEdgeTriggerRect().Contains(cursorScreen);
-        RectangleF hoverZone = _pillBounds.IsEmpty
-            ? RectangleF.Empty
-            : RectangleF.Inflate(_pillBounds, 14f, 26f);
+        RectangleF hoverZone = _pillBounds.IsEmpty ? RectangleF.Empty : RectangleF.Inflate(_pillBounds, 18f, 30f);
         bool overDockNow = _revealProgress > 0.25f && hoverZone.Contains(local);
-        _cursorInDock = overDockNow || _menuOpen;
 
-        // 3. Auto-hide evaluation (Never | OnOverlap | Always)
-        if (_cfg.HideMode == "Never")
-        {
-            _wantVisible = true;
-        }
-        else
-        {
-            if (_cfg.HideMode == "OnOverlap" && nowTick - _lastOverlapPollTick >= 450)
-            {
-                _lastOverlapPollTick = nowTick;
-                _overlappedByWindow = _tracker.IsAnyWindowOverlappingEdge(Handle, GetOverlapCheckBand());
-            }
+        EvaluateAutoHide(nowTick, inEdge, overDockNow || _menuOpen);
 
-            bool shouldAutoHide = _cfg.HideMode == "Always" || _overlappedByWindow;
-            if (!shouldAutoHide)
-            {
-                _wantVisible = true;
-                _hoverLeaveTick = 0;
-            }
-            else if (_cursorInDock)
-            {
-                _wantVisible = true;
-                _hoverLeaveTick = 0;
-            }
-            else if (inEdge)
-            {
-                if (_edgeEnterTick == 0) _edgeEnterTick = nowTick;
-                if (nowTick - _edgeEnterTick >= Math.Clamp(_cfg.DelayToShowMs, 0, 1000))
-                {
-                    _wantVisible = true;
-                    _hoverLeaveTick = 0;
-                }
-            }
-            else
-            {
-                _edgeEnterTick = 0;
-                if (_wantVisible)
-                {
-                    if (_hoverLeaveTick == 0) _hoverLeaveTick = nowTick;
-                    if (nowTick - _hoverLeaveTick >= Math.Clamp(_cfg.DelayToHideMs, 100, 4000))
-                        _wantVisible = false;
-                }
-            }
-        }
-
-        // 4. Smooth slide reveal spring
+        // Smooth critically-damped spring for edge auto-hide slide
         float targetReveal = _wantVisible ? 1f : 0f;
-        float revealRate = _wantVisible ? 11.5f : 9.0f;
-        _revealProgress += (targetReveal - _revealProgress) * (1f - MathF.Exp(-revealRate * dt));
-        if (MathF.Abs(targetReveal - _revealProgress) < 0.004f)
+        float revealOmega = _wantVisible ? 17.5f : 13.5f;
+        StepSpring(ref _revealProgress, ref _revealVel, targetReveal, revealOmega, dt);
+        _revealProgress = Math.Clamp(_revealProgress, 0f, 1f);
+        bool sliding = MathF.Abs(targetReveal - _revealProgress) > 0.0015f || MathF.Abs(_revealVel) > 0.004f;
+        if (!sliding)
+        {
             _revealProgress = targetReveal;
+            _revealVel = 0f;
+        }
 
-        // 5. macOS Parabolic Wave Magnification & Launch Bounce Physics
+        // Smooth critically-damped macOS parabolic wave magnification & bounce
         bool animating = UpdateIconPhysics(dt, local, overDockNow && !_menuOpen);
-        bool sliding = _revealProgress > 0f && _revealProgress < 1f;
-        bool activeAnim = animating || sliding || overDockNow || _tooltipAlpha > 0.01f;
+        bool activeAnim = animating || sliding || overDockNow || _tooltipAlpha > 0.005f;
 
-        // 6. Dynamic timer pacing (60 FPS during wave/slide, low-CPU idle otherwise)
-        int wantInterval = activeAnim ? 16 : (_revealProgress <= 0.001f ? 120 : 400);
-        if (_tickTimer.Interval != wantInterval)
-            _tickTimer.Interval = wantInterval;
+        RenderAndCommit(forceFull: false, animating: activeAnim);
 
-        RenderAndCommit(force: activeAnim);
+        if (!activeAnim)
+            _animWake.Reset();
+    }
+
+    /// <summary>Exact analytical critically-damped spring integration (unconditionally smooth at 60–240 Hz).</summary>
+    private static void StepSpring(ref float val, ref float vel, float target, float omega, float dt)
+    {
+        float x = val - target;
+        float exp = MathF.Exp(-omega * dt);
+        float c1 = x;
+        float c2 = vel + omega * x;
+        float poly = c1 + c2 * dt;
+        val = target + poly * exp;
+        vel = (c2 - omega * poly) * exp;
     }
 
     private bool UpdateIconPhysics(float dt, Point localCursor, bool hovering)
@@ -409,7 +552,6 @@ internal sealed unsafe class DockOverlayForm : Form
         int newHovered = -1;
         float bestHoverDist = float.MaxValue;
 
-        // Compute base rest centers so wave magnification is rock-solid with zero feedback oscillation
         int interactiveCount = _items.Count(x => x.Kind != DockEntryKind.Separator);
         int sepCount = _items.Count - interactiveCount;
         float sepW = 14f;
@@ -417,8 +559,26 @@ internal sealed unsafe class DockOverlayForm : Form
         float axisCenter = IsVertical ? _surfH * 0.5f : _surfW * 0.5f;
         float restCursor = axisCenter - totalRestSpan * 0.5f;
 
-        float cursorAxis = IsVertical ? localCursor.Y : localCursor.X;
-        float smooth = 1f - MathF.Exp(-19f * dt);
+        float rawCursorAxis = IsVertical ? localCursor.Y : localCursor.X;
+        if (hovering)
+        {
+            if (!_hasSmoothCursor)
+            {
+                _smoothCursorAxis = rawCursorAxis;
+                _hasSmoothCursor = true;
+            }
+            else
+            {
+                _smoothCursorAxis += (rawCursorAxis - _smoothCursorAxis) * (1f - MathF.Exp(-36f * dt));
+            }
+        }
+        else
+        {
+            _hasSmoothCursor = false;
+        }
+
+        const float springOmega = 24f;
+        float glowSmooth = 1f - MathF.Exp(-20f * dt);
 
         for (int i = 0; i < _items.Count; i++)
         {
@@ -435,18 +595,19 @@ internal sealed unsafe class DockOverlayForm : Form
             float wave = 0f;
             if (hovering)
             {
-                // Use current animated hit center for accurate hover targeting, blended with rest center for stable wave
-                float dist = MathF.Abs(cursorAxis - restCenter);
+                float dist = MathF.Abs(_smoothCursorAxis - restCenter);
                 float norm = dist / MathF.Max(20f, waveRad * slotPitch);
                 if (norm < 1f)
                 {
-                    // Classic macOS smooth raised-cosine bell curve
+                    // Classic macOS raised-cosine bell curve
                     wave = 0.5f * (1f + MathF.Cos(norm * MathF.PI));
                 }
 
                 if (item.LastHitRect.Contains(localCursor))
                 {
-                    float hitDist = MathF.Abs(cursorAxis - (IsVertical ? item.LastHitRect.Y + item.LastHitRect.Height * 0.5f : item.LastHitRect.X + item.LastHitRect.Width * 0.5f));
+                    float hitDist = MathF.Abs(rawCursorAxis - (IsVertical
+                        ? item.LastHitRect.Y + item.LastHitRect.Height * 0.5f
+                        : item.LastHitRect.X + item.LastHitRect.Width * 0.5f));
                     if (hitDist < bestHoverDist)
                     {
                         bestHoverDist = hitDist;
@@ -460,48 +621,54 @@ internal sealed unsafe class DockOverlayForm : Form
             float targetGlow = (i == newHovered) ? 1f : wave * 0.35f;
 
             if (item.CurrentSize <= 1f) item.CurrentSize = baseSz;
-            item.CurrentSize += (targetSz - item.CurrentSize) * smooth;
-            item.CurrentLift += (targetLift - item.CurrentLift) * smooth;
-            item.HoverGlow += (targetGlow - item.HoverGlow) * smooth;
+            StepSpring(ref item.CurrentSize, ref item.SizeVel, targetSz, springOmega, dt);
+            StepSpring(ref item.CurrentLift, ref item.LiftVel, targetLift, springOmega, dt);
+            item.HoverGlow += (targetGlow - item.HoverGlow) * glowSmooth;
 
-            if (MathF.Abs(targetSz - item.CurrentSize) > 0.12f || MathF.Abs(targetLift - item.CurrentLift) > 0.08f)
+            if (MathF.Abs(targetSz - item.CurrentSize) > 0.04f || MathF.Abs(item.SizeVel) > 0.15f ||
+                MathF.Abs(targetLift - item.CurrentLift) > 0.04f || MathF.Abs(item.LiftVel) > 0.15f ||
+                MathF.Abs(targetGlow - item.HoverGlow) > 0.008f)
+            {
                 anyMoving = true;
+            }
             else
             {
                 item.CurrentSize = targetSz;
+                item.SizeVel = 0f;
                 item.CurrentLift = targetLift;
+                item.LiftVel = 0f;
+                item.HoverGlow = targetGlow;
             }
 
-            // macOS click launch bounce (2 crisp damped hops over ~0.75s)
             if (item.BouncePhase > 0f)
             {
-                item.BouncePhase = MathF.Max(0f, item.BouncePhase - dt * 1.35f);
+                item.BouncePhase = MathF.Max(0f, item.BouncePhase - dt * 1.65f);
                 anyMoving = true;
             }
         }
 
         _hoveredIndex = newHovered;
+        float targetTipAlpha = (_cfg.ShowTooltips && hovering && newHovered >= 0) ? 1f : 0f;
+        if (newHovered >= 0) _tooltipText = _items[newHovered].DisplayName;
+        _tooltipAlpha += (targetTipAlpha - _tooltipAlpha) * (1f - MathF.Exp(-20f * dt));
+        if (MathF.Abs(targetTipAlpha - _tooltipAlpha) > 0.008f)
+            anyMoving = true;
+        else
+            _tooltipAlpha = targetTipAlpha;
 
-        // Smooth floating tooltip alpha
-        float targetTip = (_cfg.ShowTooltips && _hoveredIndex >= 0 && _revealProgress > 0.85f) ? 1f : 0f;
-        _tooltipAlpha += (targetTip - _tooltipAlpha) * (1f - MathF.Exp(-16f * dt));
-        if (MathF.Abs(targetTip - _tooltipAlpha) > 0.01f) anyMoving = true;
-        else _tooltipAlpha = targetTip;
-
-        if (_hoveredIndex >= 0 && _hoveredIndex < _items.Count)
-            _tooltipText = _items[_hoveredIndex].DisplayName;
+        if (_tooltipAlpha < 0.01f) _hasTooltipPos = false;
 
         return anyMoving;
     }
 
-    private void RenderAndCommit(bool force)
+    private void RenderAndCommit(bool forceFull, bool animating = false)
     {
-        if (_surfaceGfx == null || _pBits == IntPtr.Zero || !IsHandleCreated) return;
+        if (_surfaceGfx == null || _pBits == IntPtr.Zero) return;
 
-        if (!force)
+        if (!forceFull && !animating)
         {
-            var sb = new System.Text.StringBuilder(128);
-            sb.Append((int)(_revealProgress * 100)).Append('|').Append(_items.Count).Append('|');
+            var sb = new StringBuilder(128);
+            sb.Append((int)(_revealProgress * 100)).Append('|').Append(_hoveredIndex).Append('|');
             foreach (var it in _items)
                 sb.Append(it.Key).Append(':').Append(it.IsRunning ? '1' : '0').Append(it.IsFocused ? 'F' : 'n').Append(it.WindowCount).Append(',');
             string key = sb.ToString();
@@ -513,10 +680,27 @@ internal sealed unsafe class DockOverlayForm : Form
             _lastIdleRenderKey = "";
         }
 
-        new Span<byte>((void*)_pBits, _surfW * _surfH * 4).Clear();
+        // Compute tight dirty region so VSync frames only clear & upload the dock pill area
+        Rectangle fullRect = new(0, 0, _surfW, _surfH);
+        Rectangle currDirty = ComputeCurrentDrawBounds();
+        Rectangle dirty = (!_fullSurfaceInitialized || forceFull || _prevDirtyRect.IsEmpty)
+            ? fullRect
+            : Rectangle.Intersect(fullRect, Rectangle.Union(_prevDirtyRect, currDirty));
 
-        if (_revealProgress > 0.005f && _items.Count > 0)
+        if (dirty.Width <= 0 || dirty.Height <= 0)
+            dirty = fullRect;
+
+        ClearSurfaceRect(dirty);
+
+        if (_revealProgress > 0.004f && _items.Count > 0)
+        {
+            var oldClip = _surfaceGfx.Clip;
+            _surfaceGfx.SetClip(dirty);
             DrawDock(_surfaceGfx);
+            _surfaceGfx.Clip = oldClip;
+        }
+
+        _prevDirtyRect = currDirty;
 
         IntPtr hdcScreen = Win32.GetDC(IntPtr.Zero);
         var ptDst = new Win32.POINT { X = Left, Y = Top };
@@ -529,17 +713,84 @@ internal sealed unsafe class DockOverlayForm : Form
             SourceConstantAlpha = 255,
             AlphaFormat = Win32.AC_SRC_ALPHA
         };
-        Win32.UpdateLayeredWindow(Handle, hdcScreen, ref ptDst, ref size, _hdcMem, ref ptSrc, 0, ref blend, Win32.ULW_ALPHA);
+
+        if (!_fullSurfaceInitialized || forceFull || dirty == fullRect)
+        {
+            Win32.UpdateLayeredWindow(Handle, hdcScreen, ref ptDst, ref size, _hdcMem, ref ptSrc, 0, ref blend, Win32.ULW_ALPHA);
+            _fullSurfaceInitialized = true;
+        }
+        else
+        {
+            var rcDirty = new Win32.RECT { Left = dirty.Left, Top = dirty.Top, Right = dirty.Right, Bottom = dirty.Bottom };
+            var info = new Win32.UPDATELAYEREDWINDOWINFO
+            {
+                cbSize = (uint)Marshal.SizeOf<Win32.UPDATELAYEREDWINDOWINFO>(),
+                hdcDst = hdcScreen,
+                pptDst = &ptDst,
+                psize = &size,
+                hdcSrc = _hdcMem,
+                pptSrc = &ptSrc,
+                crKey = 0,
+                pblend = &blend,
+                dwFlags = Win32.ULW_ALPHA,
+                prcDirty = &rcDirty
+            };
+            if (!Win32.UpdateLayeredWindowIndirect(Handle, ref info))
+                Win32.UpdateLayeredWindow(Handle, hdcScreen, ref ptDst, ref size, _hdcMem, ref ptSrc, 0, ref blend, Win32.ULW_ALPHA);
+        }
         Win32.ReleaseDC(IntPtr.Zero, hdcScreen);
+    }
+
+    private Rectangle ComputeCurrentDrawBounds()
+    {
+        if (_cfg.DockMode == "Full Width")
+            return new Rectangle(0, 0, _surfW, _surfH);
+
+        float spacing = Math.Clamp(_cfg.ItemSpacing, 2, 20);
+        float pad = Math.Clamp(_cfg.Padding, 4, 20);
+        float span = 0f;
+        for (int i = 0; i < _items.Count; i++)
+        {
+            if (i > 0) span += spacing;
+            span += _items[i].Kind == DockEntryKind.Separator ? 14f : MathF.Max(28f, _items[i].CurrentSize);
+        }
+        float pillSpan = span + pad * 2.6f + 80f; // extra margin for tooltip + soft drop shadow
+
+        if (!IsVertical)
+        {
+            int x = Math.Max(0, (int)((_surfW - pillSpan) * 0.5f));
+            int w = Math.Min(_surfW - x, (int)MathF.Ceiling(pillSpan));
+            return new Rectangle(x, 0, Math.Max(1, w), _surfH);
+        }
+        else
+        {
+            int y = Math.Max(0, (int)((_surfH - pillSpan) * 0.5f));
+            int h = Math.Min(_surfH - y, (int)MathF.Ceiling(pillSpan));
+            return new Rectangle(0, y, _surfW, Math.Max(1, h));
+        }
+    }
+
+    private void ClearSurfaceRect(Rectangle r)
+    {
+        if (r.Left == 0 && r.Top == 0 && r.Width == _surfW && r.Height == _surfH)
+        {
+            new Span<byte>((void*)_pBits, _surfW * _surfH * 4).Clear();
+            return;
+        }
+        int stride = _surfW * 4;
+        int rowBytes = r.Width * 4;
+        byte* basePtr = (byte*)_pBits + r.Top * stride + r.Left * 4;
+        for (int row = 0; row < r.Height; row++)
+            new Span<byte>(basePtr + row * stride, rowBytes).Clear();
     }
 
     private void DrawDock(Graphics g)
     {
-        g.SmoothingMode = SmoothingMode.AntiAlias;
-        g.InterpolationMode = InterpolationMode.Bilinear;
-        g.PixelOffsetMode = PixelOffsetMode.Half;
+        g.SmoothingMode = SmoothingMode.HighQuality;
+        g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+        g.PixelOffsetMode = PixelOffsetMode.HighQuality;
         g.CompositingQuality = CompositingQuality.HighSpeed;
-        g.TextRenderingHint = TextRenderingHint.AntiAlias;
+        g.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
 
         float baseSz = Math.Clamp(_cfg.IconSize, 28, 68);
         float spacing = Math.Clamp(_cfg.ItemSpacing, 2, 20);
@@ -547,7 +798,6 @@ internal sealed unsafe class DockOverlayForm : Form
         float margin = Math.Clamp(_cfg.EdgeMargin, 0, 32);
         float sepSpan = 14f;
 
-        // Compute total animated span along the dock's main axis
         float contentSpan = 0f;
         for (int i = 0; i < _items.Count; i++)
         {
@@ -584,7 +834,7 @@ internal sealed unsafe class DockOverlayForm : Form
         _pillBounds = new RectangleF(pillX, pillY, pillW, pillH);
         float rad = fullWidth ? Math.Clamp(_cfg.CornerRadius, 0, 16) : MathF.Min(Math.Clamp(_cfg.CornerRadius, 0, 36), MathF.Min(pillW, pillH) * 0.5f);
 
-        // 1. Soft multi-layer ambient drop shadow
+        // 1. Soft multi-layer anti-aliased ambient drop shadow
         int bgOp = Math.Clamp(_cfg.BgOpacity, 40, 250);
         for (int s = 3; s >= 1; s--)
         {
@@ -607,9 +857,8 @@ internal sealed unsafe class DockOverlayForm : Form
             using (var fillBr = new SolidBrush(bgCol))
                 g.FillPath(fillBr, pillPath);
 
-            // Subtle Apple/Seelen glass top sheen
             using (var sheenBr = new LinearGradientBrush(_pillBounds,
-                Color.FromArgb((int)(24 * easedReveal), 255, 255, 255),
+                Color.FromArgb((int)(22 * easedReveal), 255, 255, 255),
                 Color.FromArgb(0, 255, 255, 255), 90f))
                 g.FillPath(sheenBr, pillPath);
 
@@ -620,9 +869,12 @@ internal sealed unsafe class DockOverlayForm : Form
             }
         }
 
-        // 3. Layout & Draw Dock Items (with MacBook pop-up lift & bounce!)
-        float cursor = (IsVertical ? (pillY + (pillH - contentSpan) * 0.5f) : (pillX + (pillW - contentSpan) * 0.5f));
-        var filterAttr = GetIconFilterAttributes();
+        // 3. Layout & Draw Dock Items (with MacBook pop-up lift, bicubic AA & bounce)
+        float cursor = IsVertical ? (pillY + (pillH - contentSpan) * 0.5f) : (pillX + (pillW - contentSpan) * 0.5f);
+        var iconAttr = GetIconAttributes();
+
+        float targetTipX = _tooltipX;
+        float targetTipY = _tooltipY;
 
         for (int i = 0; i < _items.Count; i++)
         {
@@ -672,20 +924,19 @@ internal sealed unsafe class DockOverlayForm : Form
             }
 
             var iconRect = new RectangleF(ix, iy, sz, sz);
-            // Expand hit rect slightly toward the dock bar so moving smoothly from pill to lifted icon never flickers
-            item.LastHitRect = RectangleF.Inflate(iconRect, spacing * 0.55f, 12f);
+            item.LastHitRect = RectangleF.Inflate(iconRect, spacing * 0.55f, 14f);
 
-            // Focused / Hovered soft pill highlight behind icon
-            if (item.IsFocused || item.HoverGlow > 0.05f)
+            // Focused / Hovered soft glow pill behind icon
+            if (item.IsFocused || item.HoverGlow > 0.04f)
             {
-                int ga = Math.Clamp((int)((item.IsFocused ? 34f : 0f) + item.HoverGlow * 38f), 0, 72);
+                int ga = Math.Clamp((int)((item.IsFocused ? 36f : 0f) + item.HoverGlow * 38f), 0, 74);
                 var glowR = RectangleF.Inflate(iconRect, 3f, 3f);
                 using var gp = WonderTheme.RoundRect(glowR, MathF.Min(14f, sz * 0.28f));
                 using var gbr = new SolidBrush(Color.FromArgb(ga, item.IsFocused ? accentCol : Color.White));
                 g.FillPath(gbr, gp);
             }
 
-            // Icon rendering
+            // Icon rendering with TileFlipXY high-quality bicubic anti-aliasing
             if (item.Kind == DockEntryKind.StartButton)
             {
                 DrawStartButtonIcon(g, iconRect, accentCol, item.HoverGlow);
@@ -693,26 +944,18 @@ internal sealed unsafe class DockOverlayForm : Form
             else
             {
                 var bmp = _tracker.GetOrExtractIcon(item.Key, item.IconPath, item.PrimaryHwnd, item.DisplayName);
-                // Subtle drop shadow underneath magnified icon for true MacBook depth
-                if (totalLift > 2f)
+                if (totalLift > 1.5f)
                 {
                     int shA = Math.Clamp((int)(totalLift * 2.2f), 0, 48);
                     using var shBr = new SolidBrush(Color.FromArgb(shA, 0, 0, 0));
                     g.FillEllipse(shBr, ix + sz * 0.15f, iy + sz - 3f, sz * 0.70f, 6f);
                 }
 
-                if (filterAttr != null)
-                {
-                    PointF[] pts = [new(ix, iy), new(ix + sz, iy), new(ix, iy + sz)];
-                    g.DrawImage(bmp, pts, new RectangleF(0, 0, bmp.Width, bmp.Height), GraphicsUnit.Pixel, filterAttr);
-                }
-                else
-                {
-                    g.DrawImage(bmp, iconRect);
-                }
+                PointF[] pts = [new(ix, iy), new(ix + sz, iy), new(ix, iy + sz)];
+                g.DrawImage(bmp, pts, new RectangleF(0, 0, bmp.Width, bmp.Height), GraphicsUnit.Pixel, iconAttr);
             }
 
-            // Running indicator pill/dot (mirrors Seelen UI active bar + running dot)
+            // Running indicator bar/dot
             if (_cfg.ShowRunningDots && item.IsRunning)
             {
                 float dotW = item.IsFocused ? MathF.Min(18f, sz * 0.34f) : 5f;
@@ -737,15 +980,15 @@ internal sealed unsafe class DockOverlayForm : Form
                 g.FillPath(dbr, dp);
             }
 
-            // Instance counter badge (when 2+ windows of the same app are open)
+            // Instance counter badge
             if (_cfg.ShowInstanceCounter && item.WindowCount > 1)
             {
                 string cntText = item.WindowCount > 9 ? "9+" : item.WindowCount.ToString();
                 float bSz = 16f;
                 var bRect = new RectangleF(iconRect.Right - bSz + 2f, iconRect.Top - 2f, bSz, bSz);
                 using var bp = WonderTheme.RoundRect(bRect, bSz * 0.5f);
-                using var bBg = new SolidBrush(Color.FromArgb(235, 18, 22, 28));
-                using var bBd = new Pen(accentCol, 1.1f);
+                using var bBg = new SolidBrush(Color.FromArgb(238, 12, 18, 14));
+                using var bBd = new Pen(accentCol, 1.15f);
                 using var bTxt = new SolidBrush(Color.White);
                 g.FillPath(bBg, bp);
                 g.DrawPath(bBd, bp);
@@ -754,16 +997,33 @@ internal sealed unsafe class DockOverlayForm : Form
 
             if (i == _hoveredIndex)
             {
-                _tooltipX = ix + sz * 0.5f;
-                _tooltipY = _cfg.Position == "Top" ? (iconRect.Bottom + 10f) : (iconRect.Top - 10f);
+                targetTipX = ix + sz * 0.5f;
+                targetTipY = _cfg.Position == "Top" ? (iconRect.Bottom + 10f) : (iconRect.Top - 10f);
             }
 
             cursor += sz + spacing;
         }
 
-        // 4. Floating MacBook/Seelen Hover Tooltip Pill
-        if (_cfg.ShowTooltips && _tooltipAlpha > 0.02f && !string.IsNullOrWhiteSpace(_tooltipText))
-            DrawFloatingTooltip(g, _tooltipText, _tooltipX, _tooltipY, _tooltipAlpha);
+        // Smoothly glide floating tooltip horizontally between icons
+        if (_hoveredIndex >= 0)
+        {
+            if (!_hasTooltipPos)
+            {
+                _tooltipX = targetTipX;
+                _tooltipY = targetTipY;
+                _tooltipXVel = 0f;
+                _hasTooltipPos = true;
+            }
+            else
+            {
+                StepSpring(ref _tooltipX, ref _tooltipXVel, targetTipX, 26f, 0.012f);
+                _tooltipY += (targetTipY - _tooltipY) * 0.35f;
+            }
+        }
+
+        // 4. Floating Hover Tooltip Pill
+        if (_cfg.ShowTooltips && _tooltipAlpha > 0.015f && !string.IsNullOrWhiteSpace(_tooltipText))
+            DrawFloatingTooltip(g, _tooltipText, _tooltipX, _tooltipY, _tooltipAlpha, accentCol);
     }
 
     private static void DrawStartButtonIcon(Graphics g, RectangleF r, Color accent, float hover)
@@ -771,10 +1031,10 @@ internal sealed unsafe class DockOverlayForm : Form
         var padR = RectangleF.Inflate(r, -r.Width * 0.14f, -r.Height * 0.14f);
         float gap = MathF.Max(2.2f, padR.Width * 0.08f);
         float tile = (padR.Width - gap) * 0.5f;
-        float rad = MathF.Max(2f, tile * 0.22f);
+        float rad = MathF.Max(2f, tile * 0.24f);
 
-        Color c1 = Blend(Color.FromArgb(230, 240, 248), accent, 0.25f + hover * 0.55f);
-        Color c2 = Blend(Color.FromArgb(180, 200, 220), accent, 0.45f + hover * 0.45f);
+        Color c1 = Blend(Color.FromArgb(230, 244, 236), accent, 0.35f + hover * 0.55f);
+        Color c2 = Blend(Color.FromArgb(165, 210, 185), accent, 0.55f + hover * 0.42f);
         using var br = new LinearGradientBrush(padR, c1, c2, 45f);
 
         for (int row = 0; row < 2; row++)
@@ -788,7 +1048,7 @@ internal sealed unsafe class DockOverlayForm : Form
         }
     }
 
-    private void DrawFloatingTooltip(Graphics g, string text, float anchorX, float anchorY, float alpha)
+    private void DrawFloatingTooltip(Graphics g, string text, float anchorX, float anchorY, float alpha, Color accent)
     {
         SizeF txtSz = g.MeasureString(text, _tooltipFont, 320, _centerFmt);
         float tw = MathF.Ceiling(txtSz.Width) + 22f;
@@ -800,30 +1060,31 @@ internal sealed unsafe class DockOverlayForm : Form
             : Math.Max(4f, anchorY - th);
 
         var tr = new RectangleF(tx, ty, tw, th);
-        int bgA = Math.Clamp((int)(230 * alpha), 0, 235);
-        int bdA = Math.Clamp((int)(120 * alpha), 0, 140);
-        int txA = Math.Clamp((int)(248 * alpha), 0, 255);
+        int bgA = Math.Clamp((int)(234 * alpha), 0, 240);
+        int bdA = Math.Clamp((int)(125 * alpha), 0, 145);
+        int txA = Math.Clamp((int)(250 * alpha), 0, 255);
 
         using var tp = WonderTheme.RoundRect(tr, 9f);
-        using var bg = new SolidBrush(Color.FromArgb(bgA, 16, 19, 24));
-        using var bd = new Pen(Color.FromArgb(bdA, 255, 255, 255), 1f);
-        using var tbr = new SolidBrush(Color.FromArgb(txA, 245, 248, 252));
+        using var bg = new SolidBrush(Color.FromArgb(bgA, 11, 16, 13));
+        using var bd = new Pen(Color.FromArgb(bdA, accent), 1f);
+        using var tbr = new SolidBrush(Color.FromArgb(txA, 242, 249, 245));
         g.FillPath(bg, tp);
         g.DrawPath(bd, tp);
         g.DrawString(text, _tooltipFont, tbr, tr, _centerFmt);
     }
 
-    private ImageAttributes? GetIconFilterAttributes()
+    private ImageAttributes GetIconAttributes()
     {
         int bright = Math.Clamp(_cfg.IconBrightness, 60, 130);
         string key = $"{_cfg.IconFilter}|{bright}|{_cfg.AccentColor}";
-        if (key == _filterKey) return _filterAttr;
+        if (key == _filterKey && _iconAttr != null) return _iconAttr;
 
-        _filterAttr?.Dispose();
-        _filterAttr = null;
+        _iconAttr?.Dispose();
+        _iconAttr = new ImageAttributes();
+        _iconAttr.SetWrapMode(WrapMode.TileFlipXY);
         _filterKey = key;
 
-        if (_cfg.IconFilter == "Normal" && bright == 100) return null;
+        if (_cfg.IconFilter == "Normal" && bright == 100) return _iconAttr;
 
         float b = bright / 100f;
         ColorMatrix cm;
@@ -864,9 +1125,31 @@ internal sealed unsafe class DockOverlayForm : Form
             });
         }
 
-        _filterAttr = new ImageAttributes();
-        _filterAttr.SetColorMatrix(cm, ColorMatrixFlag.Default, ColorAdjustType.Bitmap);
-        return _filterAttr;
+        _iconAttr.SetColorMatrix(cm, ColorMatrixFlag.Default, ColorAdjustType.Bitmap);
+        return _iconAttr;
+    }
+
+    private void ToggleCustomStartMenu(DockItemModel startItem)
+    {
+        if (_startMenu != null && !_startMenu.IsDisposed)
+        {
+            _startMenu.Close();
+            return;
+        }
+
+        int ax = Left + (int)(startItem.LastHitRect.X + startItem.LastHitRect.Width * 0.5f);
+        int ay = _cfg.Position == "Top"
+            ? Top + (int)_pillBounds.Bottom + 8
+            : Top + (int)_pillBounds.Top;
+
+        _menuOpen = true;
+        _startMenu = new DockStartMenuForm(_cfg, _tracker, new Point(ax, ay), _onPinApp, onClosed: () =>
+        {
+            _menuOpen = false;
+            _startMenu = null;
+            WakeAnimator();
+        });
+        _startMenu.Show();
     }
 
     protected override void OnMouseDown(MouseEventArgs e)
@@ -882,11 +1165,16 @@ internal sealed unsafe class DockOverlayForm : Form
 
         if (e.Button == MouseButtons.Left)
         {
+            if (hit.Kind == DockEntryKind.StartButton && _cfg.UseCustomStartMenu)
+            {
+                ToggleCustomStartMenu(hit);
+                return;
+            }
             if (!hit.IsRunning && hit.Kind != DockEntryKind.StartButton)
                 hit.BouncePhase = 1f;
             _tracker.HandleItemClick(hit);
             _lastWindowPollTick = 0;
-            if (_tickTimer.Interval != 16) _tickTimer.Interval = 16;
+            WakeAnimator();
         }
         else if (e.Button == MouseButtons.Middle && _cfg.MiddleClickNewInstance)
         {
@@ -894,6 +1182,7 @@ internal sealed unsafe class DockOverlayForm : Form
             {
                 hit.BouncePhase = 1f;
                 DockWindowTracker.LaunchApp(hit.LaunchPath, hit.LaunchArgs);
+                WakeAnimator();
             }
         }
         else if (e.Button == MouseButtons.Right)
@@ -965,6 +1254,7 @@ internal sealed unsafe class DockOverlayForm : Form
         {
             _menuOpen = false;
             menu.Dispose();
+            WakeAnimator();
         };
         menu.Show(this, localPt);
     }
@@ -1013,7 +1303,7 @@ internal sealed unsafe class DockOverlayForm : Form
         const int WM_DISPLAYCHANGE = 0x007E;
         const int WM_DPICHANGED = 0x02E0;
         if (m.Msg is WM_DISPLAYCHANGE or WM_DPICHANGED)
-            BeginInvoke(() => { RebuildSurfaceBounds(); RenderAndCommit(force: true); });
+            BeginInvoke(() => { RebuildSurfaceBounds(); RenderAndCommit(forceFull: true); });
         base.WndProc(ref m);
     }
 
@@ -1021,16 +1311,25 @@ internal sealed unsafe class DockOverlayForm : Form
     {
         if (disposing)
         {
-            _tickTimer.Stop();
-            _tickTimer.Dispose();
+            _idleTimer.Stop();
+            _idleTimer.Dispose();
+            _animCts.Cancel();
+            _animWake.Set();
+            try { _vsyncThread?.Join(150); } catch { }
+            _animCts.Dispose();
+            _animWake.Dispose();
+            try { _startMenu?.Close(); } catch { }
+            _startMenu?.Dispose();
             _tooltipFont.Dispose();
             _badgeFont.Dispose();
             _centerFmt.Dispose();
-            _filterAttr?.Dispose();
+            _iconAttr?.Dispose();
             DisposeSurface();
         }
         base.Dispose(disposing);
     }
+
+    [DllImport("dwmapi.dll")] private static extern int DwmFlush();
 
     private static Color Blend(Color a, Color b, float t) => Color.FromArgb(255,
         Math.Clamp((int)MathF.Round(a.R * (1f - t) + b.R * t), 0, 255),
@@ -1049,11 +1348,11 @@ internal sealed unsafe class DockOverlayForm : Form
 
     private sealed class DarkColorTable : ProfessionalColorTable
     {
-        public override Color ToolStripDropDownBackground => Color.FromArgb(20, 24, 28);
-        public override Color MenuBorder => Color.FromArgb(52, 60, 72);
-        public override Color MenuItemSelected => Color.FromArgb(40, 56, 48);
+        public override Color ToolStripDropDownBackground => Color.FromArgb(14, 19, 16);
+        public override Color MenuBorder => Color.FromArgb(59, 255, 83);
+        public override Color MenuItemSelected => Color.FromArgb(26, 52, 34);
         public override Color MenuItemBorder => Color.FromArgb(59, 255, 83);
-        public override Color SeparatorDark => Color.FromArgb(48, 56, 66);
-        public override Color SeparatorLight => Color.FromArgb(48, 56, 66);
+        public override Color SeparatorDark => Color.FromArgb(36, 52, 42);
+        public override Color SeparatorLight => Color.FromArgb(36, 52, 42);
     }
 }

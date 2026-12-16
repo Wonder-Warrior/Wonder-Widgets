@@ -16,14 +16,33 @@ internal sealed class ToolbarTelemetrySnapshot
     public double UpBytesPerSec { get; set; }
     public bool NetConnected { get; set; }
     public bool IsWifi { get; set; }
+    public string AdapterName { get; set; } = "";
+    public string LocalIp { get; set; } = "";
     public bool HasBattery { get; set; }
     public int BatteryPct { get; set; }
     public bool IsCharging { get; set; }
+    public int BatteryLifeSec { get; set; } = -1;
     public int VolumePct { get; set; }
     public bool IsMuted { get; set; }
     public string ActiveAppName { get; set; } = "Desktop";
     public string MediaTitle { get; set; } = "";
+    public string MediaArtist { get; set; } = "";
     public bool MediaPlaying { get; set; }
+
+    // Fixed-size ring history for live performance sparkline graphs (zero allocations)
+    public const int HistoryLen = 32;
+    public readonly byte[] CpuHistory = new byte[HistoryLen];
+    public readonly byte[] RamHistory = new byte[HistoryLen];
+    public int HistoryHead;
+    public int HistoryCount;
+
+    public void PushHistory(int cpu, int ram)
+    {
+        CpuHistory[HistoryHead] = (byte)Math.Clamp(cpu, 0, 100);
+        RamHistory[HistoryHead] = (byte)Math.Clamp(ram, 0, 100);
+        HistoryHead = (HistoryHead + 1) % HistoryLen;
+        if (HistoryCount < HistoryLen) HistoryCount++;
+    }
 }
 
 /// <summary>
@@ -55,6 +74,7 @@ internal sealed unsafe class ToolbarSystemMonitor : IDisposable
     {
         if (wantCpu) SampleCpu();
         if (wantRam) SampleRam();
+        if (wantCpu || wantRam) Current.PushHistory(Current.CpuPct, Current.RamPct);
         if (wantNetStatus || wantNetSpeed) SampleNetwork(wantNetSpeed);
         if (wantBattery) SampleBattery();
         if (wantVolume) SampleVolume();
@@ -100,6 +120,7 @@ internal sealed unsafe class ToolbarSystemMonitor : IDisposable
             Current.HasBattery = (sps.BatteryFlag & 128) == 0 && sps.BatteryLifePercent <= 100;
             Current.BatteryPct = Current.HasBattery ? sps.BatteryLifePercent : 100;
             Current.IsCharging = sps.ACLineStatus == 1;
+            Current.BatteryLifeSec = sps.BatteryLifeTime == uint.MaxValue ? -1 : (int)Math.Min(int.MaxValue, sps.BatteryLifeTime);
         }
     }
 
@@ -110,6 +131,8 @@ internal sealed unsafe class ToolbarSystemMonitor : IDisposable
             bool connected = false;
             bool wifi = false;
             long totalRx = 0, totalTx = 0;
+            string activeAdapter = "";
+            string activeIp = "";
 
             foreach (var nic in NetworkInterface.GetAllNetworkInterfaces())
             {
@@ -123,6 +146,19 @@ internal sealed unsafe class ToolbarSystemMonitor : IDisposable
                 if (nic.NetworkInterfaceType == NetworkInterfaceType.Wireless80211)
                     wifi = true;
 
+                if (string.IsNullOrEmpty(activeAdapter))
+                {
+                    activeAdapter = nic.Name;
+                    foreach (var ua in nic.GetIPProperties().UnicastAddresses)
+                    {
+                        if (ua.Address.AddressFamily == System.Net.Sockets.AddressFamily.InterNetwork)
+                        {
+                            activeIp = ua.Address.ToString();
+                            break;
+                        }
+                    }
+                }
+
                 if (calcSpeed)
                 {
                     var stats = nic.GetIPStatistics();
@@ -133,6 +169,8 @@ internal sealed unsafe class ToolbarSystemMonitor : IDisposable
 
             Current.NetConnected = connected;
             Current.IsWifi = wifi;
+            Current.AdapterName = activeAdapter;
+            Current.LocalIp = activeIp;
 
             if (calcSpeed)
             {
@@ -196,6 +234,21 @@ internal sealed unsafe class ToolbarSystemMonitor : IDisposable
             {
                 ReleaseAudio(); // Default output device changed; re-acquire next tick
             }
+        }
+        catch { ReleaseAudio(); }
+    }
+
+    public void SetVolumePct(int pct)
+    {
+        EnsureAudioEndpoint();
+        if (_audioVol == null) return;
+        try
+        {
+            int clamped = Math.Clamp(pct, 0, 100);
+            _audioVol.SetMasterVolumeLevelScalar(clamped / 100f, Guid.Empty);
+            if (clamped > 0) _audioVol.SetMute(false, Guid.Empty);
+            Current.VolumePct = clamped;
+            Current.IsMuted = clamped == 0;
         }
         catch { ReleaseAudio(); }
     }
@@ -325,6 +378,13 @@ internal sealed unsafe class ToolbarSystemMonitor : IDisposable
                                     Current.MediaTitle = HStringToManaged(hTitle);
                                     WindowsDeleteString(hTitle);
                                 }
+                                var getArtist = (delegate* unmanaged[Stdcall]<IntPtr, IntPtr*, int>)Vtbl(props)[9];
+                                IntPtr hArtist = IntPtr.Zero;
+                                if (getArtist(props, &hArtist) == 0 && hArtist != IntPtr.Zero)
+                                {
+                                    Current.MediaArtist = HStringToManaged(hArtist);
+                                    WindowsDeleteString(hArtist);
+                                }
                             }
                             finally { SafeRelease(ref props); }
                         }
@@ -337,6 +397,12 @@ internal sealed unsafe class ToolbarSystemMonitor : IDisposable
         catch { }
     }
 
+    public static void SendMediaPrev()
+    {
+        keybd_event(0xB1 /* VK_MEDIA_PREV_TRACK */, 0, 0, UIntPtr.Zero);
+        keybd_event(0xB1, 0, 0x0002, UIntPtr.Zero);
+    }
+
     public static void SendMediaPlayPause()
     {
         keybd_event(0xB3 /* VK_MEDIA_PLAY_PAUSE */, 0, 0, UIntPtr.Zero);
@@ -347,6 +413,16 @@ internal sealed unsafe class ToolbarSystemMonitor : IDisposable
     {
         keybd_event(0xB0 /* VK_MEDIA_NEXT_TRACK */, 0, 0, UIntPtr.Zero);
         keybd_event(0xB0, 0, 0x0002, UIntPtr.Zero);
+    }
+
+    public static void TriggerScreenshotSnip()
+    {
+        keybd_event(0x5B /* LWin */, 0, 0, UIntPtr.Zero);
+        keybd_event(0x10 /* Shift */, 0, 0, UIntPtr.Zero);
+        keybd_event(0x53 /* S */, 0, 0, UIntPtr.Zero);
+        keybd_event(0x53, 0, 0x0002, UIntPtr.Zero);
+        keybd_event(0x10, 0, 0x0002, UIntPtr.Zero);
+        keybd_event(0x5B, 0, 0x0002, UIntPtr.Zero);
     }
 
     public static void OpenQuickSettings() => SendWinCombo(0x41 /* A */);

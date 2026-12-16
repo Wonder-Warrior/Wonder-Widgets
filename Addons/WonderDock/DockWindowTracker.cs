@@ -31,8 +31,57 @@ internal sealed class DockWindowTracker : IDisposable
     {
         "TextInputHost", "SearchHost", "StartMenuExperienceHost", "ShellExperienceHost",
         "LockApp", "ApplicationFrameHost", "SystemSettings", "ScreenClippingHost",
-        "seelen-ui", "WonderWidgets"
+        "WonderWidgets"
     };
+
+    public sealed record StartMenuAppEntry(string Name, string ShortcutPath, string ResolvedExe, string ProcessName);
+
+    /// <summary>Scans Windows Start Menu program shortcuts for the custom Start Menu launcher.</summary>
+    public static List<StartMenuAppEntry> ScanStartMenuApps()
+    {
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var entries = new List<StartMenuAppEntry>();
+        string[] roots =
+        [
+            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonStartMenu), "Programs"),
+            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.StartMenu), "Programs")
+        ];
+
+        foreach (string root in roots)
+        {
+            if (!Directory.Exists(root)) continue;
+            try
+            {
+                foreach (string lnk in Directory.EnumerateFiles(root, "*.lnk", SearchOption.AllDirectories))
+                {
+                    string name = Path.GetFileNameWithoutExtension(lnk);
+                    if (string.IsNullOrWhiteSpace(name)) continue;
+                    string lower = name.ToLowerInvariant();
+                    if (lower.Contains("uninstall") || lower.Contains("readme") || lower.Contains("help") ||
+                        lower.Contains("license") || lower.Contains("website") || lower.Contains("manual"))
+                        continue;
+                    if (!seen.Add(name)) continue;
+
+                    string target = ResolveShortcutTarget(lnk);
+                    if (!string.IsNullOrWhiteSpace(target) &&
+                        (target.EndsWith(".url", StringComparison.OrdinalIgnoreCase) ||
+                         target.EndsWith(".chm", StringComparison.OrdinalIgnoreCase) ||
+                         target.EndsWith(".txt", StringComparison.OrdinalIgnoreCase) ||
+                         target.EndsWith(".pdf", StringComparison.OrdinalIgnoreCase)))
+                        continue;
+
+                    string proc = !string.IsNullOrWhiteSpace(target)
+                        ? Path.GetFileNameWithoutExtension(target)
+                        : GuessProcessName(name);
+                    entries.Add(new StartMenuAppEntry(name, lnk, target, proc));
+                }
+            }
+            catch { }
+        }
+
+        entries.Sort((a, b) => string.Compare(a.Name, b.Name, StringComparison.OrdinalIgnoreCase));
+        return entries;
+    }
 
     /// <summary>Imports the user's current Windows Taskbar pinned shortcuts on first run.</summary>
     public static List<DockPinnedApp> ImportWindowsTaskbarPins()
@@ -325,7 +374,7 @@ internal sealed class DockWindowTracker : IDisposable
                                 // Check if Jumbo icon is actually a tiny icon stuck in top-left of 256x256 canvas
                                 if (shil == 4 && IsTinyCornerIcon(raw))
                                     continue;
-                                return ResizeToIconBitmap(raw, 96);
+                                return ResizeToIconBitmap(raw, 128);
                             }
                         }
                         finally
@@ -345,7 +394,7 @@ internal sealed class DockWindowTracker : IDisposable
             if (ico != null)
             {
                 using var raw = ico.ToBitmap();
-                return ResizeToIconBitmap(raw, 96);
+                return ResizeToIconBitmap(raw, 128);
             }
         }
         catch { }
@@ -384,7 +433,7 @@ internal sealed class DockWindowTracker : IDisposable
         {
             using var ico = Icon.FromHandle(hIcon);
             using var raw = ico.ToBitmap();
-            return ResizeToIconBitmap(raw, 96);
+            return ResizeToIconBitmap(raw, 128);
         }
         catch { return null; }
     }
@@ -395,29 +444,33 @@ internal sealed class DockWindowTracker : IDisposable
         using var g = Graphics.FromImage(dst);
         g.Clear(Color.Transparent);
         g.InterpolationMode = System.Drawing.Drawing2D.InterpolationMode.HighQualityBicubic;
-        g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+        g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.HighQuality;
         g.PixelOffsetMode = System.Drawing.Drawing2D.PixelOffsetMode.HighQuality;
-        g.DrawImage(src, 0, 0, size, size);
+        using var ia = new ImageAttributes();
+        ia.SetWrapMode(System.Drawing.Drawing2D.WrapMode.TileFlipXY);
+        g.DrawImage(src, new Rectangle(0, 0, size, size), 0, 0, src.Width, src.Height, GraphicsUnit.Pixel, ia);
         return dst;
     }
 
     private static Bitmap CreateFallbackMonogram(string label)
     {
-        var bmp = new Bitmap(96, 96, PixelFormat.Format32bppPArgb);
+        var bmp = new Bitmap(128, 128, PixelFormat.Format32bppPArgb);
         using var g = Graphics.FromImage(bmp);
-        g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
-        using var path = WonderWidgets.SDK.WonderTheme.RoundRect(new RectangleF(6, 6, 84, 84), 20);
+        g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.HighQuality;
+        g.PixelOffsetMode = System.Drawing.Drawing2D.PixelOffsetMode.HighQuality;
+        g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.AntiAliasGridFit;
+        using var path = WonderWidgets.SDK.WonderTheme.RoundRect(new RectangleF(8, 8, 112, 112), 26);
         using var br = new System.Drawing.Drawing2D.LinearGradientBrush(
-            new Rectangle(6, 6, 84, 84), Color.FromArgb(255, 38, 46, 58), Color.FromArgb(255, 22, 26, 34), 45f);
+            new Rectangle(8, 8, 112, 112), Color.FromArgb(255, 22, 34, 28), Color.FromArgb(255, 11, 16, 13), 45f);
         g.FillPath(br, path);
-        using var pen = new Pen(Color.FromArgb(95, 255, 255, 255), 2f);
+        using var pen = new Pen(Color.FromArgb(110, 59, 255, 83), 2.2f);
         g.DrawPath(pen, path);
 
         string ch = string.IsNullOrWhiteSpace(label) ? "?" : label.Trim()[0].ToString().ToUpperInvariant();
-        using var f = new Font("Segoe UI Semibold", 40f, FontStyle.Bold, GraphicsUnit.Pixel);
+        using var f = new Font("Segoe UI Semibold", 52f, FontStyle.Bold, GraphicsUnit.Pixel);
         using var tbr = new SolidBrush(Color.FromArgb(240, 245, 250));
         using var fmt = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center };
-        g.DrawString(ch, f, tbr, new RectangleF(6, 6, 84, 84), fmt);
+        g.DrawString(ch, f, tbr, new RectangleF(8, 8, 112, 112), fmt);
         return bmp;
     }
 
