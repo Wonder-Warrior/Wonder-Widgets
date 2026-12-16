@@ -232,9 +232,12 @@ internal sealed unsafe class ToolbarFlyoutForm : Form
         };
     }
 
+    private float Dpi => IsHandleCreated ? Math.Clamp(DeviceDpi / 96f, 1f, 3f) : 1f;
+    private PointF ToLogical(Point physical) { float d = Dpi; return new PointF(physical.X / d, physical.Y / d); }
+
     private void ApplyKindGeometry()
     {
-        // Exact official .slu-std-popover widths (300px standard, 350px User Menu & Notifications)
+        // Exact official .slu-std-popover logical widths (300px standard, 350px User Menu & Notifications)
         (_panelW, _panelH) = _kind switch
         {
             ToolbarFlyoutKind.UserMenu      => (350, 420),
@@ -248,14 +251,15 @@ internal sealed unsafe class ToolbarFlyoutForm : Form
             ToolbarFlyoutKind.Notifications => (350, 424),
             _                               => (300, 320)
         };
-        _surfW = _panelW + ShadowPad * 2;
-        _surfH = _panelH + ShadowPad * 2 + 8;
+        float d = Dpi;
+        _surfW = (int)MathF.Ceiling((_panelW + ShadowPad * 2) * d);
+        _surfH = (int)MathF.Ceiling((_panelH + ShadowPad * 2 + 8) * d);
 
         Size = new Size(_surfW, _surfH);
         int x = Math.Clamp(_anchorScreenPt.X - _surfW / 2, _screenBounds.Left + 4, _screenBounds.Right - _surfW - 4);
         int y = _openUpward
-            ? Math.Max(_screenBounds.Top + 4, _anchorScreenPt.Y - _panelH - ShadowPad - 4)
-            : Math.Min(_screenBounds.Bottom - _surfH - 4, _anchorScreenPt.Y - ShadowPad + 2);
+            ? Math.Max(_screenBounds.Top + 4, _anchorScreenPt.Y - (int)MathF.Ceiling((_panelH + ShadowPad + 4) * d))
+            : Math.Min(_screenBounds.Bottom - _surfH - 4, _anchorScreenPt.Y - (int)MathF.Ceiling((ShadowPad - 2) * d));
         Location = new Point(x, y);
         CreateSurface(_surfW, _surfH);
     }
@@ -378,6 +382,7 @@ internal sealed unsafe class ToolbarFlyoutForm : Form
     protected override void OnShown(EventArgs e)
     {
         base.OnShown(e);
+        ApplyKindGeometry(); // Re-apply with exact per-monitor DeviceDpi now that handle is created
         _monitor.Refresh(true, true, true, true, true, true, true, true, false, _kind == ToolbarFlyoutKind.Media, _kind == ToolbarFlyoutKind.Keyboard);
         LoadNativeDataForCurrentKind();
         _lastFrameTs = Stopwatch.GetTimestamp();
@@ -493,28 +498,30 @@ internal sealed unsafe class ToolbarFlyoutForm : Form
     {
         base.OnMouseDown(e);
         if (e.Button != MouseButtons.Left) return;
+        var pt = ToLogical(e.Location);
         for (int i = 0; i < _sliders.Count; i++)
         {
-            if (RectangleF.Inflate(_sliders[i].Track, 4f, 4f).Contains(e.Location))
+            if (RectangleF.Inflate(_sliders[i].Track, 4f, 4f).Contains(pt))
             {
                 _activeSlider = _sliders[i];
-                ApplySlider(_activeSlider, e.X);
+                ApplySlider(_activeSlider, pt.X);
                 return;
             }
         }
-        var hit = _hits.FirstOrDefault(h => h.Bounds.Contains(e.Location));
+        var hit = _hits.FirstOrDefault(h => h.Bounds.Contains(pt));
         if (hit != null) { _pressedId = hit.Id; RenderAndCommit(); }
     }
 
     protected override void OnMouseMove(MouseEventArgs e)
     {
         base.OnMouseMove(e);
-        if (_activeSlider != null) { ApplySlider(_activeSlider, e.X); return; }
+        var pt = ToLogical(e.Location);
+        if (_activeSlider != null) { ApplySlider(_activeSlider, pt.X); return; }
 
         string nextHov = "";
         for (int i = 0; i < _hits.Count; i++)
-            if (_hits[i].Bounds.Contains(e.Location)) { nextHov = _hits[i].Id; break; }
-        bool overSlider = _sliders.Any(s => RectangleF.Inflate(s.Track, 4f, 4f).Contains(e.Location));
+            if (_hits[i].Bounds.Contains(pt)) { nextHov = _hits[i].Id; break; }
+        bool overSlider = _sliders.Any(s => RectangleF.Inflate(s.Track, 4f, 4f).Contains(pt));
         if (nextHov != _hoveredId)
         {
             _hoveredId = nextHov;
@@ -540,7 +547,8 @@ internal sealed unsafe class ToolbarFlyoutForm : Form
         }
         if (!string.IsNullOrEmpty(_pressedId)) { _pressedId = ""; RenderAndCommit(); }
         if (e.Button != MouseButtons.Left) return;
-        _hits.FirstOrDefault(h => h.Bounds.Contains(e.Location))?.OnClick?.Invoke();
+        var pt = ToLogical(e.Location);
+        _hits.FirstOrDefault(h => h.Bounds.Contains(pt))?.OnClick?.Invoke();
     }
 
     protected override void OnMouseWheel(MouseEventArgs e)
@@ -560,7 +568,7 @@ internal sealed unsafe class ToolbarFlyoutForm : Form
         }
     }
 
-    private void ApplySlider(SliderHit slider, int mouseX)
+    private void ApplySlider(SliderHit slider, float mouseX)
     {
         if (slider.Track.Width <= 1f) return;
         float frac = Math.Clamp((mouseX - slider.Track.X) / slider.Track.Width, 0f, 1f);
@@ -578,11 +586,14 @@ internal sealed unsafe class ToolbarFlyoutForm : Form
         _maxScrollY = 0f;
 
         var g = _surfaceGfx;
-        g.SmoothingMode = SmoothingMode.HighQuality;
+        float dpi = Dpi;
+        g.ResetTransform();
+        g.ScaleTransform(dpi, dpi);
+        g.SmoothingMode = SmoothingMode.AntiAlias;
         g.InterpolationMode = InterpolationMode.HighQualityBicubic;
         g.PixelOffsetMode = PixelOffsetMode.HighQuality;
-        g.CompositingQuality = CompositingQuality.HighSpeed;
-        g.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
+        g.CompositingQuality = CompositingQuality.HighQuality;
+        g.TextRenderingHint = TextRenderingHint.AntiAlias;
 
         float ease = 1f - MathF.Pow(1f - _openAnim, 3f);
         float slideY = (1f - ease) * (_openUpward ? 8f : -8f);
@@ -613,6 +624,7 @@ internal sealed unsafe class ToolbarFlyoutForm : Form
             case ToolbarFlyoutKind.Keyboard:      DrawKeyboard(g, panelR, pal, ease); break;
             case ToolbarFlyoutKind.Notifications: DrawNotifications(g, panelR, pal, ease); break;
         }
+        g.ResetTransform();
 
         IntPtr hdcScreen = Win32.GetDC(IntPtr.Zero);
         var ptDst = new Win32.POINT { X = Left, Y = Top };
@@ -1302,7 +1314,7 @@ internal sealed unsafe class ToolbarFlyoutForm : Form
     private void DrawUserMenu(Graphics g, RectangleF p, Palette pal, float ease)
     {
         float x = p.X + Pad, w = p.Width - Pad * 2f, y = p.Y + Pad;
-        string user = Environment.UserName;
+        string user = ToolbarNativeControls.GetUserDisplayName();
         string initial = string.IsNullOrWhiteSpace(user) ? "U" : user[..1].ToUpperInvariant();
 
         // .user-profile-container (70x70 avatar + 28x28 corner Power & Lock buttons w/ 2px bg border)

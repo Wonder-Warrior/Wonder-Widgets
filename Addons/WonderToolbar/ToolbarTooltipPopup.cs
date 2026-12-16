@@ -115,11 +115,11 @@ internal sealed unsafe class ToolbarTooltipPopup : Form
 
         new Span<byte>((void*)_pBits, _surfW * _surfH * 4).Clear();
         var g = _surfaceGfx!;
-        g.SmoothingMode = SmoothingMode.HighQuality;
+        g.SmoothingMode = SmoothingMode.AntiAlias;
         g.InterpolationMode = InterpolationMode.HighQualityBicubic;
         g.PixelOffsetMode = PixelOffsetMode.HighQuality;
-        g.CompositingQuality = CompositingQuality.HighSpeed;
-        g.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
+        g.CompositingQuality = CompositingQuality.HighQuality;
+        g.TextRenderingHint = TextRenderingHint.AntiAlias;
 
         var cardR = new RectangleF(pad, pad, cardW, cardH);
         Color bg = WonderTheme.FromHex(cfg.BgColor, 255);
@@ -135,10 +135,12 @@ internal sealed unsafe class ToolbarTooltipPopup : Form
             g.FillPath(sbr, spath);
         }
 
-        using (var path = WonderTheme.RoundRect(cardR, 6f))
+        using (var path = WonderTheme.RoundRect(cardR, 8f))
         {
-            using var br = new SolidBrush(Color.FromArgb(248, Math.Min(255, bg.R + 4), Math.Min(255, bg.G + 5), Math.Min(255, bg.B + 4)));
+            using var br = new SolidBrush(Color.FromArgb(246, Math.Min(255, bg.R + 6), Math.Min(255, bg.G + 8), Math.Min(255, bg.B + 7)));
             g.FillPath(br, path);
+            using var rim = new Pen(Color.FromArgb(24, 255, 255, 255), 1f);
+            g.DrawPath(rim, path);
         }
 
         if (hasThumb && thumbnail != null)

@@ -68,8 +68,8 @@ internal sealed unsafe class DockOverlayForm : Form
     private bool _hasTooltipPos;
     private RectangleF _pillBounds;
 
-    private readonly Font _tooltipFont = new("Segoe UI Semibold", 12f, FontStyle.Regular, GraphicsUnit.Pixel);
-    private readonly Font _badgeFont = new("Segoe UI", 9.5f, FontStyle.Bold, GraphicsUnit.Pixel);
+    private readonly Font _tooltipFont = new("Segoe UI Variable Text Semibold", 12.5f, FontStyle.Regular, GraphicsUnit.Pixel);
+    private readonly Font _badgeFont = new("Segoe UI Variable Text Semibold", 10f, FontStyle.Bold, GraphicsUnit.Pixel);
     private readonly StringFormat _centerFmt = new() { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center, FormatFlags = StringFormatFlags.NoWrap };
     private ImageAttributes? _iconAttr;
     private string _filterKey = "";
@@ -866,11 +866,11 @@ internal sealed unsafe class DockOverlayForm : Form
 
     private void DrawDock(Graphics g)
     {
-        g.SmoothingMode = SmoothingMode.HighQuality;
+        g.SmoothingMode = SmoothingMode.AntiAlias;
         g.InterpolationMode = InterpolationMode.HighQualityBicubic;
         g.PixelOffsetMode = PixelOffsetMode.HighQuality;
-        g.CompositingQuality = CompositingQuality.HighSpeed;
-        g.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
+        g.CompositingQuality = CompositingQuality.HighQuality;
+        g.TextRenderingHint = TextRenderingHint.AntiAlias;
 
         float baseSz = Math.Clamp(_cfg.IconSize, 28, 68);
         float spacing = Math.Clamp(_cfg.ItemSpacing, 2, 20);
@@ -926,7 +926,7 @@ internal sealed unsafe class DockOverlayForm : Form
             g.FillPath(sbr, spath);
         }
 
-        // 2. Frosted Fluent acrylic pill body + subtle top edge sheen + crisp 1px rim
+        // 2. Minimalist Obsidian Frost pill body + delicate top specular edge + crisp hairline border
         Color bgCol = WonderTheme.FromHex(_cfg.BgColor, (int)(bgOp * easedReveal));
         Color bdCol = WonderTheme.FromHex(_cfg.BorderColor, (int)(Math.Clamp(_cfg.BorderOpacity, 0, 255) * easedReveal));
         Color accentCol = WonderTheme.FromHex(_cfg.AccentColor, 255);
@@ -938,9 +938,13 @@ internal sealed unsafe class DockOverlayForm : Form
                 g.FillPath(fillBr, pillPath);
 
             using (var sheenBr = new LinearGradientBrush(_pillBounds,
-                Color.FromArgb((int)(16 * easedReveal), 255, 255, 255),
+                Color.FromArgb((int)(20 * easedReveal), 255, 255, 255),
                 Color.FromArgb(0, 255, 255, 255), 90f))
                 g.FillPath(sheenBr, pillPath);
+
+            // Ultra-subtle frosted glass hairline border
+            using (var rimPen = new Pen(Color.FromArgb((int)(26 * easedReveal), 255, 255, 255), 1f))
+                g.DrawPath(rimPen, pillPath);
 
             if (bdCol.A > 2)
             {
@@ -1009,18 +1013,13 @@ internal sealed unsafe class DockOverlayForm : Form
                 ? new RectangleF(ix - spacing * 0.5f, MathF.Min(iy - 6f, pillY), sz + spacing, MathF.Max(pillY + pillH, iy + sz) - MathF.Min(iy - 6f, pillY))
                 : new RectangleF(MathF.Min(ix - 6f, pillX), iy - spacing * 0.5f, MathF.Max(pillX + pillW, ix + sz) - MathF.Min(ix - 6f, pillX), sz + spacing);
 
-            // Fluent squircle tile backdrop behind item (border-radius: 25%)
+            // Minimalist soft squircle tile highlight on focus/hover
             if (item.IsFocused || item.HoverGlow > 0.03f)
             {
-                int ga = Math.Clamp((int)((item.IsFocused ? 30f : 0f) + item.HoverGlow * 28f), 0, 56);
-                using var gp = WonderTheme.RoundRect(tileRect, sz * 0.25f);
+                int ga = Math.Clamp((int)((item.IsFocused ? 24f : 0f) + item.HoverGlow * 22f), 0, 44);
+                using var gp = WonderTheme.RoundRect(tileRect, sz * 0.28f);
                 using var gbr = new SolidBrush(Color.FromArgb(ga, item.IsFocused ? accentCol : Color.White));
                 g.FillPath(gbr, gp);
-                if (item.IsFocused || item.HoverGlow > 0.5f)
-                {
-                    using var gpen = new Pen(Color.FromArgb(item.IsFocused ? 75 : 38, item.IsFocused ? accentCol : Color.White), 1f);
-                    g.DrawPath(gpen, gp);
-                }
             }
 
             // Inner icon inset (~12% padding inside squircle tile for clean uniform framing)

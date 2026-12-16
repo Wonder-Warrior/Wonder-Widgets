@@ -351,14 +351,39 @@ internal sealed class DockWindowTracker : IDisposable
 
     private static Bitmap? ExtractShellIcon(string path)
     {
-        // Try SHGetFileInfo -> SHIL_EXTRALARGE (48px) or SHIL_JUMBO (256px via IImageList) first, fallback to ExtractAssociatedIcon
+        // 1. Primary: IShellItemImageFactory (256x256 native Windows 11 high-DPI app icon, zero 32px upscaling)
+        try
+        {
+            Guid iidFactory = new("bcc18b79-ba16-442f-80c4-8a59c30c463b");
+            if (SHCreateItemFromParsingName(path, IntPtr.Zero, in iidFactory, out IShellItemImageFactory? factory) == 0 && factory != null)
+            {
+                IntPtr hBmp = IntPtr.Zero;
+                try
+                {
+                    var sz = new SIZE_STRUCT { cx = 256, cy = 256 };
+                    if (factory.GetImage(sz, 0x00000004 /* SIIGBF_ICONONLY */ | 0x00000001 /* SIIGBF_BIGGERSIZEOK */, out hBmp) == 0 && hBmp != IntPtr.Zero)
+                    {
+                        using var raw = BitmapFromHBitmapWithAlpha(hBmp);
+                        if (raw != null && !IsTinyCornerIcon(raw))
+                            return ResizeToIconBitmap(raw, 192);
+                    }
+                }
+                finally
+                {
+                    if (hBmp != IntPtr.Zero) DeleteObject(hBmp);
+                    Marshal.ReleaseComObject(factory);
+                }
+            }
+        }
+        catch { }
+
+        // 2. Fallback: SHGetFileInfo -> SHIL_JUMBO (256px) or SHIL_EXTRALARGE (48px)
         try
         {
             var shfi = new SHFILEINFOW();
             IntPtr res = SHGetFileInfoW(path, 0, ref shfi, (uint)Marshal.SizeOf<SHFILEINFOW>(), SHGFI_SYSICONINDEX);
             if (res != IntPtr.Zero && shfi.iIcon >= 0)
             {
-                // SHIL_JUMBO = 4 (256x256), SHIL_EXTRALARGE = 2 (48x48)
                 foreach (int shil in new[] { 4, 2 })
                 {
                     Guid iid = new("46EB5926-582E-4017-9FDF-E8998DAA0950");
@@ -371,10 +396,9 @@ internal sealed class DockWindowTracker : IDisposable
                             {
                                 using var ico = Icon.FromHandle(hIcon);
                                 using var raw = ico.ToBitmap();
-                                // Check if Jumbo icon is actually a tiny icon stuck in top-left of 256x256 canvas
                                 if (shil == 4 && IsTinyCornerIcon(raw))
                                     continue;
-                                return ResizeToIconBitmap(raw, 128);
+                                return ResizeToIconBitmap(raw, 192);
                             }
                         }
                         finally
@@ -394,11 +418,47 @@ internal sealed class DockWindowTracker : IDisposable
             if (ico != null)
             {
                 using var raw = ico.ToBitmap();
-                return ResizeToIconBitmap(raw, 128);
+                return ResizeToIconBitmap(raw, 192);
             }
         }
         catch { }
         return null;
+    }
+
+    private static Bitmap? BitmapFromHBitmapWithAlpha(IntPtr hBitmap)
+    {
+        try
+        {
+            using var tmp = Image.FromHbitmap(hBitmap);
+            var rect = new Rectangle(0, 0, tmp.Width, tmp.Height);
+            var srcData = tmp.LockBits(rect, ImageLockMode.ReadOnly, PixelFormat.Format32bppArgb);
+            try
+            {
+                var dst = new Bitmap(tmp.Width, tmp.Height, PixelFormat.Format32bppPArgb);
+                var dstData = dst.LockBits(rect, ImageLockMode.WriteOnly, PixelFormat.Format32bppPArgb);
+                try
+                {
+                    int bytes = Math.Abs(srcData.Stride) * tmp.Height;
+                    var buf = new byte[bytes];
+                    Marshal.Copy(srcData.Scan0, buf, 0, bytes);
+                    for (int i = 0; i + 3 < bytes; i += 4)
+                    {
+                        byte a = buf[i + 3];
+                        if (a < 255)
+                        {
+                            buf[i]     = (byte)((buf[i] * a) / 255);
+                            buf[i + 1] = (byte)((buf[i + 1] * a) / 255);
+                            buf[i + 2] = (byte)((buf[i + 2] * a) / 255);
+                        }
+                    }
+                    Marshal.Copy(buf, 0, dstData.Scan0, bytes);
+                }
+                finally { dst.UnlockBits(dstData); }
+                return dst;
+            }
+            finally { tmp.UnlockBits(srcData); }
+        }
+        catch { return null; }
     }
 
     private static bool IsTinyCornerIcon(Bitmap bmp)
@@ -444,8 +504,9 @@ internal sealed class DockWindowTracker : IDisposable
         using var g = Graphics.FromImage(dst);
         g.Clear(Color.Transparent);
         g.InterpolationMode = System.Drawing.Drawing2D.InterpolationMode.HighQualityBicubic;
-        g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.HighQuality;
+        g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
         g.PixelOffsetMode = System.Drawing.Drawing2D.PixelOffsetMode.HighQuality;
+        g.CompositingQuality = System.Drawing.Drawing2D.CompositingQuality.HighQuality;
         using var ia = new ImageAttributes();
         ia.SetWrapMode(System.Drawing.Drawing2D.WrapMode.TileFlipXY);
         g.DrawImage(src, new Rectangle(0, 0, size, size), 0, 0, src.Width, src.Height, GraphicsUnit.Pixel, ia);
@@ -730,8 +791,19 @@ internal sealed class DockWindowTracker : IDisposable
         [PreserveSig] int GetIcon(int i, int flags, out IntPtr picon);
     }
 
+    [StructLayout(LayoutKind.Sequential)]
+    private struct SIZE_STRUCT { public int cx, cy; }
+
+    [ComImport, InterfaceType(ComInterfaceType.InterfaceIsIUnknown), Guid("bcc18b79-ba16-442f-80c4-8a59c30c463b")]
+    private interface IShellItemImageFactory
+    {
+        [PreserveSig] int GetImage(SIZE_STRUCT size, uint flags, out IntPtr phbm);
+    }
+
     [DllImport("shell32.dll", CharSet = CharSet.Unicode)] private static extern IntPtr SHGetFileInfoW(string pszPath, uint dwFileAttributes, ref SHFILEINFOW psfi, uint cbFileInfo, uint uFlags);
     [DllImport("shell32.dll", EntryPoint = "#727")] private static extern int SHGetImageList(int iImageList, ref Guid riid, [MarshalAs(UnmanagedType.Interface)] out IImageList ppv);
+    [DllImport("shell32.dll", CharSet = CharSet.Unicode)] private static extern int SHCreateItemFromParsingName(string pszPath, IntPtr pbc, in Guid riid, [MarshalAs(UnmanagedType.Interface)] out IShellItemImageFactory? ppv);
+    [DllImport("gdi32.dll")] private static extern bool DeleteObject(IntPtr hObject);
     [DllImport("user32.dll")] private static extern bool DestroyIcon(IntPtr hIcon);
     [DllImport("user32.dll")] private static extern bool EnumWindows(EnumWindowsProc lpEnumFunc, IntPtr lParam);
     [DllImport("user32.dll")] private static extern bool EnumChildWindows(IntPtr hWndParent, EnumWindowsProc lpEnumFunc, IntPtr lParam);

@@ -212,14 +212,20 @@ internal sealed unsafe class ToolbarOverlayForm : Form
         _cachedFontFamily = fam;
     }
 
+    private float Dpi => IsHandleCreated ? Math.Clamp(DeviceDpi / 96f, 1f, 3f) : 1f;
+    private float LogW => _surfW / Dpi;
+    private float LogH => _surfH / Dpi;
+    private PointF ToLogical(Point physical) { float d = Dpi; return new PointF(physical.X / d, physical.Y / d); }
+
     private bool IsBottom => _cfg.Position.Equals("Bottom", StringComparison.OrdinalIgnoreCase);
 
     private Rectangle GetOverlayBounds()
     {
         var scr = _screen.Bounds;
+        float d = Dpi;
         int barH = Math.Clamp(_cfg.BarHeight, 20, 40);
         int margin = _cfg.BarStyle == "Full Bar" ? 0 : Math.Clamp(_cfg.EdgeMargin, 0, 20);
-        int surfH = barH + margin + 6;
+        int surfH = (int)MathF.Ceiling((barH + margin + 8) * d);
         return IsBottom
             ? new Rectangle(scr.Left, scr.Bottom - surfH, scr.Width, surfH)
             : new Rectangle(scr.Left, scr.Top, scr.Width, surfH);
@@ -228,7 +234,7 @@ internal sealed unsafe class ToolbarOverlayForm : Form
     private Rectangle GetEdgeTriggerRect()
     {
         var scr = _screen.Bounds;
-        const int trigger = 4;
+        int trigger = (int)MathF.Ceiling(5f * Dpi);
         return IsBottom
             ? new Rectangle(scr.Left, scr.Bottom - trigger, scr.Width, trigger)
             : new Rectangle(scr.Left, scr.Top, scr.Width, trigger);
@@ -237,7 +243,8 @@ internal sealed unsafe class ToolbarOverlayForm : Form
     private Rectangle GetOverlapBand()
     {
         var scr = _screen.Bounds;
-        int h = Math.Clamp(_cfg.BarHeight, 20, 40) + (_cfg.BarStyle == "Full Bar" ? 0 : Math.Clamp(_cfg.EdgeMargin, 0, 20));
+        float d = Dpi;
+        int h = (int)MathF.Ceiling((Math.Clamp(_cfg.BarHeight, 20, 40) + (_cfg.BarStyle == "Full Bar" ? 0 : Math.Clamp(_cfg.EdgeMargin, 0, 20))) * d);
         return IsBottom
             ? new Rectangle(scr.Left + 40, scr.Bottom - h, Math.Max(200, scr.Width - 80), h)
             : new Rectangle(scr.Left + 40, scr.Top, Math.Max(200, scr.Width - 80), h);
@@ -307,11 +314,11 @@ internal sealed unsafe class ToolbarOverlayForm : Form
         QueueBackgroundPoll(nowMs);
 
         Point screenCursor = Cursor.Position;
-        Point localCursor = new(screenCursor.X - Left, screenCursor.Y - Top);
+        PointF localCursor = ToLogical(new Point(screenCursor.X - Left, screenCursor.Y - Top));
         bool inOverlay = Bounds.Contains(screenCursor);
         bool inEdge = GetEdgeTriggerRect().Contains(screenCursor);
         bool cursorOverBar = inOverlay && _revealProgress > 0.4f &&
-            (_hits.Any(h => h.Bounds.Contains(localCursor)) || (_cfg.BarStyle != "Floating Pills" && localCursor.Y >= 0 && localCursor.Y <= _surfH));
+            (_hits.Any(h => h.Bounds.Contains(localCursor)) || (_cfg.BarStyle != "Floating Pills" && localCursor.Y >= 0 && localCursor.Y <= LogH));
 
         UpdateAutoHide(nowMs, inEdge, cursorOverBar);
 
@@ -340,7 +347,7 @@ internal sealed unsafe class ToolbarOverlayForm : Form
 
         long nowMs = Environment.TickCount64;
         Point screenCursor = Cursor.Position;
-        Point localCursor = new(screenCursor.X - Left, screenCursor.Y - Top);
+        PointF localCursor = ToLogical(new Point(screenCursor.X - Left, screenCursor.Y - Top));
         bool inOverlay = Bounds.Contains(screenCursor);
         bool inEdge = GetEdgeTriggerRect().Contains(screenCursor);
 
@@ -364,8 +371,9 @@ internal sealed unsafe class ToolbarOverlayForm : Form
         if (_cfg.ShowTooltips && !_popupOpen && hoveredHit != null && !string.IsNullOrWhiteSpace(hoveredHit.TooltipTitle))
         {
             _tooltipPopup ??= new ToolbarTooltipPopup();
-            int ax = Left + (int)(hoveredHit.Bounds.X + hoveredHit.Bounds.Width * 0.5f);
-            int ay = IsBottom ? Top + (int)hoveredHit.Bounds.Top - 6 : Top + (int)hoveredHit.Bounds.Bottom + 6;
+            float d = Dpi;
+            int ax = Left + (int)((hoveredHit.Bounds.X + hoveredHit.Bounds.Width * 0.5f) * d);
+            int ay = IsBottom ? Top + (int)((hoveredHit.Bounds.Top - 6f) * d) : Top + (int)((hoveredHit.Bounds.Bottom + 6f) * d);
             _tooltipPopup.ShowTooltip(hoveredHit.Id, hoveredHit.TooltipTitle, hoveredHit.TooltipSub, hoveredHit.TooltipThumb,
                 new Point(ax, ay), _screen.Bounds, openUpward: IsBottom, _cfg);
         }
@@ -375,7 +383,7 @@ internal sealed unsafe class ToolbarOverlayForm : Form
         }
 
         bool cursorOverBar = inOverlay && _revealProgress > 0.4f &&
-            (hoveredHit != null || (_cfg.BarStyle != "Floating Pills" && localCursor.Y >= 0 && localCursor.Y <= _surfH));
+            (hoveredHit != null || (_cfg.BarStyle != "Floating Pills" && localCursor.Y >= 0 && localCursor.Y <= LogH));
         UpdateAutoHide(nowMs, inEdge, cursorOverBar);
 
         float targetReveal = _wantVisible ? 1f : 0f;
@@ -497,21 +505,25 @@ internal sealed unsafe class ToolbarOverlayForm : Form
 
     private void DrawToolbar(Graphics g, string clockStr)
     {
-        g.SmoothingMode = SmoothingMode.HighQuality;
+        float dpi = Dpi;
+        float lw = LogW, lh = LogH;
+        g.ResetTransform();
+        g.ScaleTransform(dpi, dpi);
+        g.SmoothingMode = SmoothingMode.AntiAlias;
         g.InterpolationMode = InterpolationMode.HighQualityBicubic;
         g.PixelOffsetMode = PixelOffsetMode.HighQuality;
-        g.CompositingQuality = CompositingQuality.HighSpeed;
-        g.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
+        g.CompositingQuality = CompositingQuality.HighQuality;
+        g.TextRenderingHint = TextRenderingHint.AntiAlias;
 
         int barH = Math.Clamp(_cfg.BarHeight, 20, 40);
         bool isFull = _cfg.BarStyle == "Full Bar";
         int margin = isFull ? 0 : Math.Clamp(_cfg.EdgeMargin, 2, 20);
         int sidePad = Math.Clamp(_cfg.SidePadding, 4, 20);
-        float radius = isFull ? 0f : (_cfg.CornerRadius > 0 ? Math.Clamp(_cfg.CornerRadius, 0, barH / 2) : barH * 0.3f);
+        float radius = isFull ? 0f : (_cfg.CornerRadius > 0 ? Math.Clamp(_cfg.CornerRadius, 0, barH / 2) : barH * 0.35f);
 
         float eased = 1f - MathF.Pow(1f - _revealProgress, 3f);
-        float slideOffset = (1f - eased) * (barH + margin + 6f);
-        float barY = MathF.Round(IsBottom ? (_surfH - margin - barH + slideOffset) : (margin - slideOffset));
+        float slideOffset = (1f - eased) * (barH + margin + 8f);
+        float barY = IsBottom ? (lh - margin - barH + slideOffset) : (margin - slideOffset);
 
         Color bgBase = WonderTheme.FromHex(_cfg.BgColor, 255);
         Color bdBase = WonderTheme.FromHex(_cfg.BorderColor, 255);
@@ -541,37 +553,38 @@ internal sealed unsafe class ToolbarOverlayForm : Form
             }
             if (centerItems.Count > 0)
             {
-                float cx = MathF.Round((_surfW - centerW) * 0.5f);
+                float cx = (lw - centerW) * 0.5f;
                 if (leftItems.Count > 0) cx = MathF.Max(cx, margin + leftW + 8f);
-                if (rightItems.Count > 0) cx = MathF.Min(cx, _surfW - margin - rightW - centerW - 8f);
+                if (rightItems.Count > 0) cx = MathF.Min(cx, lw - margin - rightW - centerW - 8f);
                 var rC = new RectangleF(cx, barY, centerW, barH);
                 DrawBarSurface(g, rC, radius, bgBase, bgAlpha, bdBase, bdAlpha, fullBar: false);
                 RenderZone(g, centerItems, rC.X + sidePad, barY, barH, gap, accentCol, eased);
             }
             if (rightItems.Count > 0)
             {
-                var rR = new RectangleF(_surfW - margin - rightW, barY, rightW, barH);
+                var rR = new RectangleF(lw - margin - rightW, barY, rightW, barH);
                 DrawBarSurface(g, rR, radius, bgBase, bgAlpha, bdBase, bdAlpha, fullBar: false);
                 RenderZone(g, rightItems, rR.X + sidePad, barY, barH, gap, accentCol, eased);
             }
         }
         else
         {
-            var barRect = new RectangleF(margin, barY, _surfW - margin * 2, barH);
+            var barRect = new RectangleF(margin, barY, lw - margin * 2, barH);
             DrawBarSurface(g, barRect, radius, bgBase, bgAlpha, bdBase, bdAlpha, fullBar: isFull);
 
             if (leftItems.Count > 0) RenderZone(g, leftItems, barRect.X + sidePad, barY, barH, gap, accentCol, eased);
             if (centerItems.Count > 0)
             {
                 float cw = MeasureContentOnly(centerItems, gap);
-                RenderZone(g, centerItems, MathF.Round((_surfW - cw) * 0.5f), barY, barH, gap, accentCol, eased);
+                RenderZone(g, centerItems, (lw - cw) * 0.5f, barY, barH, gap, accentCol, eased);
             }
             if (rightItems.Count > 0)
             {
                 float rw = MeasureContentOnly(rightItems, gap);
-                RenderZone(g, rightItems, MathF.Round(barRect.Right - sidePad - rw), barY, barH, gap, accentCol, eased);
+                RenderZone(g, rightItems, barRect.Right - sidePad - rw, barY, barH, gap, accentCol, eased);
             }
         }
+        g.ResetTransform();
     }
 
     private List<ZoneItem> BuildZoneItems(List<string> moduleIds, string zoneTag, Graphics g, string clockStr, Color text, Color muted, Color accent)
@@ -1042,6 +1055,16 @@ internal sealed unsafe class ToolbarOverlayForm : Form
             if (path != null) g.FillPath(fill, path);
             else g.FillRectangle(fill, r);
         }
+        // Subtle minimalist frosted glass hairline edge
+        using (var glassPen = new Pen(Color.FromArgb(Math.Clamp((int)(bgAlpha * 0.12f), 0, 28), 255, 255, 255), 1f))
+        {
+            if (fullBar)
+            {
+                float y = IsBottom ? r.Y + 0.5f : r.Bottom - 0.5f;
+                g.DrawLine(glassPen, r.X, y, r.Right, y);
+            }
+            else if (path != null) g.DrawPath(glassPen, path);
+        }
         if (bdAlpha > 0)
         {
             using var pen = new Pen(Color.FromArgb(bdAlpha, bd), 1f);
@@ -1253,7 +1276,8 @@ internal sealed unsafe class ToolbarOverlayForm : Form
         base.OnMouseDown(e);
         if (e.Button != MouseButtons.Left) return;
         _tooltipPopup?.HideTooltip();
-        var hit = _hits.FirstOrDefault(h => h.Bounds.Contains(e.Location));
+        var pt = ToLogical(e.Location);
+        var hit = _hits.FirstOrDefault(h => h.Bounds.Contains(pt));
         if (hit != null) { _pressedId = hit.Id; RenderAndCommit(force: true); }
     }
 
@@ -1261,7 +1285,8 @@ internal sealed unsafe class ToolbarOverlayForm : Form
     {
         base.OnMouseUp(e);
         if (!string.IsNullOrEmpty(_pressedId)) { _pressedId = ""; RenderAndCommit(force: true); }
-        var hit = _hits.FirstOrDefault(h => h.Bounds.Contains(e.Location));
+        var pt = ToLogical(e.Location);
+        var hit = _hits.FirstOrDefault(h => h.Bounds.Contains(pt));
         if (e.Button == MouseButtons.Left) hit?.OnLeftClick?.Invoke();
         else if (e.Button == MouseButtons.Right)
         {
@@ -1273,7 +1298,8 @@ internal sealed unsafe class ToolbarOverlayForm : Form
     protected override void OnMouseWheel(MouseEventArgs e)
     {
         base.OnMouseWheel(e);
-        var hit = _hits.FirstOrDefault(h => h.Bounds.Contains(e.Location));
+        var pt = ToLogical(e.Location);
+        var hit = _hits.FirstOrDefault(h => h.Bounds.Contains(pt));
         if (hit is { SupportsVolumeWheel: true })
         {
             _monitor.AdjustVolume(e.Delta > 0 ? 4 : -4);
@@ -1281,8 +1307,9 @@ internal sealed unsafe class ToolbarOverlayForm : Form
             if (_cfg.ShowTooltips && !_popupOpen)
             {
                 _tooltipPopup ??= new ToolbarTooltipPopup();
-                int ax = Left + (int)(hit.Bounds.X + hit.Bounds.Width * 0.5f);
-                int ay = IsBottom ? Top + (int)hit.Bounds.Top - 6 : Top + (int)hit.Bounds.Bottom + 6;
+                float d = Dpi;
+                int ax = Left + (int)((hit.Bounds.X + hit.Bounds.Width * 0.5f) * d);
+                int ay = IsBottom ? Top + (int)((hit.Bounds.Top - 6f) * d) : Top + (int)((hit.Bounds.Bottom + 6f) * d);
                 _tooltipPopup.ShowTooltip("volume", _monitor.Current.IsMuted ? "Volume: Muted" : $"Volume: {_monitor.Current.VolumePct}%",
                     null, null, new Point(ax, ay), _screen.Bounds, openUpward: IsBottom, _cfg);
             }
@@ -1317,10 +1344,11 @@ internal sealed unsafe class ToolbarOverlayForm : Form
         }
 
         var hit = _hits.FirstOrDefault(h => h.Id == anchorId);
-        int ax = hit != null ? Left + (int)(hit.Bounds.X + hit.Bounds.Width * 0.5f) : Left + Width / 2;
+        float d = Dpi;
+        int ax = hit != null ? Left + (int)((hit.Bounds.X + hit.Bounds.Width * 0.5f) * d) : Left + Width / 2;
         int ay = IsBottom
-            ? Top + (hit != null ? (int)hit.Bounds.Top - 4 : 0)
-            : Top + (hit != null ? (int)hit.Bounds.Bottom + 4 : _surfH);
+            ? Top + (hit != null ? (int)((hit.Bounds.Top - 4f) * d) : 0)
+            : Top + (hit != null ? (int)((hit.Bounds.Bottom + 4f) * d) : _surfH);
 
         _popupOpen = true;
         _activeFlyout = new ToolbarFlyoutForm(

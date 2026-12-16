@@ -22,7 +22,7 @@ internal sealed class MediaSessionSnapshot
 
 internal sealed class ToolbarTelemetrySnapshot
 {
-    public string UserName { get; set; } = Environment.UserName;
+    public string UserName { get; set; } = ToolbarNativeControls.GetUserDisplayName();
     public int CpuPct { get; set; }
     public int RamPct { get; set; }
     public double RamUsedGb { get; set; }

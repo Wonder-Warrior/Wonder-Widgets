@@ -234,11 +234,11 @@ internal sealed unsafe class ToolbarPowerModal : Form
         if (_surfaceGfx == null || _pBits == IntPtr.Zero || IsDisposed || !IsHandleCreated) return;
 
         var g = _surfaceGfx;
-        g.SmoothingMode = SmoothingMode.HighQuality;
+        g.SmoothingMode = SmoothingMode.AntiAlias;
         g.InterpolationMode = InterpolationMode.HighQualityBicubic;
         g.PixelOffsetMode = PixelOffsetMode.HighQuality;
-        g.CompositingQuality = CompositingQuality.HighSpeed;
-        g.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
+        g.CompositingQuality = CompositingQuality.HighQuality;
+        g.TextRenderingHint = TextRenderingHint.AntiAlias;
 
         // Exact power-menu.scss backdrop: oklch(... / 0.4)
         float ease = 1f - MathF.Pow(1f - _openAnim, 3f);
@@ -266,16 +266,19 @@ internal sealed unsafe class ToolbarPowerModal : Form
             g.FillPath(sbr, spath);
         }
 
-        using (var path = WonderTheme.RoundRect(card, 14f))
+        using (var path = WonderTheme.RoundRect(card, 16f))
         {
             using var br = new SolidBrush(surface);
             g.FillPath(br, path);
+            using var rim = new Pen(Color.FromArgb((int)(24 * ease), 255, 255, 255), 1f);
+            g.DrawPath(rim, path);
         }
 
         // User Profile Header (.power-menu-header: 48x48 circular avatar + 16px gap)
         float hx = card.X + 24f, hy = card.Y + 24f;
         var avR = new RectangleF(hx, hy, 48f, 48f);
         var avatar = ToolbarNativeControls.GetUserProfileBitmap();
+        string dispName = ToolbarNativeControls.GetUserDisplayName();
         if (avatar != null)
         {
             g.DrawImage(avatar, avR);
@@ -284,7 +287,7 @@ internal sealed unsafe class ToolbarPowerModal : Form
         {
             using var ab = new SolidBrush(Color.FromArgb((int)(40 * ease), accent));
             g.FillEllipse(ab, avR);
-            string init = string.IsNullOrWhiteSpace(Environment.UserName) ? "U" : Environment.UserName[..1].ToUpperInvariant();
+            string init = string.IsNullOrWhiteSpace(dispName) ? "U" : dispName[..1].ToUpperInvariant();
             using var at = new SolidBrush(accent);
             g.DrawString(init, _avFont, at, avR, _centerFmt);
         }
@@ -295,7 +298,7 @@ internal sealed unsafe class ToolbarPowerModal : Form
         }
 
         using (var tb = new SolidBrush(text))
-            g.DrawString($"See you soon, {Environment.UserName}", _titleFont, tb, hx + 64f, hy + 5f);
+            g.DrawString($"See you soon, {dispName}", _titleFont, tb, hx + 64f, hy + 5f);
         using (var mb = new SolidBrush(muted))
             g.DrawString(Environment.MachineName, _subFont, mb, hx + 64f, hy + 28f);
 

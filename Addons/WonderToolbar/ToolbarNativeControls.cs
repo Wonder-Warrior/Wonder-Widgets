@@ -1024,8 +1024,33 @@ internal static unsafe class ToolbarNativeControls
     }
 
     // =========================================================================
-    // 5. REAL WINDOWS USER PROFILE PICTURE & EXPANDABLE INLINE USER FILES
+    // 5. REAL WINDOWS USER DISPLAY NAME, PROFILE PICTURE & INLINE USER FILES
     // =========================================================================
+
+    private static string? _cachedDisplayName;
+
+    /// <summary>Returns the user's real Windows Display Name (e.g. "Wonder Warrior") via secur32 GetUserNameExW(NameDisplay=3).</summary>
+    public static string GetUserDisplayName()
+    {
+        if (_cachedDisplayName != null) return _cachedDisplayName;
+        try
+        {
+            uint sz = 256;
+            var sb = new StringBuilder(256);
+            if (GetUserNameExW(3 /* NameDisplay */, sb, ref sz) && sb.Length > 0)
+            {
+                string disp = sb.ToString().Trim();
+                if (!string.IsNullOrWhiteSpace(disp))
+                {
+                    _cachedDisplayName = disp;
+                    return disp;
+                }
+            }
+        }
+        catch { }
+        _cachedDisplayName = Environment.UserName;
+        return _cachedDisplayName;
+    }
 
     public static Bitmap? GetUserProfileBitmap()
     {
@@ -1034,13 +1059,42 @@ internal static unsafe class ToolbarNativeControls
 
         try
         {
-            var sb = new StringBuilder(520);
             string? picPath = null;
-            if (SHGetUserPicturePathEx(null, 0, null, sb, (uint)sb.Capacity, IntPtr.Zero, 0) == 0)
+
+            // 1. Primary: HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\AccountPicture\Users\<SID> (real Microsoft Account photo!)
+            try
             {
-                string p = sb.ToString();
-                if (File.Exists(p)) picPath = p;
+                string? sid = System.Security.Principal.WindowsIdentity.GetCurrent().User?.Value;
+                if (!string.IsNullOrWhiteSpace(sid))
+                {
+                    using var key = Registry.LocalMachine.OpenSubKey($@"SOFTWARE\Microsoft\Windows\CurrentVersion\AccountPicture\Users\{sid}");
+                    if (key != null)
+                    {
+                        foreach (string valName in new[] { "Image240", "Image192", "Image448", "Image208", "Image424", "Image1080", "Image96" })
+                        {
+                            if (key.GetValue(valName) is string candidate && File.Exists(candidate))
+                            {
+                                picPath = candidate;
+                                break;
+                            }
+                        }
+                    }
+                }
             }
+            catch { }
+
+            // 2. Fallback: SHGetUserPicturePathEx
+            if (picPath == null)
+            {
+                var sb = new StringBuilder(520);
+                if (SHGetUserPicturePathEx(null, 0, null, sb, (uint)sb.Capacity, IntPtr.Zero, 0) == 0)
+                {
+                    string p = sb.ToString();
+                    if (File.Exists(p)) picPath = p;
+                }
+            }
+
+            // 3. Final fallback: Public default avatar
             if (picPath == null)
             {
                 string pub = @"C:\ProgramData\Microsoft\User Account Pictures\user-192.png";
@@ -1050,14 +1104,15 @@ internal static unsafe class ToolbarNativeControls
             if (picPath != null)
             {
                 using var raw = new Bitmap(picPath);
-                var bmp = new Bitmap(96, 96, PixelFormat.Format32bppPArgb);
+                var bmp = new Bitmap(192, 192, PixelFormat.Format32bppPArgb);
                 using var g = Graphics.FromImage(bmp);
-                g.SmoothingMode = SmoothingMode.HighQuality;
+                g.SmoothingMode = SmoothingMode.AntiAlias;
                 g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+                g.CompositingQuality = CompositingQuality.HighQuality;
                 using var clip = new GraphicsPath();
-                clip.AddEllipse(0, 0, 96, 96);
+                clip.AddEllipse(0, 0, 192, 192);
                 g.SetClip(clip);
-                g.DrawImage(raw, 0, 0, 96, 96);
+                g.DrawImage(raw, 0, 0, 192, 192);
                 _cachedUserAvatar = bmp;
             }
         }
@@ -1610,6 +1665,7 @@ internal static unsafe class ToolbarNativeControls
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern IntPtr SendMessageTimeoutW(IntPtr hWnd, uint msg, IntPtr wParam, string lParam, uint flags, uint timeout, out IntPtr result);
 
     [DllImport("shell32.dll", EntryPoint = "#261", CharSet = CharSet.Unicode)] private static extern int SHGetUserPicturePathEx(string? username, uint flags, string? desiredSrcExt, StringBuilder path, uint pathLen, IntPtr srcPath, uint srcPathLen);
+    [DllImport("secur32.dll", CharSet = CharSet.Unicode)] private static extern bool GetUserNameExW(int nameFormat, StringBuilder lpNameBuffer, ref uint lpnSize);
 
     [DllImport("powrprof.dll")] private static extern uint PowerGetActiveScheme(IntPtr r, out IntPtr g);
     [DllImport("powrprof.dll")] private static extern uint PowerSetActiveScheme(IntPtr r, ref Guid g);
