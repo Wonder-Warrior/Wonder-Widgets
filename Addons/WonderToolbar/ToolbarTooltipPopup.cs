@@ -124,12 +124,10 @@ internal sealed unsafe class ToolbarTooltipPopup : Form
             g.FillPath(sbr, spath);
         }
 
-        using (var path = WonderTheme.RoundRect(cardR, 8f))
+        using (var path = WonderTheme.RoundRect(cardR, 6f))
         {
-            using var br = new SolidBrush(Color.FromArgb(244, Math.Min(255, bg.R + 10), Math.Min(255, bg.G + 12), Math.Min(255, bg.B + 11)));
+            using var br = new SolidBrush(Color.FromArgb(248, Math.Min(255, bg.R + 4), Math.Min(255, bg.G + 5), Math.Min(255, bg.B + 4)));
             g.FillPath(br, path);
-            using var rim = new Pen(Color.FromArgb(24, 255, 255, 255), 1f);
-            g.DrawPath(rim, path);
         }
 
         if (hasThumb && thumbnail != null)

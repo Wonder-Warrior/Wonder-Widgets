@@ -76,15 +76,16 @@ internal sealed unsafe class ToolbarPowerModal : Form
             new() { Id = "shut",    Label = "Shut Down", Danger = true, Execute = () => TryStart("shutdown.exe", "/s /t 0") }
         ];
 
-        const float cardW = 396f;
-        const float cardH = 356f;
+        // Exact power-menu.scss layout: padding 24px (--spacing-xl), gap 24px, 3x2 100x100 tiles
+        const float pad = 24f, tileW = 100f, tileH = 100f, gap = 24f;
+        const float cardW = pad * 2 + tileW * 3 + gap * 2; // 396px
+        const float cardH = pad + 48f + 24f + 1f + 24f + (tileH * 2 + gap) + pad; // 369px
         float cx = (_scrBounds.Width - cardW) * 0.5f;
         float cy = (_scrBounds.Height - cardH) * 0.5f;
         _cardRect = new RectangleF(cx, cy, cardW, cardH);
 
-        const float tileW = 104f, tileH = 100f, gap = 16f;
-        float gridX = cx + (cardW - (tileW * 3 + gap * 2)) * 0.5f;
-        float gridY = cy + 112f;
+        float gridX = cx + pad;
+        float gridY = cy + pad + 48f + 24f + 1f + 24f;
         for (int i = 0; i < _tiles.Count; i++)
         {
             int col = i % 3, row = i / 3;
@@ -233,38 +234,37 @@ internal sealed unsafe class ToolbarPowerModal : Form
         g.CompositingQuality = CompositingQuality.HighSpeed;
         g.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
 
+        // Exact power-menu.scss backdrop: oklch(... / 0.4)
         float ease = 1f - MathF.Pow(1f - _openAnim, 3f);
-        g.Clear(Color.FromArgb(Math.Clamp((int)(118 * ease), 0, 128), 8, 10, 12));
+        g.Clear(Color.FromArgb(Math.Clamp((int)(102 * ease), 0, 108), 8, 10, 12));
 
         Color bg = WonderTheme.FromHex(_cfg.BgColor, 255);
-        Color surface = Color.FromArgb((int)(246 * ease), Math.Min(255, bg.R + 10), Math.Min(255, bg.G + 13), Math.Min(255, bg.B + 11));
+        Color surface = Color.FromArgb((int)(250 * ease), Math.Min(255, bg.R + 12), Math.Min(255, bg.G + 14), Math.Min(255, bg.B + 12));
         Color text = Color.FromArgb((int)(250 * ease), WonderTheme.FromHex(_cfg.TextColor, 255));
         Color muted = Color.FromArgb((int)(205 * ease), WonderTheme.FromHex(_cfg.MutedColor, 255));
         Color accent = Color.FromArgb((int)(255 * ease), WonderTheme.FromHex(_cfg.AccentColor, 255));
 
-        float scaleY = (1f - ease) * 14f;
+        float scaleY = (1f - ease) * 12f;
         var card = new RectangleF(_cardRect.X, _cardRect.Y + scaleY, _cardRect.Width, _cardRect.Height);
 
-        // Soft elevation shadow
+        // Soft --shadow-l elevation
         for (int s = 5; s >= 1; s--)
         {
-            float sp = s * 4f;
-            using var spath = WonderTheme.RoundRect(new RectangleF(card.X - sp, card.Y - sp * 0.5f + 6f, card.Width + sp * 2, card.Height + sp * 1.5f), 16f + sp * 0.4f);
-            using var sbr = new SolidBrush(Color.FromArgb(Math.Clamp((int)(24 * ease * (1f - s / 6f)), 2, 24), 0, 0, 0));
+            float sp = s * 4.5f;
+            using var spath = WonderTheme.RoundRect(new RectangleF(card.X - sp, card.Y - sp * 0.4f + 8f, card.Width + sp * 2, card.Height + sp * 1.6f), 14f + sp * 0.35f);
+            using var sbr = new SolidBrush(Color.FromArgb(Math.Clamp((int)(26 * ease * (1f - s / 6f)), 2, 26), 0, 0, 0));
             g.FillPath(sbr, spath);
         }
 
-        using (var path = WonderTheme.RoundRect(card, 16f))
+        using (var path = WonderTheme.RoundRect(card, 14f))
         {
             using var br = new SolidBrush(surface);
             g.FillPath(br, path);
-            using var rim = new Pen(Color.FromArgb((int)(24 * ease), 255, 255, 255), 1f);
-            g.DrawPath(rim, path);
         }
 
-        // User Profile Header
-        float hx = card.X + 26f, hy = card.Y + 24f;
-        var avR = new RectangleF(hx, hy, 52f, 52f);
+        // User Profile Header (.power-menu-header: 48x48 circular avatar + 16px gap)
+        float hx = card.X + 24f, hy = card.Y + 24f;
+        var avR = new RectangleF(hx, hy, 48f, 48f);
         var avatar = ToolbarNativeControls.GetUserProfileBitmap();
         if (avatar != null)
         {
@@ -272,7 +272,7 @@ internal sealed unsafe class ToolbarPowerModal : Form
         }
         else
         {
-            using var ab = new SolidBrush(Color.FromArgb((int)(42 * ease), accent));
+            using var ab = new SolidBrush(Color.FromArgb((int)(40 * ease), accent));
             g.FillEllipse(ab, avR);
             string init = string.IsNullOrWhiteSpace(Environment.UserName) ? "U" : Environment.UserName[..1].ToUpperInvariant();
             using var at = new SolidBrush(accent);
@@ -280,39 +280,39 @@ internal sealed unsafe class ToolbarPowerModal : Form
         }
 
         using (var tb = new SolidBrush(text))
-            g.DrawString($"See you soon, {Environment.UserName}", _titleFont, tb, hx + 66f, hy + 6f);
+            g.DrawString($"See you soon, {Environment.UserName}", _titleFont, tb, hx + 64f, hy + 5f);
         using (var mb = new SolidBrush(muted))
-            g.DrawString(Environment.MachineName, _subFont, mb, hx + 66f, hy + 30f);
+            g.DrawString(Environment.MachineName, _subFont, mb, hx + 64f, hy + 28f);
 
-        using (var sep = new Pen(Color.FromArgb((int)(52 * ease), muted), 1f))
-            g.DrawLine(sep, card.X + 26f, card.Y + 92f, card.Right - 26f, card.Y + 92f);
+        using (var sep = new Pen(Color.FromArgb((int)(72 * ease), muted), 1f))
+            g.DrawLine(sep, card.X + 24f, card.Y + 96f, card.Right - 24f, card.Y + 96f);
 
-        // 3x2 Animated Lift/Scale Tiles
+        // 3x2 Animated Lift/Scale Tiles (.power-menu-item: 100x100, radius 10px, accent @ 10% -> 20%, translateY(-4px) scale(1.05))
         foreach (var t in _tiles)
         {
             float h = t.HoverAnim;
-            float lift = h * 4.5f;
-            float grow = h * 3f;
+            float lift = h * 4f;
+            float grow = h * 2.5f;
             var r = new RectangleF(t.BaseRect.X - grow, t.BaseRect.Y + scaleY - lift - grow, t.BaseRect.Width + grow * 2f, t.BaseRect.Height + grow * 2f);
 
             if (h > 0.05f)
             {
-                using var shp = WonderTheme.RoundRect(new RectangleF(r.X, r.Y + 6f, r.Width, r.Height), 12f);
-                using var shb = new SolidBrush(Color.FromArgb((int)(44 * h * ease), 0, 0, 0));
+                using var shp = WonderTheme.RoundRect(new RectangleF(r.X, r.Y + 8f, r.Width, r.Height), 10f);
+                using var shb = new SolidBrush(Color.FromArgb(Math.Clamp((int)(48 * h * ease), 0, 56), 0, 0, 0));
                 g.FillPath(shb, shp);
             }
 
-            Color tileFill = t.Danger
-                ? Color.FromArgb((int)((24 + 54 * h) * ease), 239, 68, 68)
-                : Color.FromArgb((int)((26 + 38 * h) * ease), accent);
-            using (var tp = WonderTheme.RoundRect(r, 12f))
-            using (var tbr = new SolidBrush(tileFill))
+            Color tileFill = Color.FromArgb((int)((26 + h * 28) * ease), accent);
+            using (var tp = WonderTheme.RoundRect(r, 10f))
+            {
+                using var tbr = new SolidBrush(tileFill);
                 g.FillPath(tbr, tp);
+            }
 
-            Color ic = t.Danger && h > 0.3f ? Color.FromArgb((int)(255 * ease), 254, 202, 202) : (h > 0.3f ? accent : text);
-            DrawPowerIcon(g, t.Id, new RectangleF(r.X + (r.Width - 24f) * 0.5f, r.Y + 23f, 24f, 24f), ic);
-            using var lb = new SolidBrush(text);
-            g.DrawString(t.Label, _tileFont, lb, new RectangleF(r.X + 4f, r.Y + 60f, r.Width - 8f, 22f), _centerFmt);
+            Color fg = t.Danger && h > 0.35f ? Color.FromArgb((int)(255 * ease), 248, 113, 113) : text;
+            DrawPowerIcon(g, t.Id, new RectangleF(r.X + (r.Width - 25f) * 0.5f, r.Y + 23f, 25f, 25f), fg);
+            using var lbr = new SolidBrush(fg);
+            g.DrawString(t.Label, _tileFont, lbr, new RectangleF(r.X + 4f, r.Y + 60f, r.Width - 8f, 22f), _centerFmt);
         }
 
         IntPtr hdcScreen = Win32.GetDC(IntPtr.Zero);

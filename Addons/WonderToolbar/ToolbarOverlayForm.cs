@@ -435,7 +435,7 @@ internal sealed unsafe class ToolbarOverlayForm : Form
         sb.Append(clockStr).Append('|').Append(_hoveredId).Append('|').Append(_pressedId)
           .Append('|').Append((int)(_revealProgress * 100))
           .Append('|').Append(_workspaces.ActiveIndex).Append('/').Append(_workspaces.Names.Count)
-          .Append('|').Append(ToolbarFlyoutForm.IsDndActive ? 'D' : 'n')
+          .Append('|').Append(ToolbarFlyoutForm.IsDndActive ? 'D' : 'n').Append(ToolbarFlyoutForm.UnreadToastCount)
           .Append('|').Append(s.ActiveLangShort)
           .Append('|').Append(s.ActiveAppName).Append('|').Append(s.ActiveWindowTitle)
           .Append("|C").Append(s.CpuPct).Append("|R").Append(s.RamPct)
@@ -611,11 +611,16 @@ internal sealed unsafe class ToolbarOverlayForm : Form
                         OnLeftClick = () => ToggleFlyout(ToolbarFlyoutKind.UserMenu, "user"),
                         Draw = (gfx, r, _) =>
                         {
+                            // Exact fancy-toolbar.scss: .ft-bar-item-content img { border-radius: itemSize * 0.3 }
                             var av = new RectangleF(r.X + 5f, MathF.Round(r.Y + (r.Height - 16f) * 0.5f), 16f, 16f);
-                            if (avBmp != null) gfx.DrawImage(avBmp, av);
+                            using var avClip = WonderTheme.RoundRect(av, 4.8f);
+                            if (avBmp != null)
+                            {
+                                var old = gfx.Clip; gfx.SetClip(avClip); gfx.DrawImage(avBmp, av); gfx.Clip = old;
+                            }
                             else
                             {
-                                using var ab = new SolidBrush(Color.FromArgb(48, accent)); gfx.FillEllipse(ab, av);
+                                using var ab = new SolidBrush(Color.FromArgb(48, accent)); gfx.FillPath(ab, avClip);
                                 using var at = new SolidBrush(accent); gfx.DrawString(initial, _smallFont, at, av, _centerFmt);
                             }
                             using var tb = new SolidBrush(text);
@@ -795,12 +800,15 @@ internal sealed unsafe class ToolbarOverlayForm : Form
 
                 case "net-speed":
                 {
-                    string txt = $"↓{ToolbarSystemMonitor.FormatSpeed(s.DownBytesPerSec)} ↑{ToolbarSystemMonitor.FormatSpeed(s.UpBytesPerSec)}";
+                    // Exact tb_network_usage/plugin/template.js format: ⇅ rx | tx
+                    string rx = s.DownBytesPerSec < 128 ? "-" : ToolbarSystemMonitor.FormatSpeed(s.DownBytesPerSec);
+                    string tx = s.UpBytesPerSec < 128 ? "-" : ToolbarSystemMonitor.FormatSpeed(s.UpBytesPerSec);
+                    string txt = $"⇅ {rx} | {tx}";
                     list.Add(new ZoneItem
                     {
                         Id = "net-speed",
                         TooltipTitle = s.NetConnected ? $"{s.AdapterName} ({s.LocalIp})" : "Offline",
-                        TooltipSub = txt,
+                        TooltipSub = $"Down: {rx}  •  Up: {tx}",
                         Width = MeasureTextW(g, txt, _textFont) + 14f,
                         OnLeftClick = () => ToggleFlyout(ToolbarFlyoutKind.Network, "net-speed"),
                         Draw = (gfx, r, _) => { using var tb = new SolidBrush(muted); gfx.DrawString(txt, _textFont, tb, new RectangleF(r.X + 7f, r.Y, r.Width - 14f, r.Height), _leftFmt); }
@@ -888,22 +896,36 @@ internal sealed unsafe class ToolbarOverlayForm : Form
                 case "battery":
                     if (s.HasBattery)
                     {
+                        // Exact tb_default_power/plugin/template.js: [bolt if charging] [battery icon] [XX%]
                         string batTxt = $"{s.BatteryPct}%";
                         string rem = s.IsCharging ? "Plugged in, charging"
                             : (s.BatteryLifeSec > 60 ? $"{s.BatteryLifeSec / 3600}h {(s.BatteryLifeSec % 3600) / 60}m remaining" : "On battery");
+                        float boltW = s.IsCharging ? 10f : 0f;
                         list.Add(new ZoneItem
                         {
                             Id = "battery",
                             TooltipTitle = $"Battery: {s.BatteryPct}%",
                             TooltipSub = rem,
-                            Width = 26f + MeasureTextW(g, batTxt, _textFont) + 6f,
+                            Width = boltW + 26f + MeasureTextW(g, batTxt, _textFont) + 6f,
                             OnLeftClick = () => ToggleFlyout(ToolbarFlyoutKind.QuickSettings, "battery"),
                             Draw = (gfx, r, _) =>
                             {
                                 Color fill = s.IsCharging ? accent : (s.BatteryPct <= 20 ? Color.FromArgb(255, 248, 113, 113) : text);
-                                DrawBatteryGlyph(gfx, r.X + 5f, MathF.Round(r.Y + (r.Height - 10f) * 0.5f), s.BatteryPct, text, fill);
+                                float bx = r.X + 5f;
+                                if (s.IsCharging)
+                                {
+                                    float cy = r.Y + r.Height * 0.5f;
+                                    using var boltBr = new SolidBrush(accent);
+                                    gfx.FillPolygon(boltBr, [
+                                        new PointF(bx + 4.5f, cy - 5.2f), new PointF(bx + 0.5f, cy + 0.6f),
+                                        new PointF(bx + 3.4f, cy + 0.6f), new PointF(bx + 2.2f, cy + 5.2f),
+                                        new PointF(bx + 6.8f, cy - 0.8f), new PointF(bx + 3.8f, cy - 0.8f)
+                                    ]);
+                                    bx += 9f;
+                                }
+                                DrawBatteryGlyph(gfx, bx, MathF.Round(r.Y + (r.Height - 10f) * 0.5f), s.BatteryPct, text, fill);
                                 using var tb = new SolidBrush(text);
-                                gfx.DrawString(batTxt, _textFont, tb, new RectangleF(r.X + 25f, r.Y, r.Width - 26f, r.Height), _leftFmt);
+                                gfx.DrawString(batTxt, _textFont, tb, new RectangleF(bx + 20f, r.Y, r.Width - (bx - r.X) - 20f, r.Height), _leftFmt);
                             }
                         });
                     }
@@ -974,22 +996,31 @@ internal sealed unsafe class ToolbarOverlayForm : Form
                 case "notifications":
                 {
                     bool dnd = ToolbarFlyoutForm.IsDndActive;
+                    int unread = ToolbarFlyoutForm.UnreadToastCount;
                     list.Add(new ZoneItem
                     {
                         Id = "notifications",
-                        TooltipTitle = dnd ? "Notifications (Do Not Disturb On)" : "Notifications",
+                        TooltipTitle = dnd ? "Notifications (Do Not Disturb On)" : (unread > 0 ? $"Notifications ({unread})" : "Notifications"),
                         TooltipSub = "Recent Windows alerts, DND & Clipboard",
-                        Width = dnd ? 38f : 26f,
+                        Width = 28f,
                         OnLeftClick = () => ToggleFlyout(ToolbarFlyoutKind.Notifications, "notifications"),
                         Draw = (gfx, r, _) =>
                         {
-                            if (dnd)
+                            DrawBellGlyph(gfx, MathF.Round(r.X + (r.Width - 12f) * 0.5f), MathF.Round(r.Y + (r.Height - 13f) * 0.5f), dnd ? accent : text);
+                            // Exact .ft-bar-item-badge: 12x12 circular pill top-right with inverse text
+                            if (dnd || unread > 0)
                             {
-                                using var zb = new SolidBrush(accent);
-                                gfx.DrawString("z", _smallFont, zb, r.X + 4f, r.Y + 4f);
-                                DrawBellGlyph(gfx, r.X + 18f, MathF.Round(r.Y + (r.Height - 13f) * 0.5f), accent);
+                                string btxt = dnd ? "z" : (unread > 9 ? "9+" : unread.ToString());
+                                float bw = btxt.Length > 1 ? 15f : 12f;
+                                var br = new RectangleF(r.Right - bw - 1f, r.Y + 1f, bw, 12f);
+                                using var bp = WonderTheme.RoundRect(br, 6f);
+                                using var bgBr = new SolidBrush(accent);
+                                gfx.FillPath(bgBr, bp);
+                                Color fgBadge = (0.299 * accent.R + 0.587 * accent.G + 0.114 * accent.B) > 140 ? Color.FromArgb(255, 12, 16, 13) : Color.White;
+                                using var fnt = new Font("Segoe UI", 8.2f, FontStyle.Bold, GraphicsUnit.Pixel);
+                                using var fgBr = new SolidBrush(fgBadge);
+                                gfx.DrawString(btxt, fnt, fgBr, br, _centerFmt);
                             }
-                            else DrawBellGlyph(gfx, MathF.Round(r.X + (r.Width - 12f) * 0.5f), MathF.Round(r.Y + (r.Height - 13f) * 0.5f), text);
                         }
                     });
                     break;
