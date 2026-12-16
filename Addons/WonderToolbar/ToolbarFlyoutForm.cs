@@ -333,17 +333,17 @@ internal sealed unsafe class ToolbarFlyoutForm : Form
             g.FillPath(sbr, spath);
         }
 
-        // Main glass container
-        int bgA = Math.Clamp((int)(Math.Max(_cfg.BgOpacity, 228) * ease), 0, 248);
-        using (var path = WonderTheme.RoundRect(panelR, 16f))
+        // Main Fluent acrylic glass container (12px crisp corners, subtle top sheen, 1px rim)
+        int bgA = Math.Clamp((int)(Math.Max(_cfg.BgOpacity, 232) * ease), 0, 248);
+        using (var path = WonderTheme.RoundRect(panelR, 12f))
         {
-            var topCol = Color.FromArgb(bgA, Math.Min(255, bg.R + 10), Math.Min(255, bg.G + 14), Math.Min(255, bg.B + 12));
+            var topCol = Color.FromArgb(bgA, Math.Min(255, bg.R + 8), Math.Min(255, bg.G + 11), Math.Min(255, bg.B + 9));
             var botCol = Color.FromArgb(bgA, bg.R, bg.G, bg.B);
             using (var grad = new LinearGradientBrush(panelR, topCol, botCol, 90f))
                 g.FillPath(grad, path);
 
-            var sheenR = new RectangleF(px + 1, py + 1, _panelW - 2, 72f);
-            using (var sheen = new LinearGradientBrush(sheenR, Color.FromArgb((int)(18 * ease), 255, 255, 255), Color.FromArgb(0, 255, 255, 255), 90f))
+            var sheenR = new RectangleF(px + 1, py + 1, _panelW - 2, 56f);
+            using (var sheen = new LinearGradientBrush(sheenR, Color.FromArgb((int)(14 * ease), 255, 255, 255), Color.FromArgb(0, 255, 255, 255), 90f))
             {
                 var oldClip = g.Clip;
                 g.SetClip(path, CombineMode.Intersect);
@@ -351,7 +351,7 @@ internal sealed unsafe class ToolbarFlyoutForm : Form
                 g.Clip = oldClip;
             }
 
-            using var bdPen = new Pen(Color.FromArgb((int)(Math.Max(110, _cfg.BorderOpacity) * ease), bd), 1.2f);
+            using var bdPen = new Pen(Color.FromArgb((int)(Math.Max(90, _cfg.BorderOpacity) * ease), bd), 1f);
             g.DrawPath(bdPen, path);
         }
 
@@ -709,17 +709,17 @@ internal sealed unsafe class ToolbarFlyoutForm : Form
             var t = tiles[i];
             bool hov = _hoveredId == t.id;
 
-            using var tp = WonderTheme.RoundRect(tr, 11f);
+            using var tp = WonderTheme.RoundRect(tr, 8f);
             Color fill = t.active
-                ? Color.FromArgb((int)((hov ? 68 : 42) * ease), accent)
-                : Color.FromArgb((int)((hov ? 44 : 20) * ease), 255, 255, 255);
+                ? Color.FromArgb((int)((hov ? 235 : 210) * ease), accent)
+                : Color.FromArgb((int)((hov ? 38 : 18) * ease), 255, 255, 255);
             using (var fb = new SolidBrush(fill)) g.FillPath(fb, tp);
-            using (var fp = new Pen(Color.FromArgb((int)((t.active || hov ? 125 : 42) * ease), t.active || hov ? accent : bd), 1f))
-                g.DrawPath(fp, tp);
+            using (var fp = new Pen(Color.FromArgb((int)((t.active ? 0 : (hov ? 95 : 36)) * ease), hov ? accent : bd), 1f))
+                if (!t.active) g.DrawPath(fp, tp);
 
-            Color ic = t.active || hov ? accent : muted;
+            Color ic = t.active ? Color.FromArgb((int)(255 * ease), 10, 14, 11) : (hov ? accent : text);
             DrawQuickTileGlyph(g, t.id, new RectangleF(tr.X + (tr.Width - 14f) * 0.5f, tr.Y + 11f, 14f, 14f), ic);
-            using (var lb = new SolidBrush(t.active ? text : muted))
+            using (var lb = new SolidBrush(t.active ? Color.FromArgb((int)(255 * ease), 10, 14, 11) : (hov ? text : muted)))
                 g.DrawString(t.label, _subFont, lb, new RectangleF(tr.X + 4, tr.Y + 31f, tr.Width - 8, 16f), _centerFmt);
 
             _hits.Add(new HitBox { Id = t.id, Bounds = tr, OnClick = t.act });

@@ -23,17 +23,17 @@ public sealed class WonderDockConfig
     public int DelayToHideMs { get; set; } = 750;
     public bool HideWindowsTaskbar { get; set; } = false;
 
-    // Sizing & macOS Wave Animation
-    public int IconSize { get; set; } = 48;                // 28..68 px
-    public int ZoomSize { get; set; } = 76;                // 44..108 px (macOS pop-up peak size)
-    public float WaveRadius { get; set; } = 2.6f;          // 1.2..4.0 neighboring icons affected
-    public int PopLiftPx { get; set; } = 16;               // 0..32 px upward macOS icon pop-up lift
+    // Sizing & macOS/Seelen Wave Animation
+    public int IconSize { get; set; } = 50;                // 28..68 px
+    public int ZoomSize { get; set; } = 70;                // 44..108 px (pop-up peak size)
+    public float WaveRadius { get; set; } = 2.4f;          // 1.2..4.0 wave spread
+    public int PopLiftPx { get; set; } = 12;               // 0..32 px upward pop-up lift
     public bool EnableMagnification { get; set; } = true;
     public bool EnableLaunchBounce { get; set; } = true;
     public int ItemSpacing { get; set; } = 8;              // 2..20 px
-    public int Padding { get; set; } = 9;                  // 4..20 px
-    public int EdgeMargin { get; set; } = 10;              // 0..32 px
-    public int CornerRadius { get; set; } = 22;            // 0..36 px
+    public int Padding { get; set; } = 8;                  // 4..20 px
+    public int EdgeMargin { get; set; } = 8;               // 0..32 px
+    public int CornerRadius { get; set; } = 14;            // 0..36 px
 
     // Features & Indicators
     public bool ShowStartButton { get; set; } = true;
@@ -99,21 +99,21 @@ internal static class DockPresets
         {
             PresetName = "Wonder Emerald",
             Position = "Bottom", DockMode = "Floating Pill", HideMode = "OnOverlap",
-            IconSize = 48, ZoomSize = 76, WaveRadius = 2.6f, PopLiftPx = 16,
+            IconSize = 50, ZoomSize = 70, WaveRadius = 2.4f, PopLiftPx = 12,
             EnableMagnification = true, EnableLaunchBounce = true, UseCustomStartMenu = true,
-            ItemSpacing = 8, Padding = 9, EdgeMargin = 10, CornerRadius = 22,
-            BgColor = "090E0B", BgOpacity = 224, BorderColor = "3BFF53", BorderOpacity = 105,
+            ItemSpacing = 8, Padding = 8, EdgeMargin = 8, CornerRadius = 14,
+            BgColor = "0B100D", BgOpacity = 220, BorderColor = "3BFF53", BorderOpacity = 85,
             AccentColor = "3BFF53", IndicatorColor = "3BFF53", IconFilter = "Normal", IconBrightness = 100
         },
         ["Dark Glass"] = () => new WonderDockConfig
         {
             PresetName = "Dark Glass",
             Position = "Bottom", DockMode = "Floating Pill", HideMode = "OnOverlap",
-            IconSize = 48, ZoomSize = 74, WaveRadius = 2.5f, PopLiftPx = 15,
+            IconSize = 50, ZoomSize = 70, WaveRadius = 2.4f, PopLiftPx = 12,
             EnableMagnification = true, EnableLaunchBounce = true, UseCustomStartMenu = true,
-            ItemSpacing = 8, Padding = 9, EdgeMargin = 10, CornerRadius = 20,
-            BgColor = "121418", BgOpacity = 210, BorderColor = "424A58", BorderOpacity = 125,
-            AccentColor = "3BFF53", IndicatorColor = "FFFFFF", IconFilter = "Normal", IconBrightness = 100
+            ItemSpacing = 8, Padding = 8, EdgeMargin = 8, CornerRadius = 14,
+            BgColor = "16181C", BgOpacity = 212, BorderColor = "FFFFFF", BorderOpacity = 34,
+            AccentColor = "60A5FA", IndicatorColor = "FFFFFF", IconFilter = "Normal", IconBrightness = 100
         },
         ["macOS Frosted"] = () => new WonderDockConfig
         {

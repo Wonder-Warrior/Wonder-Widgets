@@ -527,63 +527,63 @@ internal sealed unsafe class ToolbarOverlayForm : Form
         var centerSegs = BuildCenterSegments(g, clockStr, textCol, mutedCol, accentCol);
         var rightSegs = BuildRightSegments(g, textCol, mutedCol, accentCol);
 
-        const float gap = 6f;
+        const float gap = 3f;
 
         if (_cfg.BarStyle == "Floating Pills")
         {
-            float leftW = MeasureZoneWidth(leftSegs, gap, sidePad);
-            float centerW = MeasureZoneWidth(centerSegs, gap, sidePad);
-            float rightW = MeasureZoneWidth(rightSegs, gap, sidePad);
+            float leftW = MathF.Round(MeasureZoneWidth(leftSegs, gap, sidePad));
+            float centerW = MathF.Round(MeasureZoneWidth(centerSegs, gap, sidePad));
+            float rightW = MathF.Round(MeasureZoneWidth(rightSegs, gap, sidePad));
 
             if (leftSegs.Count > 0)
             {
-                var rL = new RectangleF(margin, barY, leftW, barH);
+                var rL = new RectangleF(margin, MathF.Round(barY), leftW, barH);
                 DrawGlassPill(g, rL, radius, bgBase, bgAlpha, bdBase, bdAlpha, fullBar: false, eased);
                 DrawSmoothHoverPillIfInside(g, rL, accentCol, eased);
-                RenderZone(g, leftSegs, rL.X + sidePad, barY, barH, gap);
+                RenderZone(g, leftSegs, rL.X + sidePad, rL.Y, barH, gap);
             }
 
             if (centerSegs.Count > 0)
             {
-                float cx = (_surfW - centerW) * 0.5f;
+                float cx = MathF.Round((_surfW - centerW) * 0.5f);
                 if (leftSegs.Count > 0) cx = MathF.Max(cx, margin + leftW + 8f);
                 if (rightSegs.Count > 0) cx = MathF.Min(cx, _surfW - margin - rightW - centerW - 8f);
-                var rC = new RectangleF(cx, barY, centerW, barH);
+                var rC = new RectangleF(cx, MathF.Round(barY), centerW, barH);
                 DrawGlassPill(g, rC, radius, bgBase, bgAlpha, bdBase, bdAlpha, fullBar: false, eased);
                 DrawSmoothHoverPillIfInside(g, rC, accentCol, eased);
-                RenderZone(g, centerSegs, rC.X + sidePad, barY, barH, gap);
+                RenderZone(g, centerSegs, rC.X + sidePad, rC.Y, barH, gap);
             }
 
             if (rightSegs.Count > 0)
             {
-                var rR = new RectangleF(_surfW - margin - rightW, barY, rightW, barH);
+                var rR = new RectangleF(_surfW - margin - rightW, MathF.Round(barY), rightW, barH);
                 DrawGlassPill(g, rR, radius, bgBase, bgAlpha, bdBase, bdAlpha, fullBar: false, eased);
                 DrawSmoothHoverPillIfInside(g, rR, accentCol, eased);
-                RenderZone(g, rightSegs, rR.X + sidePad, barY, barH, gap);
+                RenderZone(g, rightSegs, rR.X + sidePad, rR.Y, barH, gap);
             }
         }
         else
         {
             bool isFull = _cfg.BarStyle == "Full Bar";
-            var barRect = new RectangleF(margin, barY, _surfW - margin * 2, barH);
+            var barRect = new RectangleF(margin, MathF.Round(barY), _surfW - margin * 2, barH);
             DrawGlassPill(g, barRect, radius, bgBase, bgAlpha, bdBase, bdAlpha, fullBar: isFull, eased);
             DrawSmoothHoverPillIfInside(g, barRect, accentCol, eased);
 
             if (leftSegs.Count > 0)
-                RenderZone(g, leftSegs, barRect.X + sidePad, barY, barH, gap);
+                RenderZone(g, leftSegs, barRect.X + sidePad, barRect.Y, barH, gap);
 
             if (centerSegs.Count > 0)
             {
                 float cContentW = MeasureContentOnly(centerSegs, gap);
-                float cx = (_surfW - cContentW) * 0.5f;
-                RenderZone(g, centerSegs, cx, barY, barH, gap);
+                float cx = MathF.Round((_surfW - cContentW) * 0.5f);
+                RenderZone(g, centerSegs, cx, barRect.Y, barH, gap);
             }
 
             if (rightSegs.Count > 0)
             {
                 float rContentW = MeasureContentOnly(rightSegs, gap);
-                float rx = barRect.Right - sidePad - rContentW;
-                RenderZone(g, rightSegs, rx, barY, barH, gap);
+                float rx = MathF.Round(barRect.Right - sidePad - rContentW);
+                RenderZone(g, rightSegs, rx, barRect.Y, barH, gap);
             }
         }
     }
@@ -594,10 +594,10 @@ internal sealed unsafe class ToolbarOverlayForm : Form
         float midX = _hoverX + _hoverW * 0.5f;
         if (midX < container.Left || midX > container.Right) return;
 
-        var hr = new RectangleF(_hoverX, _hoverY, _hoverW, _hoverH);
-        using var hp = WonderTheme.RoundRect(hr, MathF.Min(9f, _hoverH * 0.45f));
-        using var hb = new SolidBrush(Color.FromArgb(Math.Clamp((int)(34 * _hoverAlpha * eased), 0, 48), accent));
-        using var hpen = new Pen(Color.FromArgb(Math.Clamp((int)(95 * _hoverAlpha * eased), 0, 120), accent), 1f);
+        var hr = new RectangleF(MathF.Round(_hoverX), MathF.Round(_hoverY), MathF.Round(_hoverW), MathF.Round(_hoverH));
+        using var hp = WonderTheme.RoundRect(hr, MathF.Min(7f, _hoverH * 0.35f));
+        using var hb = new SolidBrush(Color.FromArgb(Math.Clamp((int)(28 * _hoverAlpha * eased), 0, 38), accent));
+        using var hpen = new Pen(Color.FromArgb(Math.Clamp((int)(78 * _hoverAlpha * eased), 0, 96), accent), 1f);
         g.FillPath(hb, hp);
         g.DrawPath(hpen, hp);
     }
@@ -813,7 +813,7 @@ internal sealed unsafe class ToolbarOverlayForm : Form
 
         if (_cfg.ShowDateTime)
         {
-            float w = MeasureTextW(g, clockStr, _boldFont) + 26f;
+            float w = MeasureTextW(g, clockStr, _boldFont) + 18f;
             list.Add(new ZoneSegment
             {
                 Id = "clock",
@@ -822,11 +822,8 @@ internal sealed unsafe class ToolbarOverlayForm : Form
                 OnRightClick = ToolbarSystemMonitor.OpenNotificationsAndCalendar,
                 Draw = (gfx, r, _) =>
                 {
-                    // Subtle accent indicator dot before clock
-                    using (var dot = new SolidBrush(accent))
-                        gfx.FillEllipse(dot, r.X + 8f, r.Y + (r.Height - 5f) * 0.5f, 5f, 5f);
                     using var tb = new SolidBrush(text);
-                    gfx.DrawString(clockStr, _boldFont, tb, new RectangleF(r.X + 16f, r.Y, r.Width - 20f, r.Height), _leftFmt);
+                    gfx.DrawString(clockStr, _boldFont, tb, r, _centerFmt);
                 }
             });
         }

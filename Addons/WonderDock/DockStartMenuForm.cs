@@ -45,8 +45,8 @@ internal sealed unsafe class DockStartMenuForm : Form
     private Graphics? _surfaceGfx;
 
     private const int ShadowPad = 18;
-    private const int PanelW = 540;
-    private const int PanelH = 548;
+    private const int PanelW = 580;
+    private const int PanelH = 556;
     private const int SurfW = PanelW + ShadowPad * 2;
     private const int SurfH = PanelH + ShadowPad * 2 + 16;
 
@@ -425,12 +425,12 @@ internal sealed unsafe class DockStartMenuForm : Form
             IsPinned = true
         }).ToList();
 
-        if (list.Count < 16 && _allApps.Count > 0)
+        if (list.Count < 20 && _allApps.Count > 0)
         {
             var existing = new HashSet<string>(list.Select(x => x.Name), StringComparer.OrdinalIgnoreCase);
             foreach (var app in _allApps)
             {
-                if (list.Count >= 16) break;
+                if (list.Count >= 20) break;
                 if (existing.Add(app.Name))
                     list.Add(app);
             }
@@ -494,17 +494,17 @@ internal sealed unsafe class DockStartMenuForm : Form
             g.FillPath(sbr, spath);
         }
 
-        // 2. Main dark glass card with top sheen and emerald accent edge
-        int bgA = Math.Clamp((int)(Math.Max(_cfg.BgOpacity, 226) * ease), 0, 248);
-        using (var path = WonderTheme.RoundRect(panelR, 20f))
+        // 2. Main Fluent acrylic glass card (14px radius, subtle top sheen, crisp 1px edge)
+        int bgA = Math.Clamp((int)(Math.Max(_cfg.BgOpacity, 232) * ease), 0, 248);
+        using (var path = WonderTheme.RoundRect(panelR, 14f))
         {
-            var topCol = Color.FromArgb(bgA, Math.Min(255, bgBase.R + 10), Math.Min(255, bgBase.G + 14), Math.Min(255, bgBase.B + 12));
+            var topCol = Color.FromArgb(bgA, Math.Min(255, bgBase.R + 8), Math.Min(255, bgBase.G + 11), Math.Min(255, bgBase.B + 9));
             var botCol = Color.FromArgb(bgA, bgBase.R, bgBase.G, bgBase.B);
             using (var grad = new LinearGradientBrush(panelR, topCol, botCol, 90f))
                 g.FillPath(grad, path);
 
-            var sheenR = new RectangleF(px + 1, py + 1, PanelW - 2, 95f);
-            using (var sheen = new LinearGradientBrush(sheenR, Color.FromArgb((int)(20 * ease), 255, 255, 255), Color.FromArgb(0, 255, 255, 255), 90f))
+            var sheenR = new RectangleF(px + 1, py + 1, PanelW - 2, 72f);
+            using (var sheen = new LinearGradientBrush(sheenR, Color.FromArgb((int)(14 * ease), 255, 255, 255), Color.FromArgb(0, 255, 255, 255), 90f))
             {
                 var oldClip = g.Clip;
                 g.SetClip(path, CombineMode.Intersect);
@@ -512,16 +512,16 @@ internal sealed unsafe class DockStartMenuForm : Form
                 g.Clip = oldClip;
             }
 
-            using var bdPen = new Pen(Color.FromArgb((int)(Math.Max(110, _cfg.BorderOpacity) * ease), bdBase), 1.25f);
+            using var bdPen = new Pen(Color.FromArgb((int)(Math.Max(95, _cfg.BorderOpacity) * ease), bdBase), 1f);
             g.DrawPath(bdPen, path);
         }
 
-        // 3. Search Bar
-        var searchR = new RectangleF(px + 20f, py + 18f, PanelW - 40f, 38f);
-        using (var sp = WonderTheme.RoundRect(searchR, 12f))
+        // 3. Fluent Pill Search Bar with subtle bottom accent highlight
+        var searchR = new RectangleF(px + 22f, py + 18f, PanelW - 44f, 36f);
+        using (var sp = WonderTheme.RoundRect(searchR, 18f))
         {
-            using var sb = new SolidBrush(Color.FromArgb((int)(190 * ease), 14, 20, 17));
-            using var sbd = new Pen(Color.FromArgb((int)((string.IsNullOrEmpty(_searchQuery) ? 75 : 175) * ease), accent), 1.2f);
+            using var sb = new SolidBrush(Color.FromArgb((int)(175 * ease), 12, 17, 14));
+            using var sbd = new Pen(Color.FromArgb((int)((string.IsNullOrEmpty(_searchQuery) ? 62 : 165) * ease), accent), 1f);
             g.FillPath(sb, sp);
             g.DrawPath(sbd, sp);
         }
@@ -566,8 +566,8 @@ internal sealed unsafe class DockStartMenuForm : Form
 
         if (!searching && _activeTab == "Pinned")
         {
-            const int cols = 4;
-            const float cellW = 122f;
+            const int cols = 5;
+            const float cellW = 104f;
             const float cellH = 88f;
             const float gapX = 6f;
             const float gapY = 6f;
@@ -590,20 +590,20 @@ internal sealed unsafe class DockStartMenuForm : Form
 
                 if (hov)
                 {
-                    using var tp = WonderTheme.RoundRect(tileR, 12f);
-                    using var tb = new SolidBrush(Color.FromArgb((int)(34 * ease), accent));
-                    using var tpen = new Pen(Color.FromArgb((int)(110 * ease), accent), 1.1f);
+                    using var tp = WonderTheme.RoundRect(tileR, 9f);
+                    using var tb = new SolidBrush(Color.FromArgb((int)(32 * ease), accent));
+                    using var tpen = new Pen(Color.FromArgb((int)(90 * ease), accent), 1f);
                     g.FillPath(tb, tp);
                     g.DrawPath(tpen, tp);
                 }
 
                 var bmp = GetAppIcon(app);
-                float icoSz = hov ? 42f : 38f;
-                var icoR = new RectangleF(cx + (cellW - icoSz) * 0.5f, cy + 12f - (hov ? 2f : 0f), icoSz, icoSz);
+                float icoSz = hov ? 40f : 36f;
+                var icoR = new RectangleF(MathF.Round(cx + (cellW - icoSz) * 0.5f), MathF.Round(cy + 14f - (hov ? 1.5f : 0f)), icoSz, icoSz);
                 g.DrawImage(bmp, icoR);
 
                 using (var nb = new SolidBrush(textCol))
-                    g.DrawString(app.Name, _itemFont, nb, new RectangleF(cx + 6f, cy + 58f, cellW - 12f, 22f), _centerFmt);
+                    g.DrawString(app.Name, _itemFont, nb, new RectangleF(cx + 4f, cy + 58f, cellW - 8f, 22f), _centerFmt);
 
                 if (tileR.Top >= contentR.Top - 10 && tileR.Bottom <= contentR.Bottom + 10)
                 {
