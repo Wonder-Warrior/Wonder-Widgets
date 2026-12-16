@@ -57,6 +57,8 @@ internal sealed unsafe class DockOverlayForm : Form
     private bool _cursorInDock;
     private bool _menuOpen;
     private DockStartMenuForm? _startMenu;
+    private DockPreviewPopup? _previewPopup;
+    private long _previewHideTick;
 
     private int _hoveredIndex = -1;
     private int _pressedIndex = -1;
@@ -455,8 +457,23 @@ internal sealed unsafe class DockOverlayForm : Form
         Point local = new(cursorScreen.X - Left, cursorScreen.Y - Top);
         bool inEdge = GetEdgeTriggerRect().Contains(cursorScreen);
         bool overDockNow = _revealProgress > 0.25f && GetHoverZone().Contains(local);
+        bool overPreview = _previewPopup is { IsCursorInside: true };
 
-        EvaluateAutoHide(nowTick, inEdge, overDockNow || _menuOpen);
+        EvaluateAutoHide(nowTick, inEdge, overDockNow || _menuOpen || overPreview);
+
+        if (_previewPopup is { Visible: true } && !overDockNow && !overPreview)
+        {
+            if (_previewHideTick == 0) _previewHideTick = nowTick;
+            else if (nowTick - _previewHideTick >= 180)
+            {
+                _previewPopup.HidePreview();
+                _previewHideTick = 0;
+            }
+        }
+        else if (overPreview)
+        {
+            _previewHideTick = 0;
+        }
 
         float targetReveal = _wantVisible ? 1f : 0f;
         bool needSlide = MathF.Abs(targetReveal - _revealProgress) > 0.002f;
@@ -522,8 +539,9 @@ internal sealed unsafe class DockOverlayForm : Form
 
         bool inEdge = GetEdgeTriggerRect().Contains(cursorScreen);
         bool overDockNow = _revealProgress > 0.25f && GetHoverZone().Contains(local);
+        bool overPreview = _previewPopup is { IsCursorInside: true };
 
-        EvaluateAutoHide(nowTick, inEdge, overDockNow || _menuOpen);
+        EvaluateAutoHide(nowTick, inEdge, overDockNow || _menuOpen || overPreview);
 
         // Smooth critically-damped spring for edge auto-hide slide
         float targetReveal = _wantVisible ? 1f : 0f;
@@ -676,15 +694,49 @@ internal sealed unsafe class DockOverlayForm : Form
         }
 
         _hoveredIndex = newHovered;
-        float targetTipAlpha = (_cfg.ShowTooltips && hovering && newHovered >= 0) ? 1f : 0f;
-        if (newHovered >= 0) _tooltipText = _items[newHovered].DisplayName;
-        _tooltipAlpha += (targetTipAlpha - _tooltipAlpha) * (1f - MathF.Exp(-22f * dt));
-        if (MathF.Abs(targetTipAlpha - _tooltipAlpha) > 0.01f)
-            anyMoving = true;
-        else
-            _tooltipAlpha = targetTipAlpha;
+        _tooltipAlpha = 0f;
+        _hasTooltipPos = false;
 
-        if (_tooltipAlpha < 0.01f) _hasTooltipPos = false;
+        // Live DWM window preview popup replaces text tooltips on running apps
+        long nowMs = Environment.TickCount64;
+        bool overPreview = _previewPopup is { IsCursorInside: true };
+        if (_cfg.ShowTooltips && hovering && !_menuOpen && newHovered >= 0 && newHovered < _items.Count)
+        {
+            var hovItem = _items[newHovered];
+            if (hovItem.IsRunning && hovItem.Windows.Count > 0)
+            {
+                _previewHideTick = 0;
+                _previewPopup ??= new DockPreviewPopup(
+                    onActivateWindow: hwnd => { DockWindowTracker.ActivateWindow(hwnd); _lastWindowPollTick = 0; },
+                    onCloseWindow: hwnd => { DockWindowTracker.CloseWindow(hwnd); _lastWindowPollTick = 0; });
+
+                int ax = Left + (int)(hovItem.LastHitRect.X + hovItem.LastHitRect.Width * 0.5f);
+                int ay = _cfg.Position switch
+                {
+                    "Top"   => Top + (int)(hovItem.LastHitRect.Bottom + 4f),
+                    "Left"  => Top + (int)(hovItem.LastHitRect.Y + hovItem.LastHitRect.Height * 0.5f),
+                    "Right" => Top + (int)(hovItem.LastHitRect.Y + hovItem.LastHitRect.Height * 0.5f),
+                    _       => Top + (int)(hovItem.LastHitRect.Top - 4f)
+                };
+                if (_cfg.Position == "Left") ax = Left + (int)(hovItem.LastHitRect.Right + 4f);
+                else if (_cfg.Position == "Right") ax = Left + (int)(hovItem.LastHitRect.Left - 4f);
+
+                _previewPopup.ShowForItem(hovItem, new Point(ax, ay), _cfg);
+            }
+            else if (!overPreview)
+            {
+                _previewPopup?.HidePreview();
+            }
+        }
+        else if (!overPreview && _previewPopup is { Visible: true })
+        {
+            if (_previewHideTick == 0) _previewHideTick = nowMs;
+            else if (nowMs - _previewHideTick >= 180)
+            {
+                _previewPopup.HidePreview();
+                _previewHideTick = 0;
+            }
+        }
 
         return anyMoving;
     }
@@ -1207,6 +1259,7 @@ internal sealed unsafe class DockOverlayForm : Form
 
         if (e.Button == MouseButtons.Left)
         {
+            _previewPopup?.HidePreview();
             _pressedIndex = _items.IndexOf(hit);
             WakeAnimator();
         }
@@ -1378,6 +1431,8 @@ internal sealed unsafe class DockOverlayForm : Form
             _animWake.Dispose();
             try { _startMenu?.Close(); } catch { }
             _startMenu?.Dispose();
+            try { _previewPopup?.HidePreview(); } catch { }
+            _previewPopup?.Dispose();
             _tooltipFont.Dispose();
             _badgeFont.Dispose();
             _centerFmt.Dispose();

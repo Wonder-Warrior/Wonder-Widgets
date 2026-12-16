@@ -265,7 +265,7 @@ public sealed class WonderDockAddon : IWidgetAddon
             sCtrls.AddRange([tStart, tCustomStart, tRun]);
             sy += 36;
 
-            var tTip = new WonderToggle("Hover Tooltips", _cfg.ShowTooltips, colW) { Location = new Point(padX, sy) };
+            var tTip = new WonderToggle("Window Previews", _cfg.ShowTooltips, colW) { Location = new Point(padX, sy) };
             tTip.Toggled += v => { _cfg.ShowTooltips = v; SaveAndApply(); };
             var tDots = new WonderToggle("Running Dots", _cfg.ShowRunningDots, colW) { Location = new Point(padX + colStep, sy) };
             tDots.Toggled += v => { _cfg.ShowRunningDots = v; SaveAndApply(); };
