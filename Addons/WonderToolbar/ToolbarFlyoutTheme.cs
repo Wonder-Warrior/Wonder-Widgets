@@ -4,6 +4,36 @@ using WonderWidgets.SDK;
 
 namespace WonderToolbarAddon;
 
+/// <summary>
+/// Centralized 1:1 layout tokens translated directly from Seelen UI's
+/// spacings.css, radius.css, fancy-toolbar.scss, and popover stylesheets.
+/// </summary>
+internal static class SeelenMetrics
+{
+    // spacings.css
+    public const float Space2Xs = 4f;
+    public const float SpaceXs = 8f;
+    public const float SpaceS = 12f;
+    public const float SpaceM = 16f;
+    public const float SpaceL = 20f;
+
+    // radius.css
+    public const float RadiusXs = 4f;
+    public const float RadiusS = 6f;
+    public const float RadiusM = 10f;
+    public const float RadiusL = 16f;
+
+    // Popover & Context Menu dimensions
+    public const int PopupWidth = 350;
+    public const float PopupPad = 12f;
+    public const float SectionGap = 12f;
+    public const float CardPadX = 12f;
+    public const float CardPadY = 10f;
+    public const float RowHeight = 34f;
+    public const float ContextMenuPad = 6f;
+    public const float ContextMenuRowH = 32f;
+}
+
 internal enum FlyoutBtnSkin { Transparent, Default, Solid }
 
 internal sealed class FlyoutHitBox

@@ -638,9 +638,11 @@ internal sealed unsafe class ToolbarFlyoutForm : Form
     // =========================================================================
     // 1. NETWORK POPUP (exact network-popup.scss)
     // =========================================================================
-    // ---- 1. NETWORK POPUP (exact network-popup.scss: Adapters -> Wi-Fi -> Hotspot -> Available Networks) ----
+    // ---- 1. NETWORK POPUP (exact network-popup.scss: Adapters -> Wi-Fi -> Hotspot -> Available Networks -> Footer) ----
     private long _ipCopiedTicks;
     private bool _hotspotOn;
+    private bool _adaptersCollapsed;
+    private bool _showNetDetails;
     private int _micPct = 55;
     private bool _micMuted;
     private bool _darkMode = ToolbarNativeControls.GetWindowsDarkMode();
@@ -648,42 +650,81 @@ internal sealed unsafe class ToolbarFlyoutForm : Form
     private void DrawNetwork(Graphics g, RectangleF p, Palette pal, float ease)
     {
         var s = _monitor.Current;
-        float x = p.X + Pad, w = p.Width - Pad * 2f, y = p.Y + Pad;
+        float x = p.X + SeelenMetrics.PopupPad, w = p.Width - SeelenMetrics.PopupPad * 2f, y = p.Y + SeelenMetrics.PopupPad;
+
+        if (_showNetDetails)
+        {
+            var bkR = new RectangleF(x, y, 26f, 24f);
+            if (_hoveredId == "net-det-back") FillRound(g, bkR, SeelenMetrics.RadiusS, pal.Hover);
+            ToolbarSvgIcons.Draw(g, "IoArrowBack", bkR.X + 13f, bkR.Y + 12f, 15f, pal.Fg);
+            _hits.Add(new HitBox { Id = "net-det-back", Bounds = bkR, OnClick = () => { _showNetDetails = false; RenderAndCommit(); } });
+            using (var tb = new SolidBrush(pal.Fg)) g.DrawString("Network Details", _titleFont, tb, x + 32f, y + 3f);
+            y += 34f;
+
+            var cardR = new RectangleF(x, y, w, 152f);
+            DrawElevatedCard(g, cardR, SeelenMetrics.RadiusM, pal.BgLight, ease);
+            string[] keys = ["Adapter", "Status", "IPv4 Address", "Download", "Upload", "Wi-Fi Radio"];
+            string[] vals =
+            [
+                string.IsNullOrWhiteSpace(s.AdapterName) ? "None" : s.AdapterName,
+                s.NetConnected ? "Connected" : "Offline",
+                string.IsNullOrWhiteSpace(s.LocalIp) ? "Unavailable" : s.LocalIp,
+                ToolbarSystemMonitor.FormatSpeed(s.DownBytesPerSec),
+                ToolbarSystemMonitor.FormatSpeed(s.UpBytesPerSec),
+                _wifiRadioOn ? "Enabled" : "Disabled"
+            ];
+            float ry = cardR.Y + 10f;
+            for (int i = 0; i < keys.Length; i++)
+            {
+                using (var kb = new SolidBrush(pal.FgSec)) g.DrawString(keys[i], _subBoldFont, kb, cardR.X + 12f, ry);
+                using (var vb = new SolidBrush(pal.Fg)) g.DrawString(vals[i], _subFont, vb, new RectangleF(cardR.X + 100f, ry, cardR.Width - 112f, 18f), _rightFmt);
+                ry += 22f;
+            }
+            return;
+        }
 
         if (_backKind.HasValue)
         {
             var bkR = new RectangleF(x, y, 26f, 24f);
-            if (_hoveredId == "nav-back") FillRound(g, bkR, RadS, pal.Hover);
+            if (_hoveredId == "nav-back") FillRound(g, bkR, SeelenMetrics.RadiusS, pal.Hover);
             ToolbarSvgIcons.Draw(g, "IoArrowBack", bkR.X + 13f, bkR.Y + 12f, 15f, pal.Fg);
             _hits.Add(new HitBox { Id = "nav-back", Bounds = bkR, OnClick = () => SwitchKindInline(_backKind.Value, null) });
             using var tb = new SolidBrush(pal.Fg); g.DrawString("Network", _titleFont, tb, x + 32f, y + 3f);
             y += 30f;
         }
 
-        // 1) NETWORK ADAPTERS card with TbNetwork icon + Copy-IP button (IoCopyOutline -> IoCheckmark)
-        using (var lb = new SolidBrush(pal.FgSec)) g.DrawString("NETWORK ADAPTERS", _sectionFont, lb, x + 4f, y);
-        y += 16f;
-        var adR = new RectangleF(x, y, w, 46f);
-        DrawElevatedCard(g, adR, RadS, pal.BgLight, ease);
-        ToolbarSvgIcons.Draw(g, "TbNetwork", adR.X + 16f, adR.Y + 23f, 18f, s.NetConnected ? pal.Accent : pal.FgMuted);
-        string adapter = string.IsNullOrWhiteSpace(s.AdapterName) ? (s.NetConnected ? "Connected" : "Offline") : s.AdapterName;
-        using (var ab = new SolidBrush(pal.Fg)) g.DrawString(adapter, _semiFont, ab, new RectangleF(adR.X + 34f, adR.Y + 5f, adR.Width - 74f, 18f), _leftFmt);
-        string ipStr = string.IsNullOrWhiteSpace(s.LocalIp) ? (s.NetConnected ? "Connected" : "No Internet") : $"{(s.NetConnected ? "Connected" : "No Internet")}  ·  {s.LocalIp}";
-        using (var ib = new SolidBrush(pal.FgSec)) g.DrawString(!string.IsNullOrEmpty(_statusMsg) ? _statusMsg : ipStr, _subFont, ib, new RectangleF(adR.X + 34f, adR.Y + 24f, adR.Width - 74f, 16f), _leftFmt);
+        // 1) NETWORK ADAPTERS header with collapse toggle + card
+        using (var lb = new SolidBrush(pal.FgSec)) g.DrawString("NETWORK ADAPTERS", _sectionFont, lb, x + 4f, y + 2f);
+        var colR = new RectangleF(x + w - 24f, y, 24f, 20f);
+        if (_hoveredId == "net-col") FillRound(g, colR, SeelenMetrics.RadiusXs, pal.Hover);
+        using (var cb = new SolidBrush(pal.FgSec)) g.DrawString(_adaptersCollapsed ? "▸" : "▾", _subBoldFont, cb, colR, _centerFmt);
+        _hits.Add(new HitBox { Id = "net-col", Bounds = colR, OnClick = () => { _adaptersCollapsed = !_adaptersCollapsed; RenderAndCommit(); } });
+        y += 20f;
 
-        if (!string.IsNullOrWhiteSpace(s.LocalIp))
+        if (!_adaptersCollapsed)
         {
-            var cpR = new RectangleF(adR.Right - 32f, adR.Y + 9f, 28f, 28f);
-            if (_hoveredId == "net-copy") FillRound(g, cpR, RadS, pal.Hover);
-            bool copied = Environment.TickCount64 - _ipCopiedTicks < 1500;
-            ToolbarSvgIcons.Draw(g, copied ? "IoCheckmark" : "IoCopyOutline", cpR.X + 14f, cpR.Y + 14f, 14f, copied ? pal.Accent : pal.FgSec);
-            _hits.Add(new HitBox { Id = "net-copy", Bounds = cpR, OnClick = () => { try { Clipboard.SetText(s.LocalIp); _ipCopiedTicks = Environment.TickCount64; RenderAndCommit(); } catch { } } });
+            var adR = new RectangleF(x, y, w, 46f);
+            DrawElevatedCard(g, adR, SeelenMetrics.RadiusS, pal.BgLight, ease);
+            ToolbarSvgIcons.Draw(g, "TbNetwork", adR.X + 16f, adR.Y + 23f, 18f, s.NetConnected ? pal.Accent : pal.FgMuted);
+            string adapter = string.IsNullOrWhiteSpace(s.AdapterName) ? (s.NetConnected ? "Connected" : "Offline") : s.AdapterName;
+            using (var ab = new SolidBrush(pal.Fg)) g.DrawString(adapter, _semiFont, ab, new RectangleF(adR.X + 34f, adR.Y + 5f, adR.Width - 74f, 18f), _leftFmt);
+            string ipStr = string.IsNullOrWhiteSpace(s.LocalIp) ? (s.NetConnected ? "Connected" : "No Internet") : $"{(s.NetConnected ? "Connected" : "No Internet")}  ·  {s.LocalIp}";
+            using (var ib = new SolidBrush(pal.FgSec)) g.DrawString(!string.IsNullOrEmpty(_statusMsg) ? _statusMsg : ipStr, _subFont, ib, new RectangleF(adR.X + 34f, adR.Y + 24f, adR.Width - 74f, 16f), _leftFmt);
+
+            if (!string.IsNullOrWhiteSpace(s.LocalIp))
+            {
+                var cpR = new RectangleF(adR.Right - 32f, adR.Y + 9f, 28f, 28f);
+                if (_hoveredId == "net-copy") FillRound(g, cpR, SeelenMetrics.RadiusS, pal.Hover);
+                bool copied = Environment.TickCount64 - _ipCopiedTicks < 1500;
+                ToolbarSvgIcons.Draw(g, copied ? "IoCheckmark" : "IoCopyOutline", cpR.X + 14f, cpR.Y + 14f, 14f, copied ? pal.Accent : pal.FgSec);
+                _hits.Add(new HitBox { Id = "net-copy", Bounds = cpR, OnClick = () => { try { Clipboard.SetText(s.LocalIp); _ipCopiedTicks = Environment.TickCount64; RenderAndCommit(); } catch { } } });
+            }
+            y += 54f;
         }
-        y += 54f;
 
         // 2) Full-width rounded Wi-Fi toggle card (.network-radio-control)
         var radR = new RectangleF(x, y, w, 36f);
-        DrawElevatedCard(g, radR, RadS, pal.BgLight, ease);
+        DrawElevatedCard(g, radR, SeelenMetrics.RadiusS, pal.BgLight, ease);
         ToolbarSvgIcons.Draw(g, "IoWifiSharp", radR.X + 16f, radR.Y + 18f, 16f, _wifiRadioOn ? pal.Accent : pal.FgMuted);
         using (var lb = new SolidBrush(pal.Fg)) g.DrawString("Wi-Fi", _semiFont, lb, radR.X + 32f, radR.Y + 9f);
         DrawPillSwitch(g, radR.Right - 46f, radR.Y + 9f, _wifiRadioOn, "wifi-rad", pal, () =>
@@ -700,28 +741,31 @@ internal sealed unsafe class ToolbarFlyoutForm : Form
                 LoadNativeDataForCurrentKind(triggerWifiScan: next);
             });
         });
-        y += 42f;
+        y += 44f;
 
-        // 3) HOTSPOT row with MdWifiTethering + chevron (IoChevronForward)
+        // 3) HOTSPOT uppercase header + row with device SSID + status + IoChevronForward
+        using (var lb = new SolidBrush(pal.FgSec)) g.DrawString("HOTSPOT", _sectionFont, lb, x + 4f, y);
+        y += 16f;
         var hsR = new RectangleF(x, y, w, 32f);
-        if (_hoveredId == "net-hs") FillRound(g, hsR, RadS, pal.Hover);
+        if (_hoveredId == "net-hs") FillRound(g, hsR, SeelenMetrics.RadiusS, pal.Hover);
         ToolbarSvgIcons.Draw(g, "MdWifiTethering", hsR.X + 16f, hsR.Y + 16f, 16f, _hotspotOn ? pal.Accent : pal.FgSec);
-        using (var lb = new SolidBrush(pal.Fg)) g.DrawString("Hotspot", _semiFont, lb, hsR.X + 32f, hsR.Y + 7f);
+        using (var lb = new SolidBrush(pal.Fg)) g.DrawString(Environment.MachineName, _semiFont, lb, new RectangleF(hsR.X + 32f, hsR.Y + 7f, hsR.Width - 102f, 18f), _leftFmt);
         using (var sb = new SolidBrush(_hotspotOn ? pal.Accent : pal.FgMuted))
             g.DrawString(_hotspotOn ? "On" : "Off", _subBoldFont, sb, new RectangleF(hsR.Right - 64f, hsR.Y + 7f, 38f, 18f), _rightFmt);
         ToolbarSvgIcons.Draw(g, "IoChevronForward", hsR.Right - 14f, hsR.Y + 16f, 13f, pal.FgSec);
         _hits.Add(new HitBox { Id = "net-hs", Bounds = hsR, OnClick = () => { _hotspotOn = !_hotspotOn; RenderAndCommit(); } });
         y += 38f;
 
-        // 4) AVAILABLE NETWORKS header + TbRefresh icon button
+        // 4) AVAILABLE NETWORKS header + TbRefresh circular icon button
         using (var lb = new SolidBrush(pal.FgSec)) g.DrawString("AVAILABLE NETWORKS", _sectionFont, lb, x + 4f, y + 3f);
-        var refR = new RectangleF(x + w - 26f, y, 24f, 22f);
-        if (_hoveredId == "wifi-scan") FillRound(g, refR, RadS, pal.Hover);
+        var refR = new RectangleF(x + w - 24f, y, 24f, 22f);
+        if (_hoveredId == "wifi-scan") FillRound(g, refR, 11f, pal.Hover);
         ToolbarSvgIcons.Draw(g, "TbRefresh", refR.X + 12f, refR.Y + 11f, 14f, _wifiScanning ? pal.Accent : pal.FgSec);
         _hits.Add(new HitBox { Id = "wifi-scan", Bounds = refR, OnClick = () => LoadNativeDataForCurrentKind(true) });
         y += 24f;
 
-        var listR = new RectangleF(x, y, w, MathF.Max(80f, p.Bottom - y - Pad));
+        float footerH = 34f;
+        var listR = new RectangleF(x, y, w, MathF.Max(70f, p.Bottom - y - footerH - SeelenMetrics.PopupPad));
         var prevClip = g.Clip; g.SetClip(listR);
 
         if (!_wifiRadioOn)
@@ -829,6 +873,11 @@ internal sealed unsafe class ToolbarFlyoutForm : Form
             DrawScrollbar(g, listR, totalH, pal);
         }
         g.Clip = prevClip;
+
+        // 5) Footer: 1px separator + More Network Settings (inline details sub-view, never ms-settings:)
+        float fy = listR.Bottom + 6f;
+        using (var sep = new Pen(pal.FgMuted, 1f)) g.DrawLine(sep, x, fy, x + w, fy);
+        DrawStdBtn(g, new RectangleF(x, fy + 6f, w, 26f), "More Network Settings", "net-more", BtnSkin.Transparent, pal, ease, () => { _showNetDetails = true; RenderAndCommit(); });
     }
 
     // =========================================================================
@@ -985,6 +1034,7 @@ internal sealed unsafe class ToolbarFlyoutForm : Form
             DrawScrollbar(g, listR, totalH, pal);
         }
         g.Clip = prevClip;
+
     }
 
     // =========================================================================
@@ -1263,6 +1313,7 @@ internal sealed unsafe class ToolbarFlyoutForm : Form
         _maxScrollY = MathF.Max(0f, totalH - viewR.Height);
         DrawScrollbar(g, viewR, totalH, pal);
         g.Clip = prevClip;
+
     }
 
     // ---- 3B. Media Device Detail & App Mixer View (.media-device-view) ----
@@ -1494,6 +1545,7 @@ internal sealed unsafe class ToolbarFlyoutForm : Form
         _maxScrollY = MathF.Max(0f, totalH - listR.Height);
         DrawScrollbar(g, listR, totalH, pal);
         g.Clip = prevClip;
+
     }
 
     // =========================================================================
