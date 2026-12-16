@@ -693,78 +693,105 @@ internal sealed unsafe class ToolbarFlyoutForm : Form
             y += 30f;
         }
 
-        // 1) NETWORK ADAPTERS header with collapse toggle + card
-        using (var lb = new SolidBrush(pal.FgSec)) g.DrawString("NETWORK ADAPTERS", _sectionFont, lb, x + 4f, y + 2f);
-        var colR = new RectangleF(x + w - 24f, y, 24f, 20f);
-        if (_hoveredId == "net-col") FillRound(g, colR, SeelenMetrics.RadiusXs, pal.Hover);
-        using (var cb = new SolidBrush(pal.FgSec)) g.DrawString(_adaptersCollapsed ? "▸" : "▾", _subBoldFont, cb, colR, _centerFmt);
+        // 1) NETWORK ADAPTERS header (20px) + IoChevronDown (14x14)
+        using (var lb = new SolidBrush(pal.FgSec)) g.DrawString("NETWORK ADAPTERS", _sectionFont, lb, x, y + 3f);
+        var colR = new RectangleF(x + w - 20f, y, 20f, 20f);
+        if (_hoveredId == "net-col") FillRound(g, colR, 6f, pal.Hover);
+        ToolbarSvgIcons.Draw(g, _adaptersCollapsed ? "IoChevronForward" : "IoChevronDown", colR.X + 10f, colR.Y + 10f, 14f, pal.FgSec);
         _hits.Add(new HitBox { Id = "net-col", Bounds = colR, OnClick = () => { _adaptersCollapsed = !_adaptersCollapsed; RenderAndCommit(); } });
         y += 20f;
 
         if (!_adaptersCollapsed)
         {
-            var adR = new RectangleF(x, y, w, 46f);
-            DrawElevatedCard(g, adR, SeelenMetrics.RadiusS, pal.BgLight, ease);
-            ToolbarSvgIcons.Draw(g, "TbNetwork", adR.X + 16f, adR.Y + 23f, 18f, s.NetConnected ? pal.Accent : pal.FgMuted);
+            y += 8f; // 8px top margin
+            var adR = new RectangleF(x, y, w, 48f);
+            ToolbarSvgIcons.Draw(g, "TbNetwork", adR.X + 12f, adR.Y + 24f, 20f, s.NetConnected ? pal.Fg : pal.FgMuted);
             string adapter = string.IsNullOrWhiteSpace(s.AdapterName) ? (s.NetConnected ? "Connected" : "Offline") : s.AdapterName;
-            using (var ab = new SolidBrush(pal.Fg)) g.DrawString(adapter, _semiFont, ab, new RectangleF(adR.X + 34f, adR.Y + 5f, adR.Width - 74f, 18f), _leftFmt);
-            string ipStr = string.IsNullOrWhiteSpace(s.LocalIp) ? (s.NetConnected ? "Connected" : "No Internet") : $"{(s.NetConnected ? "Connected" : "No Internet")}  ·  {s.LocalIp}";
-            using (var ib = new SolidBrush(pal.FgSec)) g.DrawString(!string.IsNullOrEmpty(_statusMsg) ? _statusMsg : ipStr, _subFont, ib, new RectangleF(adR.X + 34f, adR.Y + 24f, adR.Width - 74f, 16f), _leftFmt);
+            using (var ab = new SolidBrush(pal.Fg)) g.DrawString(adapter, _semiFont, ab, new RectangleF(adR.X + 34f, adR.Y + 4f, adR.Width - 38f, 18f), _leftFmt);
 
+            string stTxt = s.NetConnected ? "Connected" : "Disconnected";
+            using (var stb = new SolidBrush(pal.FgSec)) g.DrawString(stTxt, _subFont, stb, adR.X + 34f, adR.Y + 25f);
             if (!string.IsNullOrWhiteSpace(s.LocalIp))
             {
-                var cpR = new RectangleF(adR.Right - 32f, adR.Y + 9f, 28f, 28f);
-                if (_hoveredId == "net-copy") FillRound(g, cpR, SeelenMetrics.RadiusS, pal.Hover);
+                float stW = g.MeasureString(stTxt, _subFont).Width;
+                float ipX = adR.X + 34f + stW + 12f;
+                using (var ib = new SolidBrush(pal.FgSec)) g.DrawString(s.LocalIp, _subFont, ib, ipX, adR.Y + 25f);
+                float ipW = g.MeasureString(s.LocalIp, _subFont).Width;
+                var cpR = new RectangleF(MathF.Min(adR.Right - 22f, ipX + ipW + 8f), adR.Y + 23f, 20f, 20f);
+                if (_hoveredId == "net-copy") FillRound(g, cpR, 5f, pal.Hover);
                 bool copied = Environment.TickCount64 - _ipCopiedTicks < 1500;
-                ToolbarSvgIcons.Draw(g, copied ? "IoCheckmark" : "IoCopyOutline", cpR.X + 14f, cpR.Y + 14f, 14f, copied ? pal.Accent : pal.FgSec);
+                ToolbarSvgIcons.Draw(g, copied ? "IoCheckmark" : "IoCopyOutline", cpR.X + 10f, cpR.Y + 10f, 14f, copied ? pal.Accent : (_hoveredId == "net-copy" ? pal.Fg : pal.FgSec));
                 _hits.Add(new HitBox { Id = "net-copy", Bounds = cpR, OnClick = () => { try { Clipboard.SetText(s.LocalIp); _ipCopiedTicks = Environment.TickCount64; RenderAndCommit(); } catch { } } });
             }
-            y += 54f;
+            y += 48f;
         }
 
-        // 2) Full-width rounded Wi-Fi toggle card (.network-radio-control)
-        var radR = new RectangleF(x, y, w, 36f);
-        DrawElevatedCard(g, radR, SeelenMetrics.RadiusS, pal.BgLight, ease);
-        ToolbarSvgIcons.Draw(g, "IoWifiSharp", radR.X + 16f, radR.Y + 18f, 16f, _wifiRadioOn ? pal.Accent : pal.FgMuted);
-        using (var lb = new SolidBrush(pal.Fg)) g.DrawString("Wi-Fi", _semiFont, lb, radR.X + 32f, radR.Y + 9f);
-        DrawPillSwitch(g, radR.Right - 46f, radR.Y + 9f, _wifiRadioOn, "wifi-rad", pal, () =>
-        {
-            bool next = !_wifiRadioOn;
-            _wifiRadioOn = next;
-            _statusMsg = next ? "Enabling Wi-Fi..." : "Wi-Fi turned off";
-            RenderAndCommit();
-            ThreadPool.QueueUserWorkItem(_ =>
-            {
-                ToolbarNativeControls.SetWifiRadioState(_wifiIface, next);
-                Thread.Sleep(900);
-                PostUi(() => _statusMsg = "");
-                LoadNativeDataForCurrentKind(triggerWifiScan: next);
-            });
-        });
-        y += 44f;
+        // 1px Horizontal Divider (10px vertical margin)
+        y += 10f;
+        using (var div1 = new Pen(Color.FromArgb((int)(18 * ease), 255, 255, 255), 1f)) g.DrawLine(div1, x, y, x + w, y);
+        y += 10f;
 
-        // 3) HOTSPOT uppercase header + row with device SSID + status + IoChevronForward
-        using (var lb = new SolidBrush(pal.FgSec)) g.DrawString("HOTSPOT", _sectionFont, lb, x + 4f, y);
-        y += 16f;
-        var hsR = new RectangleF(x, y, w, 32f);
-        if (_hoveredId == "net-hs") FillRound(g, hsR, SeelenMetrics.RadiusS, pal.Hover);
-        ToolbarSvgIcons.Draw(g, "MdWifiTethering", hsR.X + 16f, hsR.Y + 16f, 16f, _hotspotOn ? pal.Accent : pal.FgSec);
-        using (var lb = new SolidBrush(pal.Fg)) g.DrawString(Environment.MachineName, _semiFont, lb, new RectangleF(hsR.X + 32f, hsR.Y + 7f, hsR.Width - 102f, 18f), _leftFmt);
-        using (var sb = new SolidBrush(_hotspotOn ? pal.Accent : pal.FgMuted))
-            g.DrawString(_hotspotOn ? "On" : "Off", _subBoldFont, sb, new RectangleF(hsR.Right - 64f, hsR.Y + 7f, 38f, 18f), _rightFmt);
-        ToolbarSvgIcons.Draw(g, "IoChevronForward", hsR.Right - 14f, hsR.Y + 16f, 13f, pal.FgSec);
+        // 2) Wi-Fi Master Toggle Pill (42px height, 10px radius, #1f1f23 fill, 12px horizontal padding)
+        var radR = new RectangleF(x, y, w, 42f);
+        DrawElevatedCard(g, radR, 10f, pal.BgLight, ease);
+        ToolbarSvgIcons.Draw(g, "IoWifiSharp", radR.X + 21f, radR.Y + 21f, 18f, _wifiRadioOn ? pal.Fg : pal.FgMuted);
+        using (var lb = new SolidBrush(pal.Fg)) g.DrawString("Wi-Fi", _semiFont, lb, radR.X + 40f, radR.Y + 12f);
+
+        // 38x20 pill switch (10px radius, 14px thumb 3px from edge)
+        var swR = new RectangleF(radR.Right - 50f, radR.Y + 11f, 38f, 20f);
+        FillRound(g, swR, 10f, _wifiRadioOn ? pal.Accent : Color.FromArgb((int)(255 * ease), 63, 63, 70));
+        float kx = _wifiRadioOn ? swR.Right - 17f : swR.X + 3f;
+        using (var kb = new SolidBrush(_wifiRadioOn ? pal.UiFg : Color.FromArgb((int)(255 * ease), 161, 161, 170)))
+            g.FillEllipse(kb, kx, swR.Y + 3f, 14f, 14f);
+        _hits.Add(new HitBox
+        {
+            Id = "wifi-rad",
+            Bounds = RectangleF.Inflate(swR, 4f, 4f),
+            OnClick = () =>
+            {
+                bool next = !_wifiRadioOn;
+                _wifiRadioOn = next;
+                _statusMsg = next ? "Enabling Wi-Fi..." : "Wi-Fi turned off";
+                RenderAndCommit();
+                ThreadPool.QueueUserWorkItem(_ =>
+                {
+                    ToolbarNativeControls.SetWifiRadioState(_wifiIface, next);
+                    Thread.Sleep(900);
+                    PostUi(() => _statusMsg = "");
+                    LoadNativeDataForCurrentKind(triggerWifiScan: next);
+                });
+            }
+        });
+        y += 42f;
+
+        // 3) HOTSPOT Section (20px header, 10px top margin + 38px row, 6px top margin)
+        y += 10f;
+        using (var lb = new SolidBrush(pal.FgSec)) g.DrawString("HOTSPOT", _sectionFont, lb, x, y + 3f);
+        y += 26f;
+        var hsR = new RectangleF(x, y, w, 38f);
+        if (_hoveredId == "net-hs") FillRound(g, hsR, 6f, pal.Hover);
+        ToolbarSvgIcons.Draw(g, "MdWifiTethering", hsR.X + 17f, hsR.Y + 19f, 18f, _hotspotOn ? pal.Accent : pal.Fg);
+        using (var lb = new SolidBrush(pal.Fg)) g.DrawString(Environment.MachineName, _semiFont, lb, new RectangleF(hsR.X + 36f, hsR.Y + 10f, hsR.Width - 106f, 18f), _leftFmt);
+        using (var sb = new SolidBrush(_hotspotOn ? pal.Accent : pal.FgSec))
+            g.DrawString(_hotspotOn ? "On" : "Off", _subFont, sb, new RectangleF(hsR.Right - 64f, hsR.Y + 10f, 38f, 18f), _rightFmt);
+        ToolbarSvgIcons.Draw(g, "IoChevronForward", hsR.Right - 14f, hsR.Y + 19f, 14f, pal.FgSec);
         _hits.Add(new HitBox { Id = "net-hs", Bounds = hsR, OnClick = () => { _hotspotOn = !_hotspotOn; RenderAndCommit(); } });
         y += 38f;
 
-        // 4) AVAILABLE NETWORKS header + TbRefresh circular icon button
-        using (var lb = new SolidBrush(pal.FgSec)) g.DrawString("AVAILABLE NETWORKS", _sectionFont, lb, x + 4f, y + 3f);
+        // 1px Horizontal Divider (8px vertical margin)
+        y += 8f;
+        using (var div2 = new Pen(Color.FromArgb((int)(18 * ease), 255, 255, 255), 1f)) g.DrawLine(div2, x, y, x + w, y);
+        y += 8f;
+
+        // 4) AVAILABLE NETWORKS header (22px) + 16x16 TbRefresh
+        using (var lb = new SolidBrush(pal.FgSec)) g.DrawString("AVAILABLE NETWORKS", _sectionFont, lb, x, y + 4f);
         var refR = new RectangleF(x + w - 24f, y, 24f, 22f);
         if (_hoveredId == "wifi-scan") FillRound(g, refR, 11f, pal.Hover);
-        ToolbarSvgIcons.Draw(g, "TbRefresh", refR.X + 12f, refR.Y + 11f, 14f, _wifiScanning ? pal.Accent : pal.FgSec);
+        ToolbarSvgIcons.Draw(g, "TbRefresh", refR.X + 12f, refR.Y + 11f, 16f, _wifiScanning ? pal.Accent : pal.FgSec);
         _hits.Add(new HitBox { Id = "wifi-scan", Bounds = refR, OnClick = () => LoadNativeDataForCurrentKind(true) });
         y += 24f;
 
-        float footerH = 34f;
+        float footerH = 48f;
         var listR = new RectangleF(x, y, w, MathF.Max(70f, p.Bottom - y - footerH - SeelenMetrics.PopupPad));
         var prevClip = g.Clip; g.SetClip(listR);
 

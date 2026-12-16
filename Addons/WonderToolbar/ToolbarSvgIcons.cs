@@ -138,6 +138,10 @@ internal static class ToolbarSvgIcons
         ["IoChevronForward"] = new(512f, true, 44f,
             "M184 112l144 144-144 144"),
 
+        // Ionicons 5: IoChevronDown (viewBox 0 0 512 512)
+        ["IoChevronDown"] = new(512f, true, 44f,
+            "M112 184l144 144 144-144"),
+
         // Ionicons 5: IoArrowBack (viewBox 0 0 512 512)
         ["IoArrowBack"] = new(512f, true, 44f,
             "M244 400L100 256l144-144 M120 256h292"),
