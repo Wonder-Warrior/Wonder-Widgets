@@ -653,46 +653,60 @@ internal static unsafe class ToolbarNativeControls
     };
 
     // =========================================================================
-    // 3. COREAUDIO OUTPUT + INPUT (MIC) DEVICES & PER-APP MIXER WITH APP ICONS
+    // 3. COREAUDIO OUTPUT + INPUT (MIC) DEVICES & PER-APP MIXER (RAW VTABLE, ZERO RCW COLLISIONS)
     // =========================================================================
+
+    private static readonly Guid CLSID_MMDeviceEnumerator = new("BCDE0395-E52F-467C-8E3D-C4579291692E");
+    private static readonly Guid IID_IMMDeviceEnumerator = new("A95664D2-9614-4F35-A746-DE8DB63617E6");
+    private static readonly Guid CLSID_PolicyConfigClient = new("870af99c-171d-4f9e-af0d-e63df40c2bc9");
+    private static readonly Guid IID_IPolicyConfig = new("f8679f50-850a-41cf-9c72-430f290290c8");
+    private static readonly Guid IID_IAudioSessionManager2 = new("77AA99A0-1BD6-484F-8BC7-2C654C9A9B6F");
+    private static readonly Guid IID_IAudioSessionControl2 = new("bfb7ff88-7239-4fc9-8fa2-07c950be9c6d");
+    private static readonly Guid IID_ISimpleAudioVolume = new("87CE5498-68D6-44E5-9215-6DA47EF883D8");
 
     public static List<AudioDeviceInfo> GetAudioDevices(bool inputs)
     {
         var list = new List<AudioDeviceInfo>();
         int dataFlow = inputs ? 1 /* eCapture */ : 0 /* eRender */;
-        IMMDeviceEnumerator? enumerator = null;
-        IMMDevice? defDev = null;
-        IMMDeviceCollection? coll = null;
+        IntPtr enumerator = IntPtr.Zero, defDev = IntPtr.Zero, coll = IntPtr.Zero;
         try
         {
-            enumerator = (IMMDeviceEnumerator)new MMDeviceEnumeratorCom();
-            string defaultId = "";
-            if (enumerator.GetDefaultAudioEndpoint(dataFlow, 0, out defDev) == 0 && defDev != null)
-                defDev.GetId(out defaultId);
+            if (CoCreateInstance(in CLSID_MMDeviceEnumerator, IntPtr.Zero, 23 /* CLSCTX_ALL */, in IID_IMMDeviceEnumerator, out enumerator) != 0 || enumerator == IntPtr.Zero)
+                return list;
 
-            if (enumerator.EnumAudioEndpoints(dataFlow, 1 /* ACTIVE */, out coll) == 0 && coll != null)
+            string defaultId = "";
+            // IMMDeviceEnumerator::GetDefaultAudioEndpoint (slot 4)
+            if (((delegate* unmanaged[Stdcall]<IntPtr, int, int, IntPtr*, int>)(*(IntPtr**)enumerator)[4])(enumerator, dataFlow, 0, &defDev) == 0 && defDev != IntPtr.Zero)
+                defaultId = ReadDeviceId(defDev);
+
+            // IMMDeviceEnumerator::EnumAudioEndpoints (slot 3)
+            if (((delegate* unmanaged[Stdcall]<IntPtr, int, uint, IntPtr*, int>)(*(IntPtr**)enumerator)[3])(enumerator, dataFlow, 1 /* ACTIVE */, &coll) == 0 && coll != IntPtr.Zero)
             {
-                coll.GetCount(out uint count);
+                uint count = 0;
+                // IMMDeviceCollection::GetCount (slot 3)
+                ((delegate* unmanaged[Stdcall]<IntPtr, uint*, int>)(*(IntPtr**)coll)[3])(coll, &count);
+                var itemFn = (delegate* unmanaged[Stdcall]<IntPtr, uint, IntPtr*, int>)(*(IntPtr**)coll)[4];
                 for (uint i = 0; i < count; i++)
                 {
-                    if (coll.Item(i, out IMMDevice dev) != 0 || dev == null) continue;
+                    IntPtr dev = IntPtr.Zero;
+                    if (itemFn(coll, i, &dev) != 0 || dev == IntPtr.Zero) continue;
                     try
                     {
-                        dev.GetId(out string id);
+                        string id = ReadDeviceId(dev);
                         string name = ReadFriendlyDeviceName(dev);
-                        if (!string.IsNullOrWhiteSpace(name))
+                        if (!string.IsNullOrWhiteSpace(id) && !string.IsNullOrWhiteSpace(name))
                             list.Add(new AudioDeviceInfo(id, name, id.Equals(defaultId, StringComparison.OrdinalIgnoreCase), inputs));
                     }
-                    finally { Marshal.ReleaseComObject(dev); }
+                    finally { SafeComRelease(ref dev); }
                 }
             }
         }
         catch { }
         finally
         {
-            if (coll != null) try { Marshal.ReleaseComObject(coll); } catch { }
-            if (defDev != null) try { Marshal.ReleaseComObject(defDev); } catch { }
-            if (enumerator != null) try { Marshal.ReleaseComObject(enumerator); } catch { }
+            SafeComRelease(ref coll);
+            SafeComRelease(ref defDev);
+            SafeComRelease(ref enumerator);
         }
         return list;
     }
@@ -700,57 +714,70 @@ internal static unsafe class ToolbarNativeControls
     public static bool SetDefaultAudioDevice(string deviceId)
     {
         if (string.IsNullOrWhiteSpace(deviceId)) return false;
-        object? policyObj = null;
+        IntPtr pc = IntPtr.Zero;
         try
         {
-            policyObj = new PolicyConfigClientCom();
-            if (policyObj is IPolicyConfig cfg)
+            if (CoCreateInstance(in CLSID_PolicyConfigClient, IntPtr.Zero, 23, in IID_IPolicyConfig, out pc) != 0 || pc == IntPtr.Zero)
+                return false;
+            // IPolicyConfig::SetDefaultEndpoint (slot 13)
+            var setDef = (delegate* unmanaged[Stdcall]<IntPtr, char*, int, int>)(*(IntPtr**)pc)[13];
+            fixed (char* pId = deviceId)
             {
-                int hr = cfg.SetDefaultEndpoint(deviceId, 0);
-                cfg.SetDefaultEndpoint(deviceId, 1);
-                cfg.SetDefaultEndpoint(deviceId, 2);
+                int hr = setDef(pc, pId, 0);
+                setDef(pc, pId, 1);
+                setDef(pc, pId, 2);
                 return hr == 0;
             }
         }
-        catch { }
-        finally { if (policyObj != null) try { Marshal.ReleaseComObject(policyObj); } catch { } }
-        return false;
+        catch { return false; }
+        finally { SafeComRelease(ref pc); }
     }
 
     public static List<AudioAppSessionInfo> GetAppAudioSessions()
     {
         var list = new List<AudioAppSessionInfo>();
-        IMMDeviceEnumerator? enumerator = null;
-        IMMDevice? dev = null;
-        IAudioSessionManager2? mgr = null;
-        IAudioSessionEnumerator? sessEnum = null;
+        IntPtr enumerator = IntPtr.Zero, dev = IntPtr.Zero, mgr = IntPtr.Zero, sessEnum = IntPtr.Zero;
         try
         {
-            enumerator = (IMMDeviceEnumerator)new MMDeviceEnumeratorCom();
-            if (enumerator.GetDefaultAudioEndpoint(0, 0, out dev) != 0 || dev == null) return list;
-            Guid iidMgr = typeof(IAudioSessionManager2).GUID;
-            if (dev.Activate(ref iidMgr, 0x17, IntPtr.Zero, out object mgrObj) != 0) return list;
-            mgr = (IAudioSessionManager2)mgrObj;
-            if (mgr.GetSessionEnumerator(out sessEnum) != 0 || sessEnum == null) return list;
-            sessEnum.GetCount(out int count);
+            if (CoCreateInstance(in CLSID_MMDeviceEnumerator, IntPtr.Zero, 23, in IID_IMMDeviceEnumerator, out enumerator) != 0 || enumerator == IntPtr.Zero)
+                return list;
+            if (((delegate* unmanaged[Stdcall]<IntPtr, int, int, IntPtr*, int>)(*(IntPtr**)enumerator)[4])(enumerator, 0, 0, &dev) != 0 || dev == IntPtr.Zero)
+                return list;
+
+            Guid iidMgr = IID_IAudioSessionManager2;
+            // IMMDevice::Activate (slot 3)
+            if (((delegate* unmanaged[Stdcall]<IntPtr, Guid*, uint, IntPtr, IntPtr*, int>)(*(IntPtr**)dev)[3])(dev, &iidMgr, 23, IntPtr.Zero, &mgr) != 0 || mgr == IntPtr.Zero)
+                return list;
+            // IAudioSessionManager2::GetSessionEnumerator (slot 5)
+            if (((delegate* unmanaged[Stdcall]<IntPtr, IntPtr*, int>)(*(IntPtr**)mgr)[5])(mgr, &sessEnum) != 0 || sessEnum == IntPtr.Zero)
+                return list;
+
+            int count = 0;
+            ((delegate* unmanaged[Stdcall]<IntPtr, int*, int>)(*(IntPtr**)sessEnum)[3])(sessEnum, &count);
+            var getSess = (delegate* unmanaged[Stdcall]<IntPtr, int, IntPtr*, int>)(*(IntPtr**)sessEnum)[4];
 
             var byApp = new Dictionary<string, AudioAppSessionInfo>(StringComparer.OrdinalIgnoreCase);
             for (int i = 0; i < count; i++)
             {
-                if (sessEnum.GetSession(i, out IAudioSessionControl ctl) != 0 || ctl == null) continue;
+                IntPtr ctl = IntPtr.Zero, ctl2 = IntPtr.Zero, vol = IntPtr.Zero;
+                if (getSess(sessEnum, i, &ctl) != 0 || ctl == IntPtr.Zero) continue;
                 try
                 {
-                    if (ctl.GetState(out int state) == 0 && state == 2) continue;
-                    if (ctl is not IAudioSessionControl2 ctl2) continue;
-                    ctl2.GetProcessId(out uint pid);
-                    bool isSys = ctl2.IsSystemSoundsSession() == 0;
+                    int state = 0;
+                    if (((delegate* unmanaged[Stdcall]<IntPtr, int*, int>)(*(IntPtr**)ctl)[3])(ctl, &state) == 0 && state == 2) continue;
+                    if (Marshal.QueryInterface(ctl, in IID_IAudioSessionControl2, out ctl2) != 0 || ctl2 == IntPtr.Zero) continue;
+
+                    uint pid = 0;
+                    ((delegate* unmanaged[Stdcall]<IntPtr, uint*, int>)(*(IntPtr**)ctl2)[14])(ctl2, &pid);
+                    bool isSys = ((delegate* unmanaged[Stdcall]<IntPtr, int>)(*(IntPtr**)ctl2)[15])(ctl2) == 0;
                     var (name, exe) = isSys ? ("System Sounds", "") : ResolveAppInfo(pid);
                     if (string.IsNullOrWhiteSpace(name) || name.Equals("WonderWidgets", StringComparison.OrdinalIgnoreCase)) continue;
 
-                    if (ctl is ISimpleAudioVolume vol)
+                    if (Marshal.QueryInterface(ctl, in IID_ISimpleAudioVolume, out vol) == 0 && vol != IntPtr.Zero)
                     {
-                        vol.GetMasterVolume(out float level);
-                        vol.GetMute(out bool muted);
+                        float level = 1f; int mutedInt = 0;
+                        ((delegate* unmanaged[Stdcall]<IntPtr, float*, int>)(*(IntPtr**)vol)[4])(vol, &level);
+                        ((delegate* unmanaged[Stdcall]<IntPtr, int*, int>)(*(IntPtr**)vol)[6])(vol, &mutedInt);
                         uint keyPid = isSys ? 0u : pid;
                         string groupKey = isSys ? "__system__" : name;
                         if (!byApp.TryGetValue(groupKey, out var existing))
@@ -762,7 +789,7 @@ internal static unsafe class ToolbarNativeControls
                                 Name = name,
                                 ExePath = exe,
                                 VolumePct = Math.Clamp((int)MathF.Round(level * 100f), 0, 100),
-                                IsMuted = muted
+                                IsMuted = mutedInt != 0
                             };
                         }
                         else if (!existing.Pids.Contains(keyPid))
@@ -772,17 +799,17 @@ internal static unsafe class ToolbarNativeControls
                     }
                 }
                 catch { }
-                finally { Marshal.ReleaseComObject(ctl); }
+                finally { SafeComRelease(ref vol); SafeComRelease(ref ctl2); SafeComRelease(ref ctl); }
             }
             list.AddRange(byApp.Values.OrderBy(a => a.Pid == 0 ? 1 : 0).ThenBy(a => a.Name, StringComparer.OrdinalIgnoreCase));
         }
         catch { }
         finally
         {
-            if (sessEnum != null) try { Marshal.ReleaseComObject(sessEnum); } catch { }
-            if (mgr != null) try { Marshal.ReleaseComObject(mgr); } catch { }
-            if (dev != null) try { Marshal.ReleaseComObject(dev); } catch { }
-            if (enumerator != null) try { Marshal.ReleaseComObject(enumerator); } catch { }
+            SafeComRelease(ref sessEnum);
+            SafeComRelease(ref mgr);
+            SafeComRelease(ref dev);
+            SafeComRelease(ref enumerator);
         }
         return list;
     }
@@ -815,51 +842,60 @@ internal static unsafe class ToolbarNativeControls
     public static void SetAppSessionVolume(IReadOnlyList<uint> targetPids, int? volumePct, bool? toggleMute)
     {
         if (targetPids.Count == 0) return;
-        IMMDeviceEnumerator? enumerator = null;
-        IMMDevice? dev = null;
-        IAudioSessionManager2? mgr = null;
-        IAudioSessionEnumerator? sessEnum = null;
+        IntPtr enumerator = IntPtr.Zero, dev = IntPtr.Zero, mgr = IntPtr.Zero, sessEnum = IntPtr.Zero;
         try
         {
-            enumerator = (IMMDeviceEnumerator)new MMDeviceEnumeratorCom();
-            if (enumerator.GetDefaultAudioEndpoint(0, 0, out dev) != 0 || dev == null) return;
-            Guid iidMgr = typeof(IAudioSessionManager2).GUID;
-            if (dev.Activate(ref iidMgr, 0x17, IntPtr.Zero, out object mgrObj) != 0) return;
-            mgr = (IAudioSessionManager2)mgrObj;
-            if (mgr.GetSessionEnumerator(out sessEnum) != 0 || sessEnum == null) return;
-            sessEnum.GetCount(out int count);
+            if (CoCreateInstance(in CLSID_MMDeviceEnumerator, IntPtr.Zero, 23, in IID_IMMDeviceEnumerator, out enumerator) != 0 || enumerator == IntPtr.Zero) return;
+            if (((delegate* unmanaged[Stdcall]<IntPtr, int, int, IntPtr*, int>)(*(IntPtr**)enumerator)[4])(enumerator, 0, 0, &dev) != 0 || dev == IntPtr.Zero) return;
 
+            Guid iidMgr = IID_IAudioSessionManager2;
+            if (((delegate* unmanaged[Stdcall]<IntPtr, Guid*, uint, IntPtr, IntPtr*, int>)(*(IntPtr**)dev)[3])(dev, &iidMgr, 23, IntPtr.Zero, &mgr) != 0 || mgr == IntPtr.Zero) return;
+            if (((delegate* unmanaged[Stdcall]<IntPtr, IntPtr*, int>)(*(IntPtr**)mgr)[5])(mgr, &sessEnum) != 0 || sessEnum == IntPtr.Zero) return;
+
+            int count = 0;
+            ((delegate* unmanaged[Stdcall]<IntPtr, int*, int>)(*(IntPtr**)sessEnum)[3])(sessEnum, &count);
+            var getSess = (delegate* unmanaged[Stdcall]<IntPtr, int, IntPtr*, int>)(*(IntPtr**)sessEnum)[4];
             Guid emptyCtx = Guid.Empty;
+
             for (int i = 0; i < count; i++)
             {
-                if (sessEnum.GetSession(i, out IAudioSessionControl ctl) != 0 || ctl == null) continue;
+                IntPtr ctl = IntPtr.Zero, ctl2 = IntPtr.Zero, vol = IntPtr.Zero;
+                if (getSess(sessEnum, i, &ctl) != 0 || ctl == IntPtr.Zero) continue;
                 try
                 {
-                    if (ctl is not IAudioSessionControl2 ctl2 || ctl is not ISimpleAudioVolume vol) continue;
-                    bool isSys = ctl2.IsSystemSoundsSession() == 0;
-                    ctl2.GetProcessId(out uint pid);
+                    if (Marshal.QueryInterface(ctl, in IID_IAudioSessionControl2, out ctl2) != 0 || ctl2 == IntPtr.Zero) continue;
+                    if (Marshal.QueryInterface(ctl, in IID_ISimpleAudioVolume, out vol) != 0 || vol == IntPtr.Zero) continue;
+
+                    bool isSys = ((delegate* unmanaged[Stdcall]<IntPtr, int>)(*(IntPtr**)ctl2)[15])(ctl2) == 0;
+                    uint pid = 0;
+                    ((delegate* unmanaged[Stdcall]<IntPtr, uint*, int>)(*(IntPtr**)ctl2)[14])(ctl2, &pid);
                     uint key = isSys ? 0u : pid;
                     if (!targetPids.Contains(key)) continue;
+
                     if (volumePct.HasValue)
                     {
                         float scalar = Math.Clamp(volumePct.Value, 0, 100) / 100f;
-                        vol.SetMasterVolume(scalar, in emptyCtx);
-                        if (scalar > 0.01f) vol.SetMute(false, in emptyCtx);
+                        ((delegate* unmanaged[Stdcall]<IntPtr, float, Guid*, int>)(*(IntPtr**)vol)[3])(vol, scalar, &emptyCtx);
+                        if (scalar > 0.01f) ((delegate* unmanaged[Stdcall]<IntPtr, int, Guid*, int>)(*(IntPtr**)vol)[5])(vol, 0, &emptyCtx);
                     }
-                    if (toggleMute == true && vol.GetMute(out bool muted) == 0)
-                        vol.SetMute(!muted, in emptyCtx);
+                    if (toggleMute == true)
+                    {
+                        int mutedInt = 0;
+                        if (((delegate* unmanaged[Stdcall]<IntPtr, int*, int>)(*(IntPtr**)vol)[6])(vol, &mutedInt) == 0)
+                            ((delegate* unmanaged[Stdcall]<IntPtr, int, Guid*, int>)(*(IntPtr**)vol)[5])(vol, mutedInt == 0 ? 1 : 0, &emptyCtx);
+                    }
                 }
                 catch { }
-                finally { Marshal.ReleaseComObject(ctl); }
+                finally { SafeComRelease(ref vol); SafeComRelease(ref ctl2); SafeComRelease(ref ctl); }
             }
         }
         catch { }
         finally
         {
-            if (sessEnum != null) try { Marshal.ReleaseComObject(sessEnum); } catch { }
-            if (mgr != null) try { Marshal.ReleaseComObject(mgr); } catch { }
-            if (dev != null) try { Marshal.ReleaseComObject(dev); } catch { }
-            if (enumerator != null) try { Marshal.ReleaseComObject(enumerator); } catch { }
+            SafeComRelease(ref sessEnum);
+            SafeComRelease(ref mgr);
+            SafeComRelease(ref dev);
+            SafeComRelease(ref enumerator);
         }
     }
 
@@ -1393,21 +1429,39 @@ internal static unsafe class ToolbarNativeControls
         catch { return enableDnd; }
     }
 
-    private static string ReadFriendlyDeviceName(IMMDevice dev)
+    private static string ReadDeviceId(IntPtr dev)
     {
-        IPropertyStore? store = null;
+        IntPtr pStr = IntPtr.Zero;
         try
         {
-            if (dev.OpenPropertyStore(0, out store) != 0 || store == null) return "";
+            // IMMDevice::GetId (slot 5)
+            if (((delegate* unmanaged[Stdcall]<IntPtr, IntPtr*, int>)(*(IntPtr**)dev)[5])(dev, &pStr) == 0 && pStr != IntPtr.Zero)
+                return Marshal.PtrToStringUni(pStr) ?? "";
+        }
+        catch { }
+        finally { if (pStr != IntPtr.Zero) Marshal.FreeCoTaskMem(pStr); }
+        return "";
+    }
+
+    private static string ReadFriendlyDeviceName(IntPtr dev)
+    {
+        IntPtr store = IntPtr.Zero;
+        try
+        {
+            // IMMDevice::OpenPropertyStore (slot 4)
+            if (((delegate* unmanaged[Stdcall]<IntPtr, uint, IntPtr*, int>)(*(IntPtr**)dev)[4])(dev, 0, &store) != 0 || store == IntPtr.Zero)
+                return "";
             var key = new PROPERTYKEY { fmtid = new Guid("a45c254e-df1c-4efd-8020-67d146a850e0"), pid = 14 };
-            if (store.GetValue(ref key, out PROPVARIANT pv) == 0)
+            PROPVARIANT pv = default;
+            // IPropertyStore::GetValue (slot 5)
+            if (((delegate* unmanaged[Stdcall]<IntPtr, PROPERTYKEY*, PROPVARIANT*, int>)(*(IntPtr**)store)[5])(store, &key, &pv) == 0)
             {
                 try { if (pv.vt == 31 && pv.ptrVal != IntPtr.Zero) return Marshal.PtrToStringUni(pv.ptrVal) ?? ""; }
                 finally { PropVariantClear(ref pv); }
             }
         }
         catch { }
-        finally { if (store != null) try { Marshal.ReleaseComObject(store); } catch { } }
+        finally { SafeComRelease(ref store); }
         return "";
     }
 
@@ -1509,57 +1563,6 @@ internal static unsafe class ToolbarNativeControls
     [StructLayout(LayoutKind.Sequential)] private struct PROPERTYKEY { public Guid fmtid; public uint pid; }
     [StructLayout(LayoutKind.Sequential)] private struct PROPVARIANT { public ushort vt, r1, r2, r3; public IntPtr ptrVal, ptrVal2; }
 
-    [ComImport, Guid("BCDE0395-E52F-467C-8E3D-C4579291692E")] private class MMDeviceEnumeratorCom { }
-    [ComImport, Guid("870af99c-171d-4f9e-af0d-e63df40c2bc9")] private class PolicyConfigClientCom { }
-    [ComImport, Guid("A95664D2-9614-4F35-A746-DE8DB63617E6"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
-    private interface IMMDeviceEnumerator { [PreserveSig] int EnumAudioEndpoints(int dataFlow, uint dwStateMask, out IMMDeviceCollection ppDevices); [PreserveSig] int GetDefaultAudioEndpoint(int dataFlow, int role, out IMMDevice ppEndpoint); }
-    [ComImport, Guid("0BD7A1BE-7A1A-44DB-8397-CC5392387B5E"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
-    private interface IMMDeviceCollection { [PreserveSig] int GetCount(out uint pcDevices); [PreserveSig] int Item(uint nDevice, out IMMDevice ppDevice); }
-    [ComImport, Guid("D666063F-1587-4E43-81F1-B948E807363F"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
-    private interface IMMDevice { [PreserveSig] int Activate(ref Guid iid, uint dwClsCtx, IntPtr pActivationParams, [MarshalAs(UnmanagedType.IUnknown)] out object ppInterface); [PreserveSig] int OpenPropertyStore(uint stgmAccess, out IPropertyStore ppProperties); [PreserveSig] int GetId([MarshalAs(UnmanagedType.LPWStr)] out string ppstrId); }
-    [ComImport, Guid("886d8eeb-8cf2-4446-8d02-cdba1dbdcf99"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
-    private interface IPropertyStore { [PreserveSig] int GetCount(out uint cProps); [PreserveSig] int GetAt(uint iProp, out PROPERTYKEY pkey); [PreserveSig] int GetValue(ref PROPERTYKEY key, out PROPVARIANT pv); }
-    [ComImport, Guid("f8679f50-850a-41cf-9c72-430f290290c8"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
-    private interface IPolicyConfig
-    {
-        [PreserveSig] int GetMixFormat(string pszDeviceName, IntPtr ppFormat);
-        [PreserveSig] int GetDeviceFormat(string pszDeviceName, int bDefault, IntPtr ppFormat);
-        [PreserveSig] int ResetDeviceFormat(string pszDeviceName);
-        [PreserveSig] int SetDeviceFormat(string pszDeviceName, IntPtr pEndpointFormat, IntPtr MixFormat);
-        [PreserveSig] int GetProcessingPeriod(string pszDeviceName, int bDefault, IntPtr pmftDefaultPeriod, IntPtr pmftMinimumPeriod);
-        [PreserveSig] int SetProcessingPeriod(string pszDeviceName, IntPtr pmftPeriod);
-        [PreserveSig] int GetShareMode(string pszDeviceName, IntPtr pMode);
-        [PreserveSig] int SetShareMode(string pszDeviceName, IntPtr mode);
-        [PreserveSig] int GetPropertyValue(string pszDeviceName, int bFxStore, IntPtr key, IntPtr pv);
-        [PreserveSig] int SetPropertyValue(string pszDeviceName, int bFxStore, IntPtr key, IntPtr pv);
-        [PreserveSig] int SetDefaultEndpoint([MarshalAs(UnmanagedType.LPWStr)] string pszDeviceName, int role);
-    }
-    [ComImport, Guid("77AA99A0-1BD6-484F-8BC7-2C654C9A9B6F"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
-    private interface IAudioSessionManager2 { [PreserveSig] int GetAudioSessionControl(IntPtr g, uint f, out IntPtr sc); [PreserveSig] int GetSimpleAudioVolume(IntPtr g, uint f, out IntPtr v); [PreserveSig] int GetSessionEnumerator(out IAudioSessionEnumerator se); }
-    [ComImport, Guid("E2F5BB11-0570-40CA-ACDD-3AA01277DEE8"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
-    private interface IAudioSessionEnumerator { [PreserveSig] int GetCount(out int c); [PreserveSig] int GetSession(int i, out IAudioSessionControl s); }
-    [ComImport, Guid("F4B1A599-7266-4319-A8CA-E70ACB11E8CD"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
-    private interface IAudioSessionControl { [PreserveSig] int GetState(out int st); [PreserveSig] int GetDisplayName([MarshalAs(UnmanagedType.LPWStr)] out string n); }
-    [ComImport, Guid("bfb7ff88-7239-4fc9-8fa2-07c950be9c6d"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
-    private interface IAudioSessionControl2
-    {
-        [PreserveSig] int GetState(out int st);
-        [PreserveSig] int GetDisplayName([MarshalAs(UnmanagedType.LPWStr)] out string n);
-        [PreserveSig] int SetDisplayName([MarshalAs(UnmanagedType.LPWStr)] string v, ref Guid ctx);
-        [PreserveSig] int GetIconPath([MarshalAs(UnmanagedType.LPWStr)] out string p);
-        [PreserveSig] int SetIconPath([MarshalAs(UnmanagedType.LPWStr)] string v, ref Guid ctx);
-        [PreserveSig] int GetGroupingParam(out Guid p);
-        [PreserveSig] int SetGroupingParam(ref Guid o, ref Guid ctx);
-        [PreserveSig] int RegisterAudioSessionNotification(IntPtr n);
-        [PreserveSig] int UnregisterAudioSessionNotification(IntPtr n);
-        [PreserveSig] int GetSessionIdentifier([MarshalAs(UnmanagedType.LPWStr)] out string id);
-        [PreserveSig] int GetSessionInstanceIdentifier([MarshalAs(UnmanagedType.LPWStr)] out string id);
-        [PreserveSig] int GetProcessId(out uint pid);
-        [PreserveSig] int IsSystemSoundsSession();
-    }
-    [ComImport, Guid("87CE5498-68D6-44E5-9215-6DA47EF883D8"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
-    private interface ISimpleAudioVolume { [PreserveSig] int SetMasterVolume(float f, in Guid ctx); [PreserveSig] int GetMasterVolume(out float f); [PreserveSig] int SetMute([MarshalAs(UnmanagedType.Bool)] bool m, in Guid ctx); [PreserveSig] int GetMute([MarshalAs(UnmanagedType.Bool)] out bool m); }
-
     [DllImport("wlanapi.dll")] private static extern uint WlanOpenHandle(uint v, IntPtr r, out uint nv, out IntPtr h);
     [DllImport("wlanapi.dll")] private static extern uint WlanCloseHandle(IntPtr h, IntPtr r);
     [DllImport("wlanapi.dll")] private static extern uint WlanEnumInterfaces(IntPtr h, IntPtr r, out IntPtr list);
@@ -1617,6 +1620,7 @@ internal static unsafe class ToolbarNativeControls
     [DllImport("kernel32.dll")] private static extern IntPtr OpenProcess(uint acc, bool inh, uint pid);
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] private static extern bool QueryFullProcessImageName(IntPtr h, uint f, [Out] char[] buf, ref uint sz);
     [DllImport("kernel32.dll")] private static extern bool CloseHandle(IntPtr h);
+    [DllImport("ole32.dll")] private static extern int CoCreateInstance(in Guid rclsid, IntPtr pUnkOuter, uint dwClsContext, in Guid riid, out IntPtr ppv);
     [DllImport("ole32.dll")] private static extern int PropVariantClear(ref PROPVARIANT pv);
     [DllImport("user32.dll")] private static extern IntPtr GetForegroundWindow();
     [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
