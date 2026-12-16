@@ -46,10 +46,10 @@ internal sealed unsafe class ToolbarPowerModal : Form
     private int _frameQueued;
     private long _lastFrameTs = Stopwatch.GetTimestamp();
 
-    private readonly Font _titleFont = new("Segoe UI Semibold", 17f, FontStyle.Regular, GraphicsUnit.Pixel);
-    private readonly Font _subFont = new("Segoe UI", 12f, FontStyle.Regular, GraphicsUnit.Pixel);
-    private readonly Font _tileFont = new("Segoe UI Semibold", 12.5f, FontStyle.Regular, GraphicsUnit.Pixel);
-    private readonly Font _avFont = new("Segoe UI", 20f, FontStyle.Bold, GraphicsUnit.Pixel);
+    private readonly Font _titleFont;
+    private readonly Font _subFont;
+    private readonly Font _tileFont;
+    private readonly Font _avFont;
     private readonly StringFormat _centerFmt = new() { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center, FormatFlags = StringFormatFlags.NoWrap };
 
     public ToolbarPowerModal(WonderToolbarConfig cfg, Screen targetScreen, Action onClosed)
@@ -57,6 +57,12 @@ internal sealed unsafe class ToolbarPowerModal : Form
         _cfg = cfg;
         _onClosed = onClosed;
         _scrBounds = targetScreen.Bounds;
+
+        string ff = cfg.FontFamily;
+        _titleFont = ToolbarFonts.Create(ff, cfg.PowerModalDottedAvatar ? 20f : 17f, semibold: true);
+        _subFont   = ToolbarFonts.Create(ff, 12f);
+        _tileFont  = ToolbarFonts.Create(ff, 12f, semibold: true);
+        _avFont    = ToolbarFonts.Create(ff, 20f, bold: true);
 
         Text = "Wonder Widgets - Power Menu";
         FormBorderStyle = FormBorderStyle.None;
@@ -238,11 +244,15 @@ internal sealed unsafe class ToolbarPowerModal : Form
         float ease = 1f - MathF.Pow(1f - _openAnim, 3f);
         g.Clear(Color.FromArgb(Math.Clamp((int)(102 * ease), 0, 108), 8, 10, 12));
 
-        Color bg = WonderTheme.FromHex(_cfg.BgColor, 255);
-        Color surface = Color.FromArgb((int)(250 * ease), Math.Min(255, bg.R + 12), Math.Min(255, bg.G + 14), Math.Min(255, bg.B + 12));
+        Color bg = WonderTheme.FromHex(string.IsNullOrWhiteSpace(_cfg.PowerModalBgColor) ? _cfg.BgColor : _cfg.PowerModalBgColor, 255);
+        Color surface = string.IsNullOrWhiteSpace(_cfg.PowerModalBgColor)
+            ? Color.FromArgb((int)(250 * ease), Math.Min(255, bg.R + 12), Math.Min(255, bg.G + 14), Math.Min(255, bg.B + 12))
+            : Color.FromArgb((int)(248 * ease), bg);
         Color text = Color.FromArgb((int)(250 * ease), WonderTheme.FromHex(_cfg.TextColor, 255));
         Color muted = Color.FromArgb((int)(205 * ease), WonderTheme.FromHex(_cfg.MutedColor, 255));
         Color accent = Color.FromArgb((int)(255 * ease), WonderTheme.FromHex(_cfg.AccentColor, 255));
+        bool hasCustomTile = !string.IsNullOrWhiteSpace(_cfg.PowerModalTileColor);
+        Color customTileCol = hasCustomTile ? WonderTheme.FromHex(_cfg.PowerModalTileColor, 255) : accent;
 
         float scaleY = (1f - ease) * 12f;
         var card = new RectangleF(_cardRect.X, _cardRect.Y + scaleY, _cardRect.Width, _cardRect.Height);
@@ -278,6 +288,11 @@ internal sealed unsafe class ToolbarPowerModal : Form
             using var at = new SolidBrush(accent);
             g.DrawString(init, _avFont, at, avR, _centerFmt);
         }
+        if (_cfg.PowerModalDottedAvatar)
+        {
+            using var dotPen = new Pen(Color.FromArgb((int)(220 * ease), accent), 2.5f) { DashStyle = DashStyle.Dot };
+            g.DrawEllipse(dotPen, RectangleF.Inflate(avR, 2f, 2f));
+        }
 
         using (var tb = new SolidBrush(text))
             g.DrawString($"See you soon, {Environment.UserName}", _titleFont, tb, hx + 64f, hy + 5f);
@@ -302,7 +317,9 @@ internal sealed unsafe class ToolbarPowerModal : Form
                 g.FillPath(shb, shp);
             }
 
-            Color tileFill = Color.FromArgb((int)((26 + h * 28) * ease), accent);
+            Color tileFill = hasCustomTile
+                ? Color.FromArgb((int)((195 + h * 55) * ease), customTileCol)
+                : Color.FromArgb((int)((26 + h * 28) * ease), accent);
             using (var tp = WonderTheme.RoundRect(r, 10f))
             {
                 using var tbr = new SolidBrush(tileFill);

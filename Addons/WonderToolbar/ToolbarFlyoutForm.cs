@@ -164,15 +164,15 @@ internal sealed unsafe class ToolbarFlyoutForm : Form
     private long _lastFrameTs = Stopwatch.GetTimestamp();
     private readonly System.Windows.Forms.Timer _liveRefreshTimer;
 
-    // Exact typography scale (0.8rem = 12.8px base)
-    private readonly Font _titleFont = new("Segoe UI Semibold", 13f, FontStyle.Regular, GraphicsUnit.Pixel);
-    private readonly Font _sectionFont = new("Segoe UI Semibold", 10.5f, FontStyle.Regular, GraphicsUnit.Pixel);
-    private readonly Font _valFont = new("Segoe UI", 14f, FontStyle.Bold, GraphicsUnit.Pixel);
-    private readonly Font _semiFont = new("Segoe UI Semibold", 12.5f, FontStyle.Regular, GraphicsUnit.Pixel);
-    private readonly Font _textFont = new("Segoe UI", 12.5f, FontStyle.Regular, GraphicsUnit.Pixel);
-    private readonly Font _subFont = new("Segoe UI", 11.2f, FontStyle.Regular, GraphicsUnit.Pixel);
-    private readonly Font _subBoldFont = new("Segoe UI Semibold", 11.2f, FontStyle.Regular, GraphicsUnit.Pixel);
-    private readonly Font _avatarBigFont = new("Segoe UI", 28f, FontStyle.Bold, GraphicsUnit.Pixel);
+    // Exact typography scale (0.8rem = 12.8px base, driven by _cfg.FontFamily)
+    private readonly Font _titleFont;
+    private readonly Font _sectionFont;
+    private readonly Font _valFont;
+    private readonly Font _semiFont;
+    private readonly Font _textFont;
+    private readonly Font _subFont;
+    private readonly Font _subBoldFont;
+    private readonly Font _avatarBigFont;
     private readonly StringFormat _centerFmt = new() { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center, FormatFlags = StringFormatFlags.NoWrap, Trimming = StringTrimming.EllipsisCharacter };
     private readonly StringFormat _leftFmt = new() { Alignment = StringAlignment.Near, LineAlignment = StringAlignment.Center, FormatFlags = StringFormatFlags.NoWrap, Trimming = StringTrimming.EllipsisCharacter };
     private readonly StringFormat _rightFmt = new() { Alignment = StringAlignment.Far, LineAlignment = StringAlignment.Center, FormatFlags = StringFormatFlags.NoWrap };
@@ -199,6 +199,16 @@ internal sealed unsafe class ToolbarFlyoutForm : Form
         _onOpenPowerModal = onOpenPowerModal;
         _onStateChanged = onStateChanged;
         _onClosed = onClosed;
+
+        string ff = cfg.FontFamily;
+        _titleFont     = ToolbarFonts.Create(ff, 13f, semibold: true);
+        _sectionFont   = ToolbarFonts.Create(ff, 10.5f, semibold: true);
+        _valFont       = ToolbarFonts.Create(ff, 14f, bold: true);
+        _semiFont      = ToolbarFonts.Create(ff, 12.5f, semibold: true);
+        _textFont      = ToolbarFonts.Create(ff, 12.5f);
+        _subFont       = ToolbarFonts.Create(ff, 11.2f);
+        _subBoldFont   = ToolbarFonts.Create(ff, 11.2f, semibold: true);
+        _avatarBigFont = ToolbarFonts.Create(ff, 28f, bold: true);
 
         Text = $"Wonder Widgets - {kind}";
         FormBorderStyle = FormBorderStyle.None;

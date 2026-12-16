@@ -21,8 +21,9 @@ internal sealed unsafe class ToolbarTooltipPopup : Form
     private int _surfW, _surfH;
 
     private string _currentKey = "";
-    private readonly Font _titleFont = new("Segoe UI Semibold", 12f, FontStyle.Regular, GraphicsUnit.Pixel);
-    private readonly Font _subFont = new("Segoe UI", 10.5f, FontStyle.Regular, GraphicsUnit.Pixel);
+    private Font _titleFont = ToolbarFonts.Create("Segoe UI Variable Text", 12f, semibold: true);
+    private Font _subFont = ToolbarFonts.Create("Segoe UI Variable Text", 10.5f);
+    private string _cachedFontFamily = "Segoe UI Variable Text";
     private readonly StringFormat _leftFmt = new() { Alignment = StringAlignment.Near, LineAlignment = StringAlignment.Center, FormatFlags = StringFormatFlags.NoWrap, Trimming = StringTrimming.EllipsisCharacter };
 
     public ToolbarTooltipPopup()
@@ -56,6 +57,16 @@ internal sealed unsafe class ToolbarTooltipPopup : Form
         WonderToolbarConfig cfg)
     {
         if (IsDisposed || string.IsNullOrWhiteSpace(title)) { HideTooltip(); return; }
+
+        string fam = string.IsNullOrWhiteSpace(cfg.FontFamily) ? "Segoe UI Variable Text" : cfg.FontFamily;
+        if (!fam.Equals(_cachedFontFamily, StringComparison.OrdinalIgnoreCase))
+        {
+            _titleFont.Dispose(); _subFont.Dispose();
+            _titleFont = ToolbarFonts.Create(fam, 12f, semibold: true);
+            _subFont = ToolbarFonts.Create(fam, 10.5f);
+            _cachedFontFamily = fam;
+            _currentKey = "";
+        }
 
         string fullKey = $"{key}|{title}|{subtitle}|{thumbnail != null}|{anchorScreenPt.X / 4}";
         if (Visible && fullKey == _currentKey) return;

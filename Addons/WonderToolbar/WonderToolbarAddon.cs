@@ -210,7 +210,7 @@ public sealed class WonderToolbarAddon : IWidgetAddon
             var gCtrls = new List<Control>();
             int gy = 46;
 
-            var sHeight = new WonderSlider("Bar Height", 24, 40, _cfg.BarHeight, " px", 0, colW) { Location = new Point(padX, gy) };
+            var sHeight = new WonderSlider("Bar Height", 20, 40, _cfg.BarHeight, " px", 0, colW) { Location = new Point(padX, gy) };
             sHeight.ValueChanged += v => { _cfg.BarHeight = (int)v; foreach (var o in _overlays) o.UpdateConfig(_cfg); };
             sHeight.ValueCommitted += _ => SaveAndApply();
             var sFont = new WonderSlider("Font Size", 10f, 15f, _cfg.FontSize, " px", 1, colW) { Location = new Point(padX + colStep, gy) };
@@ -231,15 +231,19 @@ public sealed class WonderToolbarAddon : IWidgetAddon
             gCtrls.AddRange([sPad, sRad]);
             gy += 54;
 
-            gCtrls.Add(MakeFieldLabel("Date & Clock Format", padX, gy));
+            gCtrls.Add(MakeFieldLabel("Font Family", padX, gy));
+            gCtrls.Add(MakeFieldLabel("Date & Clock Format", padX + halfW + 12, gy));
             gy += 18;
+            string curFont = ToolbarFonts.Options.Contains(_cfg.FontFamily, StringComparer.OrdinalIgnoreCase) ? _cfg.FontFamily : ToolbarFonts.Options[0];
+            var ddFont = new WonderDropdown(ToolbarFonts.Options, curFont, halfW, 34) { Location = new Point(padX, gy) };
+            ddFont.SelectionChanged += v => { _cfg.FontFamily = v; SaveAndApply(); };
             string curFmt = DateFormatOptions.Contains(_cfg.DateFormat) ? _cfg.DateFormat : DateFormatOptions[0];
-            var ddFmt = new WonderDropdown(DateFormatOptions, curFmt, innerW, 34) { Location = new Point(padX, gy) };
+            var ddFmt = new WonderDropdown(DateFormatOptions, curFmt, halfW, 34) { Location = new Point(padX + halfW + 12, gy) };
             ddFmt.SelectionChanged += v => { _cfg.DateFormat = v; SaveAndApply(); };
-            gCtrls.Add(ddFmt);
+            gCtrls.AddRange([ddFont, ddFmt]);
             gy += 44;
 
-            var cGeom = new WonderCard("Geometry & Clock Format", cw, gy + 8);
+            var cGeom = new WonderCard("Geometry, Font & Clock Format", cw, gy + 8);
             cGeom.Controls.AddRange([.. gCtrls]);
             cards.Add(cGeom);
 

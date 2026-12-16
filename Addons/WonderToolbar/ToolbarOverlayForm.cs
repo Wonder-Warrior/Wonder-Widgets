@@ -75,6 +75,7 @@ internal sealed unsafe class ToolbarOverlayForm : Form
     private Font _semiFont = null!;
     private Font _smallFont = null!;
     private float _cachedFontSize = -1f;
+    private string _cachedFontFamily = "";
     private readonly StringFormat _centerFmt = new() { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center, FormatFlags = StringFormatFlags.NoWrap };
     private readonly StringFormat _leftFmt = new() { Alignment = StringAlignment.Near, LineAlignment = StringAlignment.Center, FormatFlags = StringFormatFlags.NoWrap, Trimming = StringTrimming.EllipsisCharacter };
 
@@ -199,14 +200,16 @@ internal sealed unsafe class ToolbarOverlayForm : Form
     private void EnsureFonts()
     {
         float sz = Math.Clamp(_cfg.FontSize, 10f, 15f);
-        if (MathF.Abs(sz - _cachedFontSize) < 0.05f && _textFont != null) return;
+        string fam = _cfg.FontFamily ?? "Segoe UI Variable Text";
+        if (MathF.Abs(sz - _cachedFontSize) < 0.05f && fam.Equals(_cachedFontFamily, StringComparison.OrdinalIgnoreCase) && _textFont != null) return;
         _textFont?.Dispose();
         _semiFont?.Dispose();
         _smallFont?.Dispose();
-        _textFont = new Font("Segoe UI", sz, FontStyle.Regular, GraphicsUnit.Pixel);
-        _semiFont = new Font("Segoe UI Semibold", sz, FontStyle.Regular, GraphicsUnit.Pixel);
-        _smallFont = new Font("Segoe UI Semibold", Math.Max(9.5f, sz - 0.8f), FontStyle.Regular, GraphicsUnit.Pixel);
+        _textFont = ToolbarFonts.Create(fam, sz);
+        _semiFont = ToolbarFonts.Create(fam, sz, semibold: true);
+        _smallFont = ToolbarFonts.Create(fam, Math.Max(9.5f, sz - 0.8f), semibold: true);
         _cachedFontSize = sz;
+        _cachedFontFamily = fam;
     }
 
     private bool IsBottom => _cfg.Position.Equals("Bottom", StringComparison.OrdinalIgnoreCase);
@@ -214,7 +217,7 @@ internal sealed unsafe class ToolbarOverlayForm : Form
     private Rectangle GetOverlayBounds()
     {
         var scr = _screen.Bounds;
-        int barH = Math.Clamp(_cfg.BarHeight, 24, 40);
+        int barH = Math.Clamp(_cfg.BarHeight, 20, 40);
         int margin = _cfg.BarStyle == "Full Bar" ? 0 : Math.Clamp(_cfg.EdgeMargin, 0, 20);
         int surfH = barH + margin + 6;
         return IsBottom
@@ -234,7 +237,7 @@ internal sealed unsafe class ToolbarOverlayForm : Form
     private Rectangle GetOverlapBand()
     {
         var scr = _screen.Bounds;
-        int h = Math.Clamp(_cfg.BarHeight, 24, 40) + (_cfg.BarStyle == "Full Bar" ? 0 : Math.Clamp(_cfg.EdgeMargin, 0, 20));
+        int h = Math.Clamp(_cfg.BarHeight, 20, 40) + (_cfg.BarStyle == "Full Bar" ? 0 : Math.Clamp(_cfg.EdgeMargin, 0, 20));
         return IsBottom
             ? new Rectangle(scr.Left + 40, scr.Bottom - h, Math.Max(200, scr.Width - 80), h)
             : new Rectangle(scr.Left + 40, scr.Top, Math.Max(200, scr.Width - 80), h);
@@ -500,7 +503,7 @@ internal sealed unsafe class ToolbarOverlayForm : Form
         g.CompositingQuality = CompositingQuality.HighSpeed;
         g.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
 
-        int barH = Math.Clamp(_cfg.BarHeight, 24, 40);
+        int barH = Math.Clamp(_cfg.BarHeight, 20, 40);
         bool isFull = _cfg.BarStyle == "Full Bar";
         int margin = isFull ? 0 : Math.Clamp(_cfg.EdgeMargin, 2, 20);
         int sidePad = Math.Clamp(_cfg.SidePadding, 4, 20);
@@ -1017,7 +1020,7 @@ internal sealed unsafe class ToolbarOverlayForm : Form
                                 using var bgBr = new SolidBrush(accent);
                                 gfx.FillPath(bgBr, bp);
                                 Color fgBadge = (0.299 * accent.R + 0.587 * accent.G + 0.114 * accent.B) > 140 ? Color.FromArgb(255, 12, 16, 13) : Color.White;
-                                using var fnt = new Font("Segoe UI", 8.2f, FontStyle.Bold, GraphicsUnit.Pixel);
+                                using var fnt = ToolbarFonts.Create(_cfg.FontFamily, 8.2f, bold: true);
                                 using var fgBr = new SolidBrush(fgBadge);
                                 gfx.DrawString(btxt, fnt, fgBr, br, _centerFmt);
                             }

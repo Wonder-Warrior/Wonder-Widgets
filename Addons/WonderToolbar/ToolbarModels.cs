@@ -1,6 +1,47 @@
+using System.Drawing;
 using System.Text.Json;
 
 namespace WonderToolbarAddon;
+
+internal static class ToolbarFonts
+{
+    public static readonly string[] Options =
+    [
+        "Segoe UI Variable Text",
+        "Segoe UI Variable Display",
+        "Segoe UI",
+        "Quicksand",
+        "Inter",
+        "Outfit",
+        "Poppins",
+        "Montserrat"
+    ];
+
+    public static Font Create(string? family, float px, bool semibold = false, bool bold = false)
+    {
+        string fam = string.IsNullOrWhiteSpace(family) ? "Segoe UI Variable Text" : family.Trim();
+        try
+        {
+            if (semibold && !bold)
+            {
+                if (fam.Equals("Segoe UI Variable Text", StringComparison.OrdinalIgnoreCase))
+                    return new Font("Segoe UI Variable Text Semibold", px, FontStyle.Regular, GraphicsUnit.Pixel);
+                if (fam.Equals("Segoe UI Variable Display", StringComparison.OrdinalIgnoreCase))
+                    return new Font("Segoe UI Variable Display Semib", px, FontStyle.Regular, GraphicsUnit.Pixel);
+                if (fam.Equals("Segoe UI", StringComparison.OrdinalIgnoreCase))
+                    return new Font("Segoe UI Semibold", px, FontStyle.Regular, GraphicsUnit.Pixel);
+                if (fam.Equals("Quicksand", StringComparison.OrdinalIgnoreCase))
+                    return new Font("Quicksand SemiBold", px, FontStyle.Regular, GraphicsUnit.Pixel);
+                return new Font(fam, px, FontStyle.Bold, GraphicsUnit.Pixel);
+            }
+            return new Font(fam, px, bold ? FontStyle.Bold : FontStyle.Regular, GraphicsUnit.Pixel);
+        }
+        catch
+        {
+            return new Font(semibold ? "Segoe UI Semibold" : "Segoe UI", px, bold ? FontStyle.Bold : FontStyle.Regular, GraphicsUnit.Pixel);
+        }
+    }
+}
 
 public sealed class WonderToolbarConfig
 {
@@ -16,8 +57,9 @@ public sealed class WonderToolbarConfig
     public bool ShowTooltips { get; set; } = true;
     public string WorkspaceStyle { get; set; } = "Numbered"; // Numbered | Dotted | Named
 
-    // Geometry (slim flat shell bar proportions)
-    public int BarHeight { get; set; } = 28;              // 24..40 px
+    // Geometry & Typography
+    public int BarHeight { get; set; } = 28;              // 20..40 px
+    public string FontFamily { get; set; } = "Segoe UI Variable Text";
     public float FontSize { get; set; } = 12.0f;          // 10..15 px
     public int EdgeMargin { get; set; } = 0;              // 0..20 px
     public int SidePadding { get; set; } = 8;             // 4..20 px
@@ -31,6 +73,11 @@ public sealed class WonderToolbarConfig
     public string TextColor { get; set; } = "ECEFEF";
     public string MutedColor { get; set; } = "9AA8A0";
     public string AccentColor { get; set; } = "3BFF53";
+
+    // Optional Power Modal custom overrides (used by Mond Classic preset)
+    public string PowerModalBgColor { get; set; } = "";
+    public string PowerModalTileColor { get; set; } = "";
+    public bool PowerModalDottedAvatar { get; set; }
 
     // Date Format
     public string DateFormat { get; set; } = "ddd d MMM, hh:mm tt";
@@ -88,12 +135,27 @@ internal static class ToolbarPresets
             PresetName = "Wonder Emerald",
             Position = "Top", BarStyle = "Full Bar", HideMode = "OnOverlap",
             ShowOnAllMonitors = true, ShowTooltips = true, WorkspaceStyle = "Numbered",
-            BarHeight = 28, FontSize = 12f, EdgeMargin = 0, SidePadding = 8, CornerRadius = 0,
+            BarHeight = 28, FontFamily = "Segoe UI Variable Text", FontSize = 12f, EdgeMargin = 0, SidePadding = 8, CornerRadius = 0,
             BgColor = "0D110F", BgOpacity = 230, BorderColor = "3BFF53", BorderOpacity = 0,
             TextColor = "ECEFEF", MutedColor = "9AA8A0", AccentColor = "3BFF53",
             LeftModules = ["user", "divider", "workspaces", "ram", "cpu", "gpu"],
             CenterModules = ["media"],
             RightModules = ["keyboard", "network", "battery", "bluetooth", "volume", "quick-settings", "clock", "power", "notifications"]
+        },
+        ["Mond Classic"] = () => new WonderToolbarConfig
+        {
+            PresetName = "Mond Classic",
+            Position = "Bottom", BarStyle = "Full Bar", HideMode = "Always",
+            DelayToShowMs = 0, DelayToHideMs = 910,
+            ShowOnAllMonitors = true, ShowTooltips = true, WorkspaceStyle = "Numbered",
+            BarHeight = 22, FontFamily = "Segoe UI Variable Text", FontSize = 11.8f, EdgeMargin = 0, SidePadding = 6, CornerRadius = 0,
+            BgColor = "18181B", BgOpacity = 230, BorderColor = "27272A", BorderOpacity = 0,
+            TextColor = "F4F4F5", MutedColor = "A1A1AA", AccentColor = "E183D9",
+            PowerModalBgColor = "000000", PowerModalTileColor = "700084", PowerModalDottedAvatar = true,
+            DateFormat = "ddd d MMM, hh:mm tt",
+            LeftModules = ["divider", "user", "ram", "gpu", "cpu"],
+            CenterModules = ["media"],
+            RightModules = ["network", "battery", "bluetooth", "volume", "quick-settings", "clock", "power", "notifications"]
         },
         ["Dark Flat"] = () => new WonderToolbarConfig
         {
