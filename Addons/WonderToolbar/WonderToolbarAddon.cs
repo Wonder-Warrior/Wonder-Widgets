@@ -179,7 +179,7 @@ public sealed class WonderToolbarAddon : IWidgetAddon
             var gCtrls = new List<Control>();
             int gy = 46;
 
-            var sHeight = new WonderSlider("Bar Height", 26, 44, _cfg.BarHeight, " px", 0, colW) { Location = new Point(padX, gy) };
+            var sHeight = new WonderSlider("Bar Height", 24, 40, _cfg.BarHeight, " px", 0, colW) { Location = new Point(padX, gy) };
             sHeight.ValueChanged += v => { _cfg.BarHeight = (int)v; _overlay?.UpdateConfig(_cfg); };
             sHeight.ValueCommitted += _ => SaveAndApply();
 
@@ -273,11 +273,13 @@ public sealed class WonderToolbarAddon : IWidgetAddon
 
             mCtrls.Add(MakeSectionHeader("CENTER ZONE", padX, my));
             my += 20;
-            var tClock = new WonderToggle("Date & Clock", _cfg.ShowDateTime, halfW) { Location = new Point(padX, my) };
-            tClock.Toggled += v => { _cfg.ShowDateTime = v; SaveAndApply(); };
-            var tMedia = new WonderToggle("Now Playing Media Pill", _cfg.ShowMediaPill, halfW) { Location = new Point(padX + halfW + 12, my) };
+            var tMedia = new WonderToggle("Inline Media Player", _cfg.ShowMediaPill, colW) { Location = new Point(padX, my) };
             tMedia.Toggled += v => { _cfg.ShowMediaPill = v; SaveAndApply(); };
-            mCtrls.AddRange([tClock, tMedia]);
+            var tClock = new WonderToggle("Date & Clock", _cfg.ShowDateTime, colW) { Location = new Point(padX + colStep, my) };
+            tClock.Toggled += v => { _cfg.ShowDateTime = v; SaveAndApply(); };
+            var tCtrClk = new WonderToggle("Clock in Center", _cfg.CenterClock, colW) { Location = new Point(padX + colStep * 2, my) };
+            tCtrClk.Toggled += v => { _cfg.CenterClock = v; SaveAndApply(); };
+            mCtrls.AddRange([tMedia, tClock, tCtrClk]);
             my += 42;
 
             mCtrls.Add(MakeSectionHeader("RIGHT ZONE", padX, my));

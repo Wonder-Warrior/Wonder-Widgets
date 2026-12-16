@@ -7,26 +7,26 @@ public sealed class WonderToolbarConfig
     public string PresetName { get; set; } = "Wonder Emerald";
 
     // Placement & Behavior
-    public string Position { get; set; } = "Top";            // Top | Bottom
-    public string BarStyle { get; set; } = "Floating Pills"; // Full Bar | Floating Bar | Floating Pills
-    public string HideMode { get; set; } = "OnOverlap";      // Never | OnOverlap | Always
+    public string Position { get; set; } = "Top";         // Top | Bottom
+    public string BarStyle { get; set; } = "Full Bar";    // Full Bar | Floating Bar | Floating Pills
+    public string HideMode { get; set; } = "OnOverlap";   // Never | OnOverlap | Always
     public int DelayToShowMs { get; set; } = 0;
     public int DelayToHideMs { get; set; } = 900;
 
-    // Geometry (crisp Fluent 2 proportions)
-    public int BarHeight { get; set; } = 30;                 // 26..44 px
-    public float FontSize { get; set; } = 11.8f;             // 10..15 px
-    public int EdgeMargin { get; set; } = 6;                 // 0..24 px
-    public int SidePadding { get; set; } = 10;               // 4..24 px
-    public int CornerRadius { get; set; } = 10;              // 0..22 px
+    // Geometry (exact slim flat toolbar proportions: 16px icons + compact vertical padding)
+    public int BarHeight { get; set; } = 28;              // 24..40 px
+    public float FontSize { get; set; } = 12.0f;          // 10..15 px
+    public int EdgeMargin { get; set; } = 0;              // 0..20 px (0 for full bar, 6 for floating)
+    public int SidePadding { get; set; } = 8;             // 4..20 px
+    public int CornerRadius { get; set; } = 0;            // 0..18 px (auto-rounded when floating)
 
-    // Appearance (Wonder Emerald default)
-    public string BgColor { get; set; } = "0B100D";
-    public int BgOpacity { get; set; } = 226;                // 50..252
+    // Appearance (flat translucent surface — no heavy outer borders; Wonder Emerald accent default)
+    public string BgColor { get; set; } = "0D110F";
+    public int BgOpacity { get; set; } = 230;             // ~90% opacity
     public string BorderColor { get; set; } = "3BFF53";
-    public int BorderOpacity { get; set; } = 85;
-    public string TextColor { get; set; } = "ECF6EF";
-    public string MutedColor { get; set; } = "9BB5A4";
+    public int BorderOpacity { get; set; } = 0;           // 0 = flat borderless design
+    public string TextColor { get; set; } = "ECEFEF";
+    public string MutedColor { get; set; } = "9AA8A0";
     public string AccentColor { get; set; } = "3BFF53";
 
     // Date Format
@@ -40,14 +40,15 @@ public sealed class WonderToolbarConfig
     public bool ShowNetSpeed { get; set; } = false;
 
     // Center Zone Modules
-    public bool ShowDateTime { get; set; } = true;
-    public bool ShowMediaPill { get; set; } = true;
+    public bool ShowMediaPill { get; set; } = true;       // Inline title + prev/play/next buttons
+    public bool ShowDateTime { get; set; } = true;        // Shown on right (matching classic status bar) unless CenterClock enabled
+    public bool CenterClock { get; set; } = false;        // False = Date/Clock in right cluster next to Power/Notifications
 
     // Right Zone Modules
     public bool ShowNetwork { get; set; } = true;
-    public bool ShowVolume { get; set; } = true;
     public bool ShowBattery { get; set; } = true;
     public bool ShowBluetooth { get; set; } = true;
+    public bool ShowVolume { get; set; } = true;
     public bool ShowQuickSettings { get; set; } = true;
     public bool ShowNotifications { get; set; } = true;
     public bool ShowPowerButton { get; set; } = true;
@@ -63,61 +64,61 @@ internal static class ToolbarPresets
         ["Wonder Emerald"] = () => new WonderToolbarConfig
         {
             PresetName = "Wonder Emerald",
-            Position = "Top", BarStyle = "Floating Pills", HideMode = "OnOverlap",
-            BarHeight = 30, FontSize = 11.8f, EdgeMargin = 6, SidePadding = 10, CornerRadius = 10,
-            BgColor = "0B100D", BgOpacity = 226, BorderColor = "3BFF53", BorderOpacity = 85,
-            TextColor = "ECF6EF", MutedColor = "9BB5A4", AccentColor = "3BFF53",
+            Position = "Top", BarStyle = "Full Bar", HideMode = "OnOverlap",
+            BarHeight = 28, FontSize = 12f, EdgeMargin = 0, SidePadding = 8, CornerRadius = 0,
+            BgColor = "0D110F", BgOpacity = 230, BorderColor = "3BFF53", BorderOpacity = 0,
+            TextColor = "ECEFEF", MutedColor = "9AA8A0", AccentColor = "3BFF53",
             ShowUserMenu = true, ShowActiveApp = false, ShowCpuUsage = true, ShowRamUsage = true, ShowNetSpeed = false,
-            ShowDateTime = true, ShowMediaPill = true,
-            ShowNetwork = true, ShowVolume = true, ShowBattery = true, ShowBluetooth = true,
+            ShowMediaPill = true, ShowDateTime = true, CenterClock = false,
+            ShowNetwork = true, ShowBattery = true, ShowBluetooth = true, ShowVolume = true,
             ShowQuickSettings = true, ShowNotifications = true, ShowPowerButton = true
         },
-        ["Dark Glass"] = () => new WonderToolbarConfig
+        ["Dark Flat"] = () => new WonderToolbarConfig
         {
-            PresetName = "Dark Glass",
-            Position = "Top", BarStyle = "Floating Bar", HideMode = "OnOverlap",
-            BarHeight = 30, FontSize = 11.8f, EdgeMargin = 6, SidePadding = 10, CornerRadius = 10,
-            BgColor = "14161A", BgOpacity = 216, BorderColor = "FFFFFF", BorderOpacity = 32,
-            TextColor = "EEF2F6", MutedColor = "9AA6B2", AccentColor = "60A5FA",
+            PresetName = "Dark Flat",
+            Position = "Top", BarStyle = "Full Bar", HideMode = "OnOverlap",
+            BarHeight = 28, FontSize = 12f, EdgeMargin = 0, SidePadding = 8, CornerRadius = 0,
+            BgColor = "141518", BgOpacity = 230, BorderColor = "FFFFFF", BorderOpacity = 0,
+            TextColor = "F0F2F5", MutedColor = "9EA4AE", AccentColor = "60A5FA",
             ShowUserMenu = true, ShowActiveApp = false, ShowCpuUsage = true, ShowRamUsage = true, ShowNetSpeed = false,
-            ShowDateTime = true, ShowMediaPill = false,
-            ShowNetwork = true, ShowVolume = true, ShowBattery = true, ShowBluetooth = true,
+            ShowMediaPill = true, ShowDateTime = true, CenterClock = false,
+            ShowNetwork = true, ShowBattery = true, ShowBluetooth = true, ShowVolume = true,
+            ShowQuickSettings = true, ShowNotifications = true, ShowPowerButton = true
+        },
+        ["Floating Bar"] = () => new WonderToolbarConfig
+        {
+            PresetName = "Floating Bar",
+            Position = "Top", BarStyle = "Floating Bar", HideMode = "OnOverlap",
+            BarHeight = 28, FontSize = 12f, EdgeMargin = 6, SidePadding = 10, CornerRadius = 8,
+            BgColor = "0D110F", BgOpacity = 230, BorderColor = "3BFF53", BorderOpacity = 0,
+            TextColor = "ECEFEF", MutedColor = "9AA8A0", AccentColor = "3BFF53",
+            ShowUserMenu = true, ShowActiveApp = false, ShowCpuUsage = true, ShowRamUsage = true, ShowNetSpeed = false,
+            ShowMediaPill = true, ShowDateTime = true, CenterClock = false,
+            ShowNetwork = true, ShowBattery = true, ShowBluetooth = true, ShowVolume = true,
             ShowQuickSettings = true, ShowNotifications = true, ShowPowerButton = true
         },
         ["Floating Pills"] = () => new WonderToolbarConfig
         {
             PresetName = "Floating Pills",
             Position = "Top", BarStyle = "Floating Pills", HideMode = "OnOverlap",
-            BarHeight = 32, FontSize = 12f, EdgeMargin = 8, SidePadding = 10, CornerRadius = 16,
-            BgColor = "12151B", BgOpacity = 218, BorderColor = "3F4856", BorderOpacity = 135,
-            TextColor = "F1F5F9", MutedColor = "94A3B8", AccentColor = "3BFF53",
-            ShowUserMenu = true, ShowActiveApp = false, ShowCpuUsage = true, ShowRamUsage = true, ShowNetSpeed = true,
-            ShowDateTime = true, ShowMediaPill = false,
-            ShowNetwork = true, ShowVolume = true, ShowBattery = true, ShowBluetooth = true,
+            BarHeight = 28, FontSize = 12f, EdgeMargin = 6, SidePadding = 10, CornerRadius = 8,
+            BgColor = "0D110F", BgOpacity = 230, BorderColor = "3BFF53", BorderOpacity = 0,
+            TextColor = "ECEFEF", MutedColor = "9AA8A0", AccentColor = "3BFF53",
+            ShowUserMenu = true, ShowActiveApp = false, ShowCpuUsage = true, ShowRamUsage = true, ShowNetSpeed = false,
+            ShowMediaPill = true, ShowDateTime = true, CenterClock = true,
+            ShowNetwork = true, ShowBattery = true, ShowBluetooth = true, ShowVolume = true,
             ShowQuickSettings = true, ShowNotifications = true, ShowPowerButton = true
-        },
-        ["macOS Menu Bar"] = () => new WonderToolbarConfig
-        {
-            PresetName = "macOS Menu Bar",
-            Position = "Top", BarStyle = "Full Bar", HideMode = "Never",
-            BarHeight = 28, FontSize = 12f, EdgeMargin = 0, SidePadding = 12, CornerRadius = 0,
-            BgColor = "14161A", BgOpacity = 198, BorderColor = "FFFFFF", BorderOpacity = 34,
-            TextColor = "F8FAFC", MutedColor = "CBD5E1", AccentColor = "60A5FA",
-            ShowUserMenu = true, ShowActiveApp = true, ShowCpuUsage = false, ShowRamUsage = false, ShowNetSpeed = false,
-            ShowDateTime = true, ShowMediaPill = false,
-            ShowNetwork = true, ShowVolume = true, ShowBattery = true, ShowBluetooth = true,
-            ShowQuickSettings = true, ShowNotifications = true, ShowPowerButton = false
         },
         ["Bottom Bar"] = () => new WonderToolbarConfig
         {
             PresetName = "Bottom Bar",
             Position = "Bottom", BarStyle = "Full Bar", HideMode = "Always",
-            BarHeight = 30, FontSize = 11.5f, EdgeMargin = 0, SidePadding = 10, CornerRadius = 0,
-            BgColor = "090E0B", BgOpacity = 225, BorderColor = "3BFF53", BorderOpacity = 90,
-            TextColor = "ECF6EF", MutedColor = "8BA895", AccentColor = "3BFF53",
+            BarHeight = 26, FontSize = 11.5f, EdgeMargin = 0, SidePadding = 8, CornerRadius = 0,
+            BgColor = "0D110F", BgOpacity = 230, BorderColor = "3BFF53", BorderOpacity = 0,
+            TextColor = "ECEFEF", MutedColor = "9AA8A0", AccentColor = "3BFF53",
             ShowUserMenu = true, ShowActiveApp = false, ShowCpuUsage = true, ShowRamUsage = true, ShowNetSpeed = false,
-            ShowDateTime = true, ShowMediaPill = false,
-            ShowNetwork = true, ShowVolume = true, ShowBattery = true, ShowBluetooth = true,
+            ShowMediaPill = true, ShowDateTime = true, CenterClock = false,
+            ShowNetwork = true, ShowBattery = true, ShowBluetooth = true, ShowVolume = true,
             ShowQuickSettings = true, ShowNotifications = true, ShowPowerButton = true
         }
     };
