@@ -1363,7 +1363,7 @@ internal sealed unsafe class DockOverlayForm : Form
         menu.Closed += (_, _) =>
         {
             _menuOpen = false;
-            menu.Dispose();
+            BeginInvoke(() => { try { menu.Dispose(); } catch { } });
             WakeAnimator();
         };
         menu.Show(this, localPt);

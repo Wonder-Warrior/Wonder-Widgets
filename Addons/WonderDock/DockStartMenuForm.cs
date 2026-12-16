@@ -866,7 +866,12 @@ internal sealed unsafe class DockStartMenuForm : Form
             menu.Items.Add("Open File Location", null, (_, _) => TryStart("explorer.exe", $"/select,\"{app.TargetPath}\""));
 
         _menuOpen = true;
-        menu.Closed += (_, _) => { _menuOpen = false; menu.Dispose(); };
+        menu.Closed += (_, _) =>
+        {
+            _menuOpen = false;
+            if (!IsDisposed && IsHandleCreated)
+                BeginInvoke(() => { try { menu.Dispose(); } catch { } });
+        };
         menu.Show(this, pt);
     }
 

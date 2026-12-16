@@ -1181,7 +1181,12 @@ internal sealed unsafe class ToolbarOverlayForm : Form
         menu.Items.Add("Power & User Menu", null, (_, _) => ToggleFlyout(ToolbarFlyoutKind.UserPower, "power"));
 
         _popupOpen = true;
-        menu.Closed += (_, _) => { _popupOpen = false; menu.Dispose(); WakeAnimator(); };
+        menu.Closed += (_, _) =>
+        {
+            _popupOpen = false;
+            BeginInvoke(() => { try { menu.Dispose(); } catch { } });
+            WakeAnimator();
+        };
         menu.Show(this, localPt);
     }
 
