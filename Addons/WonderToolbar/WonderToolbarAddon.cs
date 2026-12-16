@@ -48,6 +48,7 @@ public sealed class WonderToolbarAddon : IWidgetAddon
 
     public void Stop()
     {
+        ToolbarNativeControls.RestoreNightWarmth();
         if (_overlay != null)
         {
             var ov = _overlay;

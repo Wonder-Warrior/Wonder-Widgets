@@ -832,7 +832,6 @@ internal sealed unsafe class ToolbarOverlayForm : Form
                 Id = "network",
                 Width = 26f,
                 OnLeftClick = () => ToggleFlyout(ToolbarFlyoutKind.Network, "network"),
-                OnRightClick = ToolbarSystemMonitor.OpenNetworkSettings,
                 Draw = (gfx, r, _) => DrawNetworkGlyph(gfx, MathF.Round(r.X + (r.Width - 14f) * 0.5f), MathF.Round(r.Y + (r.Height - 12f) * 0.5f), s.IsWifi, s.NetConnected, s.NetConnected ? text : Color.FromArgb(230, 248, 113, 113))
             });
         }
@@ -863,7 +862,6 @@ internal sealed unsafe class ToolbarOverlayForm : Form
                 Id = "bluetooth",
                 Width = 24f,
                 OnLeftClick = () => ToggleFlyout(ToolbarFlyoutKind.Bluetooth, "bluetooth"),
-                OnRightClick = ToolbarSystemMonitor.OpenBluetoothSettings,
                 Draw = (gfx, r, _) => DrawBluetoothGlyph(gfx, MathF.Round(r.X + (r.Width - 10f) * 0.5f), MathF.Round(r.Y + (r.Height - 13f) * 0.5f), text)
             });
         }
@@ -889,7 +887,6 @@ internal sealed unsafe class ToolbarOverlayForm : Form
                 Id = "quick-settings",
                 Width = 26f,
                 OnLeftClick = () => ToggleFlyout(ToolbarFlyoutKind.QuickSettings, "quick-settings"),
-                OnRightClick = ToolbarSystemMonitor.OpenQuickSettings,
                 Draw = (gfx, r, _) => DrawQuickSettingsGlyph(gfx, MathF.Round(r.X + (r.Width - 13f) * 0.5f), MathF.Round(r.Y + (r.Height - 11f) * 0.5f), text)
             });
         }
@@ -927,7 +924,7 @@ internal sealed unsafe class ToolbarOverlayForm : Form
             {
                 Id = "notifications",
                 Width = 26f,
-                OnLeftClick = ToolbarSystemMonitor.OpenNotificationsAndCalendar,
+                OnLeftClick = () => ToggleFlyout(ToolbarFlyoutKind.Notifications, "notifications"),
                 Draw = (gfx, r, _) => DrawBellGlyph(gfx, MathF.Round(r.X + (r.Width - 12f) * 0.5f), MathF.Round(r.Y + (r.Height - 13f) * 0.5f), text)
             });
         }
