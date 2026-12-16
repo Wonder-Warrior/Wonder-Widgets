@@ -11,17 +11,19 @@ using WonderWidgets.SDK;
 namespace WonderToolbarAddon;
 
 /// <summary>
-/// Slim, flat translucent 3-zone Fancy Toolbar overlay matching a clean flat shell bar:
-/// - Left: User avatar + name, clean inline RAM & CPU stats (optional Active App & Net Speed)
-/// - Center: Inline Media Player (title + Prev / Play-Pause / Next buttons), optional centered Clock
-/// - Right: Icon-only system cluster (Network, Battery, Bluetooth, Volume w/ scroll, Quick Settings,
-///   Date/Clock, Power Menu, Notifications) with soft translucent hover overlays and dedicated popups.
+/// Slim, flat translucent per-monitor 3-zone Fancy Toolbar supporting fully reorderable modules
+/// (User, Workspaces, Focused App/Window Title, RAM/CPU/GPU/Disk/Net, Inline Media Player,
+/// Clock, Keyboard Layout, Network, Battery, Bluetooth, Volume, Quick Settings, Power Modal,
+/// Notifications), rich hover tooltips with album art preview, and DWM VSync auto-hide.
 /// </summary>
 internal sealed unsafe class ToolbarOverlayForm : Form
 {
     private sealed class ModuleHit
     {
         public string Id = "";
+        public string TooltipTitle = "";
+        public string? TooltipSub;
+        public Bitmap? TooltipThumb;
         public RectangleF Bounds;
         public Action? OnLeftClick;
         public Action? OnRightClick;
@@ -29,6 +31,8 @@ internal sealed unsafe class ToolbarOverlayForm : Form
     }
 
     private readonly ToolbarSystemMonitor _monitor;
+    private readonly Screen _screen;
+    private readonly bool _isPrimaryHost;
     private readonly Action _onOpenSettings;
     private WonderToolbarConfig _cfg;
 
@@ -37,7 +41,6 @@ internal sealed unsafe class ToolbarOverlayForm : Form
     private Graphics? _surfaceGfx;
     private int _surfW, _surfH;
 
-    // DWM VSync animator (0% CPU when idle, exact monitor refresh rate during slide/hover)
     private readonly ManualResetEventSlim _animWake = new(false);
     private readonly CancellationTokenSource _animCts = new();
     private bool _disposed;
@@ -59,6 +62,9 @@ internal sealed unsafe class ToolbarOverlayForm : Form
     private volatile bool _overlappedByWindow;
     private bool _popupOpen;
     private ToolbarFlyoutForm? _activeFlyout;
+    private ToolbarPowerModal? _powerModal;
+    private ToolbarTooltipPopup? _tooltipPopup;
+    private VirtualDesktopState _workspaces = new(0, ["Desktop 1"]);
 
     private readonly List<ModuleHit> _hits = [];
     private string _hoveredId = "";
@@ -72,10 +78,12 @@ internal sealed unsafe class ToolbarOverlayForm : Form
     private readonly StringFormat _centerFmt = new() { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center, FormatFlags = StringFormatFlags.NoWrap };
     private readonly StringFormat _leftFmt = new() { Alignment = StringAlignment.Near, LineAlignment = StringAlignment.Center, FormatFlags = StringFormatFlags.NoWrap, Trimming = StringTrimming.EllipsisCharacter };
 
-    public ToolbarOverlayForm(WonderToolbarConfig cfg, ToolbarSystemMonitor monitor, Action onOpenSettings)
+    public ToolbarOverlayForm(WonderToolbarConfig cfg, ToolbarSystemMonitor monitor, Screen screen, bool isPrimaryHost, Action onOpenSettings)
     {
         _cfg = cfg;
         _monitor = monitor;
+        _screen = screen;
+        _isPrimaryHost = isPrimaryHost;
         _onOpenSettings = onOpenSettings;
 
         Text = "Wonder Widgets - Fancy Toolbar";
@@ -105,7 +113,9 @@ internal sealed unsafe class ToolbarOverlayForm : Form
     {
         base.OnShown(e);
         RebuildSurfaceBounds();
-        _monitor.Refresh(_cfg.ShowCpuUsage, _cfg.ShowRamUsage, _cfg.ShowNetSpeed, _cfg.ShowNetwork, _cfg.ShowBattery, _cfg.ShowVolume, _cfg.ShowActiveApp, _cfg.ShowMediaPill);
+        if (_isPrimaryHost)
+            RefreshMonitorNow();
+        _workspaces = ToolbarNativeControls.GetVirtualDesktops();
         _wantVisible = _cfg.HideMode != "Always";
         _revealProgress = _wantVisible ? 1f : 0f;
         _revealVel = 0f;
@@ -126,6 +136,22 @@ internal sealed unsafe class ToolbarOverlayForm : Form
         WakeAnimator();
     }
 
+    private void RefreshMonitorNow()
+    {
+        _monitor.Refresh(
+            wantCpu: _cfg.HasModule("cpu"),
+            wantRam: _cfg.HasModule("ram"),
+            wantGpu: _cfg.HasModule("gpu"),
+            wantDisk: _cfg.HasModule("disk"),
+            wantNetSpeed: _cfg.HasModule("net-speed"),
+            wantNetStatus: _cfg.HasModule("network"),
+            wantBattery: _cfg.HasModule("battery"),
+            wantVolume: _cfg.HasModule("volume"),
+            wantActiveApp: _cfg.HasModule("active-app") || _cfg.HasModule("window-title"),
+            wantMedia: _cfg.HasModule("media"),
+            wantKeyboard: _cfg.HasModule("keyboard"));
+    }
+
     private void StartVsyncLoop()
     {
         _vsyncThread = new Thread(() =>
@@ -142,16 +168,10 @@ internal sealed unsafe class ToolbarOverlayForm : Form
                 {
                     try
                     {
-                        if (!IsDisposed && IsHandleCreated)
-                            BeginInvoke(StepVsyncFrame);
-                        else
-                            Interlocked.Exchange(ref _frameQueued, 0);
+                        if (!IsDisposed && IsHandleCreated) BeginInvoke(StepVsyncFrame);
+                        else Interlocked.Exchange(ref _frameQueued, 0);
                     }
-                    catch
-                    {
-                        Interlocked.Exchange(ref _frameQueued, 0);
-                        break;
-                    }
+                    catch { Interlocked.Exchange(ref _frameQueued, 0); break; }
                 }
             }
         })
@@ -174,7 +194,7 @@ internal sealed unsafe class ToolbarOverlayForm : Form
 
     protected override void OnMouseEnter(EventArgs e) { base.OnMouseEnter(e); WakeAnimator(); }
     protected override void OnMouseMove(MouseEventArgs e) { base.OnMouseMove(e); WakeAnimator(); }
-    protected override void OnMouseLeave(EventArgs e) { base.OnMouseLeave(e); WakeAnimator(); }
+    protected override void OnMouseLeave(EventArgs e) { base.OnMouseLeave(e); _tooltipPopup?.HideTooltip(); WakeAnimator(); }
 
     private void EnsureFonts()
     {
@@ -193,7 +213,7 @@ internal sealed unsafe class ToolbarOverlayForm : Form
 
     private Rectangle GetOverlayBounds()
     {
-        var scr = Screen.PrimaryScreen!.Bounds;
+        var scr = _screen.Bounds;
         int barH = Math.Clamp(_cfg.BarHeight, 24, 40);
         int margin = _cfg.BarStyle == "Full Bar" ? 0 : Math.Clamp(_cfg.EdgeMargin, 0, 20);
         int surfH = barH + margin + 6;
@@ -204,7 +224,7 @@ internal sealed unsafe class ToolbarOverlayForm : Form
 
     private Rectangle GetEdgeTriggerRect()
     {
-        var scr = Screen.PrimaryScreen!.Bounds;
+        var scr = _screen.Bounds;
         const int trigger = 4;
         return IsBottom
             ? new Rectangle(scr.Left, scr.Bottom - trigger, scr.Width, trigger)
@@ -213,7 +233,7 @@ internal sealed unsafe class ToolbarOverlayForm : Form
 
     private Rectangle GetOverlapBand()
     {
-        var scr = Screen.PrimaryScreen!.Bounds;
+        var scr = _screen.Bounds;
         int h = Math.Clamp(_cfg.BarHeight, 24, 40) + (_cfg.BarStyle == "Full Bar" ? 0 : Math.Clamp(_cfg.EdgeMargin, 0, 20));
         return IsBottom
             ? new Rectangle(scr.Left + 40, scr.Bottom - h, Math.Max(200, scr.Width - 80), h)
@@ -230,34 +250,35 @@ internal sealed unsafe class ToolbarOverlayForm : Form
 
     private void QueueBackgroundPoll(long now)
     {
-        bool fullPoll = now - _lastTelemetryTick >= 2000;
-        bool fastPoll = !fullPoll && now - _lastFastPollTick >= 1000 && (_cfg.ShowActiveApp || _cfg.ShowVolume);
+        bool fullPoll = _isPrimaryHost && now - _lastTelemetryTick >= 2000;
+        bool fastPoll = _isPrimaryHost && !fullPoll && now - _lastFastPollTick >= 900;
+        bool wsPoll = now - _lastFastPollTick >= 900 && _cfg.HasModule("workspaces");
         bool overlapPoll = _cfg.HideMode == "OnOverlap" && now - _lastOverlapTick >= 700;
-        if (!fullPoll && !fastPoll && !overlapPoll) return;
+        if (!fullPoll && !fastPoll && !wsPoll && !overlapPoll) return;
         if (Interlocked.CompareExchange(ref _pollBusy, 1, 0) != 0) return;
 
         if (fullPoll) _lastTelemetryTick = now;
-        if (fastPoll) _lastFastPollTick = now;
+        if (fastPoll || wsPoll) _lastFastPollTick = now;
         if (overlapPoll) _lastOverlapTick = now;
 
         IntPtr selfHwnd = IsHandleCreated ? Handle : IntPtr.Zero;
         Rectangle band = overlapPoll ? GetOverlapBand() : Rectangle.Empty;
-        var cfg = _cfg;
 
         ThreadPool.QueueUserWorkItem(_ =>
         {
             try
             {
-                if (fullPoll)
-                {
-                    _monitor.Refresh(cfg.ShowCpuUsage, cfg.ShowRamUsage, cfg.ShowNetSpeed, cfg.ShowNetwork,
-                        cfg.ShowBattery, cfg.ShowVolume, cfg.ShowActiveApp, cfg.ShowMediaPill);
-                }
+                if (fullPoll) RefreshMonitorNow();
                 else if (fastPoll)
                 {
-                    _monitor.Refresh(false, false, false, false, false, cfg.ShowVolume, cfg.ShowActiveApp, false);
+                    _monitor.Refresh(false, false, false, false, false, false, false,
+                        _cfg.HasModule("volume"),
+                        _cfg.HasModule("active-app") || _cfg.HasModule("window-title"),
+                        false,
+                        _cfg.HasModule("keyboard"));
                 }
 
+                VirtualDesktopState? ws = wsPoll ? ToolbarNativeControls.GetVirtualDesktops() : null;
                 if (overlapPoll)
                     _overlappedByWindow = _monitor.IsAnyWindowOverlappingEdge(selfHwnd, band);
 
@@ -265,16 +286,14 @@ internal sealed unsafe class ToolbarOverlayForm : Form
                 {
                     BeginInvoke(() =>
                     {
-                        if (!IsDisposed && !_animWake.IsSet)
-                            RenderAndCommit(force: false);
+                        if (IsDisposed) return;
+                        if (ws != null) _workspaces = ws;
+                        if (!_animWake.IsSet) RenderAndCommit(force: false);
                     });
                 }
             }
             catch { }
-            finally
-            {
-                Interlocked.Exchange(ref _pollBusy, 0);
-            }
+            finally { Interlocked.Exchange(ref _pollBusy, 0); }
         });
     }
 
@@ -292,6 +311,9 @@ internal sealed unsafe class ToolbarOverlayForm : Form
             (_hits.Any(h => h.Bounds.Contains(localCursor)) || (_cfg.BarStyle != "Floating Pills" && localCursor.Y >= 0 && localCursor.Y <= _surfH));
 
         UpdateAutoHide(nowMs, inEdge, cursorOverBar);
+
+        if (!inOverlay && _tooltipPopup is { Visible: true })
+            _tooltipPopup.HideTooltip();
 
         float targetReveal = _wantVisible ? 1f : 0f;
         bool needSlide = MathF.Abs(targetReveal - _revealProgress) > 0.002f;
@@ -319,14 +341,15 @@ internal sealed unsafe class ToolbarOverlayForm : Form
         bool inOverlay = Bounds.Contains(screenCursor);
         bool inEdge = GetEdgeTriggerRect().Contains(screenCursor);
 
-        string nextHover = "";
+        ModuleHit? hoveredHit = null;
         if (inOverlay && _revealProgress > 0.65f)
         {
             for (int i = 0; i < _hits.Count; i++)
             {
-                if (_hits[i].Bounds.Contains(localCursor)) { nextHover = _hits[i].Id; break; }
+                if (_hits[i].Bounds.Contains(localCursor)) { hoveredHit = _hits[i]; break; }
             }
         }
+        string nextHover = hoveredHit?.Id ?? "";
         bool hoverChanged = nextHover != _hoveredId;
         if (hoverChanged)
         {
@@ -334,8 +357,22 @@ internal sealed unsafe class ToolbarOverlayForm : Form
             Cursor = string.IsNullOrEmpty(_hoveredId) ? Cursors.Default : Cursors.Hand;
         }
 
+        // Rich bar hover tooltips
+        if (_cfg.ShowTooltips && !_popupOpen && hoveredHit != null && !string.IsNullOrWhiteSpace(hoveredHit.TooltipTitle))
+        {
+            _tooltipPopup ??= new ToolbarTooltipPopup();
+            int ax = Left + (int)(hoveredHit.Bounds.X + hoveredHit.Bounds.Width * 0.5f);
+            int ay = IsBottom ? Top + (int)hoveredHit.Bounds.Top - 6 : Top + (int)hoveredHit.Bounds.Bottom + 6;
+            _tooltipPopup.ShowTooltip(hoveredHit.Id, hoveredHit.TooltipTitle, hoveredHit.TooltipSub, hoveredHit.TooltipThumb,
+                new Point(ax, ay), _screen.Bounds, openUpward: IsBottom, _cfg);
+        }
+        else if (_tooltipPopup is { Visible: true })
+        {
+            _tooltipPopup.HideTooltip();
+        }
+
         bool cursorOverBar = inOverlay && _revealProgress > 0.4f &&
-            (!string.IsNullOrEmpty(nextHover) || (_cfg.BarStyle != "Floating Pills" && localCursor.Y >= 0 && localCursor.Y <= _surfH));
+            (hoveredHit != null || (_cfg.BarStyle != "Floating Pills" && localCursor.Y >= 0 && localCursor.Y <= _surfH));
         UpdateAutoHide(nowMs, inEdge, cursorOverBar);
 
         float targetReveal = _wantVisible ? 1f : 0f;
@@ -371,17 +408,12 @@ internal sealed unsafe class ToolbarOverlayForm : Form
             _edgeEnterTick = _hoverLeaveTick = 0;
             return;
         }
-
         if (!_wantVisible)
         {
             if (inEdge)
             {
                 if (_edgeEnterTick == 0) _edgeEnterTick = nowMs;
-                if (nowMs - _edgeEnterTick >= Math.Clamp(_cfg.DelayToShowMs, 0, 1000))
-                {
-                    _wantVisible = true;
-                    _hoverLeaveTick = 0;
-                }
+                if (nowMs - _edgeEnterTick >= Math.Clamp(_cfg.DelayToShowMs, 0, 1000)) { _wantVisible = true; _hoverLeaveTick = 0; }
             }
             else _edgeEnterTick = 0;
         }
@@ -391,11 +423,7 @@ internal sealed unsafe class ToolbarOverlayForm : Form
             else
             {
                 if (_hoverLeaveTick == 0) _hoverLeaveTick = nowMs;
-                if (nowMs - _hoverLeaveTick >= Math.Clamp(_cfg.DelayToHideMs, 100, 3000))
-                {
-                    _wantVisible = false;
-                    _edgeEnterTick = 0;
-                }
+                if (nowMs - _hoverLeaveTick >= Math.Clamp(_cfg.DelayToHideMs, 100, 3000)) { _wantVisible = false; _edgeEnterTick = 0; }
             }
         }
     }
@@ -403,23 +431,26 @@ internal sealed unsafe class ToolbarOverlayForm : Form
     private string BuildRenderKey(string clockStr)
     {
         var s = _monitor.Current;
-        var sb = new StringBuilder(128);
-        sb.Append(clockStr).Append('|').Append(_hoveredId).Append('|').Append(_pressedId).Append('|').Append((int)(_revealProgress * 100));
-        if (_cfg.ShowActiveApp) sb.Append('|').Append(s.ActiveAppName);
-        if (_cfg.ShowCpuUsage) sb.Append("|C").Append(s.CpuPct);
-        if (_cfg.ShowRamUsage) sb.Append("|R").Append(s.RamPct);
-        if (_cfg.ShowNetSpeed) sb.Append("|N").Append((int)(s.DownBytesPerSec / 512)).Append('/').Append((int)(s.UpBytesPerSec / 512));
-        if (_cfg.ShowMediaPill) sb.Append("|M").Append(s.MediaPlaying ? '1' : '0').Append(s.MediaTitle);
-        if (_cfg.ShowNetwork) sb.Append("|W").Append(s.NetConnected ? '1' : '0').Append(s.IsWifi ? 'w' : 'e');
-        if (_cfg.ShowVolume) sb.Append("|V").Append(s.VolumePct).Append(s.IsMuted ? 'm' : 'u');
-        if (_cfg.ShowBattery) sb.Append("|B").Append(s.HasBattery ? s.BatteryPct : -1).Append(s.IsCharging ? '+' : '-');
+        var sb = new StringBuilder(160);
+        sb.Append(clockStr).Append('|').Append(_hoveredId).Append('|').Append(_pressedId)
+          .Append('|').Append((int)(_revealProgress * 100))
+          .Append('|').Append(_workspaces.ActiveIndex).Append('/').Append(_workspaces.Names.Count)
+          .Append('|').Append(ToolbarFlyoutForm.IsDndActive ? 'D' : 'n')
+          .Append('|').Append(s.ActiveLangShort)
+          .Append('|').Append(s.ActiveAppName).Append('|').Append(s.ActiveWindowTitle)
+          .Append("|C").Append(s.CpuPct).Append("|R").Append(s.RamPct)
+          .Append("|G").Append(s.GpuPct).Append("|D").Append(s.DiskPct)
+          .Append("|N").Append((int)(s.DownBytesPerSec / 512)).Append('/').Append((int)(s.UpBytesPerSec / 512))
+          .Append("|M").Append(s.MediaPlaying ? '1' : '0').Append(s.MediaTitle)
+          .Append("|W").Append(s.NetConnected ? '1' : '0').Append(s.IsWifi ? 'w' : 'e')
+          .Append("|V").Append(s.VolumePct).Append(s.IsMuted ? 'm' : 'u')
+          .Append("|B").Append(s.HasBattery ? s.BatteryPct : -1).Append(s.IsCharging ? '+' : '-');
         return sb.ToString();
     }
 
     private void RenderAndCommit(bool force)
     {
         if (_surfaceGfx == null || _pBits == IntPtr.Zero) return;
-
         string clockStr = FormatClockNow();
         string key = BuildRenderKey(clockStr);
         if (!force && key == _lastRenderKey) return;
@@ -435,13 +466,7 @@ internal sealed unsafe class ToolbarOverlayForm : Form
         var ptDst = new Win32.POINT { X = Left, Y = Top };
         var size = new Win32.SIZE { CX = _surfW, CY = _surfH };
         var ptSrc = new Win32.POINT { X = 0, Y = 0 };
-        var blend = new Win32.BLENDFUNCTION
-        {
-            BlendOp = Win32.AC_SRC_OVER,
-            BlendFlags = 0,
-            SourceConstantAlpha = 255,
-            AlphaFormat = Win32.AC_SRC_ALPHA
-        };
+        var blend = new Win32.BLENDFUNCTION { BlendOp = Win32.AC_SRC_OVER, SourceConstantAlpha = 255, AlphaFormat = Win32.AC_SRC_ALPHA };
         Win32.UpdateLayeredWindow(Handle, hdcScreen, ref ptDst, ref size, _hdcMem, ref ptSrc, 0, ref blend, Win32.ULW_ALPHA);
         Win32.ReleaseDC(IntPtr.Zero, hdcScreen);
     }
@@ -456,6 +481,9 @@ internal sealed unsafe class ToolbarOverlayForm : Form
     private sealed class ZoneItem
     {
         public string Id = "";
+        public string TooltipTitle = "";
+        public string? TooltipSub;
+        public Bitmap? TooltipThumb;
         public float Width;
         public bool Clickable = true;
         public Action<Graphics, RectangleF, bool>? Draw;
@@ -490,9 +518,9 @@ internal sealed unsafe class ToolbarOverlayForm : Form
         int bgAlpha = Math.Clamp((int)(Math.Clamp(_cfg.BgOpacity, 40, 252) * eased), 0, 252);
         int bdAlpha = Math.Clamp((int)(Math.Clamp(_cfg.BorderOpacity, 0, 255) * eased), 0, 255);
 
-        var leftItems = BuildLeftItems(g, textCol, mutedCol, accentCol);
-        var centerItems = BuildCenterItems(g, clockStr, textCol, mutedCol, accentCol);
-        var rightItems = BuildRightItems(g, clockStr, textCol, mutedCol, accentCol);
+        var leftItems = BuildZoneItems(_cfg.LeftModules, "L", g, clockStr, textCol, mutedCol, accentCol);
+        var centerItems = BuildZoneItems(_cfg.CenterModules, "C", g, clockStr, textCol, mutedCol, accentCol);
+        var rightItems = BuildZoneItems(_cfg.RightModules, "R", g, clockStr, textCol, mutedCol, accentCol);
 
         const float gap = 2f;
 
@@ -529,35 +557,457 @@ internal sealed unsafe class ToolbarOverlayForm : Form
             var barRect = new RectangleF(margin, barY, _surfW - margin * 2, barH);
             DrawBarSurface(g, barRect, radius, bgBase, bgAlpha, bdBase, bdAlpha, fullBar: isFull);
 
-            if (leftItems.Count > 0)
-                RenderZone(g, leftItems, barRect.X + sidePad, barY, barH, gap, accentCol, eased);
-
+            if (leftItems.Count > 0) RenderZone(g, leftItems, barRect.X + sidePad, barY, barH, gap, accentCol, eased);
             if (centerItems.Count > 0)
             {
                 float cw = MeasureContentOnly(centerItems, gap);
-                float cx = MathF.Round((_surfW - cw) * 0.5f);
-                RenderZone(g, centerItems, cx, barY, barH, gap, accentCol, eased);
+                RenderZone(g, centerItems, MathF.Round((_surfW - cw) * 0.5f), barY, barH, gap, accentCol, eased);
             }
-
             if (rightItems.Count > 0)
             {
                 float rw = MeasureContentOnly(rightItems, gap);
-                float rx = MathF.Round(barRect.Right - sidePad - rw);
-                RenderZone(g, rightItems, rx, barY, barH, gap, accentCol, eased);
+                RenderZone(g, rightItems, MathF.Round(barRect.Right - sidePad - rw), barY, barH, gap, accentCol, eased);
             }
         }
     }
 
+    private List<ZoneItem> BuildZoneItems(List<string> moduleIds, string zoneTag, Graphics g, string clockStr, Color text, Color muted, Color accent)
+    {
+        var list = new List<ZoneItem>();
+        var s = _monitor.Current;
+
+        for (int idx = 0; idx < moduleIds.Count; idx++)
+        {
+            string mod = moduleIds[idx].ToLowerInvariant();
+            switch (mod)
+            {
+                case "divider":
+                    list.Add(new ZoneItem
+                    {
+                        Id = $"div:{zoneTag}:{idx}",
+                        Width = 8f,
+                        Clickable = false,
+                        Draw = (gfx, r, _) =>
+                        {
+                            float mx = MathF.Round(r.X + r.Width * 0.5f);
+                            using var p = new Pen(Color.FromArgb(65, muted), 1f);
+                            gfx.DrawLine(p, mx, r.Y + 4f, mx, r.Bottom - 4f);
+                        }
+                    });
+                    break;
+
+                case "user":
+                {
+                    string user = s.UserName;
+                    string initial = string.IsNullOrWhiteSpace(user) ? "U" : user[..1].ToUpperInvariant();
+                    var avBmp = ToolbarNativeControls.GetUserProfileBitmap();
+                    float tw = MeasureTextW(g, user, _semiFont);
+                    list.Add(new ZoneItem
+                    {
+                        Id = "user",
+                        TooltipTitle = user,
+                        TooltipSub = Environment.MachineName,
+                        Width = 24f + tw + 10f,
+                        OnLeftClick = () => ToggleFlyout(ToolbarFlyoutKind.UserMenu, "user"),
+                        Draw = (gfx, r, _) =>
+                        {
+                            var av = new RectangleF(r.X + 5f, MathF.Round(r.Y + (r.Height - 16f) * 0.5f), 16f, 16f);
+                            if (avBmp != null) gfx.DrawImage(avBmp, av);
+                            else
+                            {
+                                using var ab = new SolidBrush(Color.FromArgb(48, accent)); gfx.FillEllipse(ab, av);
+                                using var at = new SolidBrush(accent); gfx.DrawString(initial, _smallFont, at, av, _centerFmt);
+                            }
+                            using var tb = new SolidBrush(text);
+                            gfx.DrawString(user, _semiFont, tb, new RectangleF(av.Right + 5f, r.Y, r.Width - 26f, r.Height), _leftFmt);
+                        }
+                    });
+                    break;
+                }
+
+                case "workspaces":
+                {
+                    var ws = _workspaces;
+                    for (int w = 0; w < ws.Names.Count; w++)
+                    {
+                        int wi = w;
+                        bool active = wi == ws.ActiveIndex;
+                        string label = _cfg.WorkspaceStyle switch
+                        {
+                            "Dotted" => "",
+                            "Named"  => ws.Names[wi].Length > 12 ? ws.Names[wi][..11] + "…" : ws.Names[wi],
+                            _        => (wi + 1).ToString()
+                        };
+                        float itemW = _cfg.WorkspaceStyle == "Dotted" ? (active ? 18f : 12f) : MathF.Max(20f, MeasureTextW(g, label, _semiFont) + 12f);
+                        list.Add(new ZoneItem
+                        {
+                            Id = $"ws:{wi}",
+                            TooltipTitle = ws.Names[wi],
+                            TooltipSub = active ? "Active workspace" : "Click to switch",
+                            Width = itemW,
+                            OnLeftClick = () => { ToolbarNativeControls.SwitchVirtualDesktop(ws.ActiveIndex, wi); _lastFastPollTick = 0; },
+                            Draw = (gfx, r, _) =>
+                            {
+                                if (_cfg.WorkspaceStyle == "Dotted")
+                                {
+                                    float dw = active ? 12f : 5f;
+                                    var dr = new RectangleF(MathF.Round(r.X + (r.Width - dw) * 0.5f), MathF.Round(r.Y + (r.Height - 5f) * 0.5f), dw, 5f);
+                                    using var dp = WonderTheme.RoundRect(dr, 2.5f);
+                                    using var db = new SolidBrush(active ? accent : Color.FromArgb(145, muted));
+                                    gfx.FillPath(db, dp);
+                                }
+                                else
+                                {
+                                    if (active)
+                                    {
+                                        using var ap = WonderTheme.RoundRect(RectangleF.Inflate(r, -1f, -2f), 4f);
+                                        using var ab = new SolidBrush(Color.FromArgb(46, accent));
+                                        gfx.FillPath(ab, ap);
+                                    }
+                                    using var tb = new SolidBrush(active ? accent : muted);
+                                    gfx.DrawString(label, active ? _semiFont : _textFont, tb, r, _centerFmt);
+                                }
+                            }
+                        });
+                    }
+                    list.Add(new ZoneItem
+                    {
+                        Id = "ws-add",
+                        TooltipTitle = "New Desktop",
+                        TooltipSub = "Ctrl+Win+D",
+                        Width = 20f,
+                        OnLeftClick = () => { ToolbarNativeControls.CreateVirtualDesktop(); _lastFastPollTick = 0; },
+                        Draw = (gfx, r, _) => { using var tb = new SolidBrush(muted); gfx.DrawString("+", _semiFont, tb, r, _centerFmt); }
+                    });
+                    break;
+                }
+
+                case "active-app":
+                {
+                    string app = string.IsNullOrWhiteSpace(s.ActiveAppName) ? "Desktop" : s.ActiveAppName;
+                    list.Add(new ZoneItem
+                    {
+                        Id = "active-app",
+                        TooltipTitle = app,
+                        TooltipSub = string.IsNullOrWhiteSpace(s.ActiveWindowTitle) ? "Active application" : s.ActiveWindowTitle,
+                        Width = Math.Clamp(MeasureTextW(g, app, _semiFont) + 14f, 48f, 150f),
+                        OnLeftClick = OpenTaskView,
+                        Draw = (gfx, r, _) => { using var tb = new SolidBrush(text); gfx.DrawString(app, _semiFont, tb, new RectangleF(r.X + 7f, r.Y, r.Width - 14f, r.Height), _leftFmt); }
+                    });
+                    break;
+                }
+
+                case "window-title":
+                {
+                    string wt = string.IsNullOrWhiteSpace(s.ActiveWindowTitle) ? s.ActiveAppName : s.ActiveWindowTitle;
+                    if (wt.Length > 34) wt = wt[..33] + "…";
+                    list.Add(new ZoneItem
+                    {
+                        Id = "window-title",
+                        TooltipTitle = s.ActiveAppName,
+                        TooltipSub = s.ActiveWindowTitle,
+                        Width = Math.Clamp(MeasureTextW(g, wt, _textFont) + 14f, 52f, 220f),
+                        OnLeftClick = OpenTaskView,
+                        Draw = (gfx, r, _) => { using var tb = new SolidBrush(muted); gfx.DrawString(wt, _textFont, tb, new RectangleF(r.X + 7f, r.Y, r.Width - 14f, r.Height), _leftFmt); }
+                    });
+                    break;
+                }
+
+                case "ram":
+                {
+                    string txt = $"{s.RamPct}%";
+                    list.Add(new ZoneItem
+                    {
+                        Id = "ram",
+                        TooltipTitle = $"Memory: {s.RamPct}%",
+                        TooltipSub = $"{s.RamUsedGb:0.0} / {s.RamTotalGb:0.0} GB used",
+                        Width = 22f + MeasureTextW(g, txt, _textFont) + 8f,
+                        OnLeftClick = () => ToggleFlyout(ToolbarFlyoutKind.Performance, "ram"),
+                        Draw = (gfx, r, _) =>
+                        {
+                            DrawRamGlyph(gfx, r.X + 6f, MathF.Round(r.Y + (r.Height - 12f) * 0.5f), muted);
+                            using var tb = new SolidBrush(text);
+                            gfx.DrawString(txt, _textFont, tb, new RectangleF(r.X + 22f, r.Y, r.Width - 24f, r.Height), _leftFmt);
+                        }
+                    });
+                    break;
+                }
+
+                case "cpu":
+                {
+                    string txt = $"{s.CpuPct}%";
+                    list.Add(new ZoneItem
+                    {
+                        Id = "cpu",
+                        TooltipTitle = $"Processor: {s.CpuPct}%",
+                        TooltipSub = "Click for live telemetry",
+                        Width = 22f + MeasureTextW(g, txt, _textFont) + 8f,
+                        OnLeftClick = () => ToggleFlyout(ToolbarFlyoutKind.Performance, "cpu"),
+                        Draw = (gfx, r, _) =>
+                        {
+                            DrawCpuGlyph(gfx, r.X + 6f, MathF.Round(r.Y + (r.Height - 12f) * 0.5f), muted);
+                            using var tb = new SolidBrush(text);
+                            gfx.DrawString(txt, _textFont, tb, new RectangleF(r.X + 22f, r.Y, r.Width - 24f, r.Height), _leftFmt);
+                        }
+                    });
+                    break;
+                }
+
+                case "gpu":
+                {
+                    string txt = $"{s.GpuPct}%";
+                    list.Add(new ZoneItem
+                    {
+                        Id = "gpu",
+                        TooltipTitle = $"GPU 3D Engine: {s.GpuPct}%",
+                        TooltipSub = "Click for live telemetry",
+                        Width = 22f + MeasureTextW(g, txt, _textFont) + 8f,
+                        OnLeftClick = () => ToggleFlyout(ToolbarFlyoutKind.Performance, "gpu"),
+                        Draw = (gfx, r, _) =>
+                        {
+                            DrawGpuGlyph(gfx, r.X + 6f, MathF.Round(r.Y + (r.Height - 11f) * 0.5f), muted);
+                            using var tb = new SolidBrush(text);
+                            gfx.DrawString(txt, _textFont, tb, new RectangleF(r.X + 22f, r.Y, r.Width - 24f, r.Height), _leftFmt);
+                        }
+                    });
+                    break;
+                }
+
+                case "disk":
+                {
+                    string txt = $"{s.DiskPct}%";
+                    list.Add(new ZoneItem
+                    {
+                        Id = "disk",
+                        TooltipTitle = $"Disk Activity: {s.DiskPct}%",
+                        TooltipSub = s.DiskTotalGb > 0 ? $"System Drive: {s.DiskUsedGb:0} / {s.DiskTotalGb:0} GB" : null,
+                        Width = 22f + MeasureTextW(g, txt, _textFont) + 8f,
+                        OnLeftClick = () => ToggleFlyout(ToolbarFlyoutKind.Performance, "disk"),
+                        Draw = (gfx, r, _) =>
+                        {
+                            DrawDiskGlyph(gfx, r.X + 6f, MathF.Round(r.Y + (r.Height - 11f) * 0.5f), muted);
+                            using var tb = new SolidBrush(text);
+                            gfx.DrawString(txt, _textFont, tb, new RectangleF(r.X + 22f, r.Y, r.Width - 24f, r.Height), _leftFmt);
+                        }
+                    });
+                    break;
+                }
+
+                case "net-speed":
+                {
+                    string txt = $"↓{ToolbarSystemMonitor.FormatSpeed(s.DownBytesPerSec)} ↑{ToolbarSystemMonitor.FormatSpeed(s.UpBytesPerSec)}";
+                    list.Add(new ZoneItem
+                    {
+                        Id = "net-speed",
+                        TooltipTitle = s.NetConnected ? $"{s.AdapterName} ({s.LocalIp})" : "Offline",
+                        TooltipSub = txt,
+                        Width = MeasureTextW(g, txt, _textFont) + 14f,
+                        OnLeftClick = () => ToggleFlyout(ToolbarFlyoutKind.Network, "net-speed"),
+                        Draw = (gfx, r, _) => { using var tb = new SolidBrush(muted); gfx.DrawString(txt, _textFont, tb, new RectangleF(r.X + 7f, r.Y, r.Width - 14f, r.Height), _leftFmt); }
+                    });
+                    break;
+                }
+
+                case "media":
+                {
+                    bool hasMedia = !string.IsNullOrWhiteSpace(s.MediaTitle);
+                    if (!hasMedia)
+                    {
+                        list.Add(new ZoneItem
+                        {
+                            Id = "media-idle",
+                            TooltipTitle = "No Media Playing",
+                            TooltipSub = "Click for Audio & Mixer",
+                            Width = 26f,
+                            OnLeftClick = () => ToggleFlyout(ToolbarFlyoutKind.Media, "media-idle"),
+                            Draw = (gfx, r, _) => DrawMusicNoteGlyph(gfx, MathF.Round(r.X + (r.Width - 12f) * 0.5f), MathF.Round(r.Y + (r.Height - 12f) * 0.5f), muted)
+                        });
+                    }
+                    else
+                    {
+                        string title = s.MediaTitle.Length > 30 ? s.MediaTitle[..25] + "..." : s.MediaTitle;
+                        float tw = MeasureTextW(g, title, _textFont);
+                        string timeSub = s.MediaDurSec > 1
+                            ? $"{s.MediaArtist}  •  {FormatMinSec(s.MediaPosSec)} / {FormatMinSec(s.MediaDurSec)}"
+                            : s.MediaArtist;
+                        list.Add(new ZoneItem
+                        {
+                            Id = "media-title",
+                            TooltipTitle = s.MediaTitle,
+                            TooltipSub = timeSub,
+                            TooltipThumb = s.MediaThumb,
+                            Width = 22f + tw + 10f,
+                            OnLeftClick = () => ToggleFlyout(ToolbarFlyoutKind.Media, "media-title"),
+                            Draw = (gfx, r, _) =>
+                            {
+                                if (s.MediaThumb != null)
+                                {
+                                    var tr = new RectangleF(r.X + 4f, MathF.Round(r.Y + (r.Height - 16f) * 0.5f), 16f, 16f);
+                                    using var tp = WonderTheme.RoundRect(tr, 4f);
+                                    var old = gfx.Clip; gfx.SetClip(tp); gfx.DrawImage(s.MediaThumb, tr); gfx.Clip = old;
+                                }
+                                else DrawMusicNoteGlyph(gfx, r.X + 6f, MathF.Round(r.Y + (r.Height - 12f) * 0.5f), s.MediaPlaying ? accent : muted);
+                                using var tb = new SolidBrush(text);
+                                gfx.DrawString(title, _textFont, tb, new RectangleF(r.X + 24f, r.Y, tw + 6f, r.Height), _leftFmt);
+                            }
+                        });
+                        list.Add(new ZoneItem { Id = "media-prev", TooltipTitle = "Previous Track", Width = 22f, OnLeftClick = () => { ToolbarSystemMonitor.SendMediaPrev(); _lastTelemetryTick = 0; }, Draw = (gfx, r, _) => DrawSkipGlyph(gfx, r, false, text) });
+                        list.Add(new ZoneItem { Id = "media-play", TooltipTitle = s.MediaPlaying ? "Pause" : "Play", Width = 22f, OnLeftClick = () => { ToolbarSystemMonitor.SendMediaPlayPause(); s.MediaPlaying = !s.MediaPlaying; RenderAndCommit(force: true); }, Draw = (gfx, r, _) => DrawPlayPauseGlyph(gfx, r, s.MediaPlaying, text) });
+                        list.Add(new ZoneItem { Id = "media-next", TooltipTitle = "Next Track", Width = 22f, OnLeftClick = () => { ToolbarSystemMonitor.SendMediaNext(); _lastTelemetryTick = 0; }, Draw = (gfx, r, _) => DrawSkipGlyph(gfx, r, true, text) });
+                    }
+                    break;
+                }
+
+                case "keyboard":
+                {
+                    string code = s.ActiveLangShort;
+                    list.Add(new ZoneItem
+                    {
+                        Id = "keyboard",
+                        TooltipTitle = s.ActiveLangFull,
+                        TooltipSub = "Click to switch keyboard layout",
+                        Width = MeasureTextW(g, code, _semiFont) + 12f,
+                        OnLeftClick = () => ToggleFlyout(ToolbarFlyoutKind.Keyboard, "keyboard"),
+                        Draw = (gfx, r, _) => { using var tb = new SolidBrush(text); gfx.DrawString(code, _semiFont, tb, r, _centerFmt); }
+                    });
+                    break;
+                }
+
+                case "network":
+                    list.Add(new ZoneItem
+                    {
+                        Id = "network",
+                        TooltipTitle = s.NetConnected ? (s.IsWifi ? $"Wi-Fi: {s.AdapterName}" : $"Ethernet: {s.AdapterName}") : "Disconnected",
+                        TooltipSub = string.IsNullOrWhiteSpace(s.LocalIp) ? null : $"IP: {s.LocalIp}  •  ↓{ToolbarSystemMonitor.FormatSpeed(s.DownBytesPerSec)}",
+                        Width = 26f,
+                        OnLeftClick = () => ToggleFlyout(ToolbarFlyoutKind.Network, "network"),
+                        Draw = (gfx, r, _) => DrawNetworkGlyph(gfx, MathF.Round(r.X + (r.Width - 14f) * 0.5f), MathF.Round(r.Y + (r.Height - 12f) * 0.5f), s.IsWifi, s.NetConnected, s.NetConnected ? text : Color.FromArgb(230, 248, 113, 113))
+                    });
+                    break;
+
+                case "battery":
+                    if (s.HasBattery)
+                    {
+                        string batTxt = $"{s.BatteryPct}%";
+                        string rem = s.IsCharging ? "Plugged in, charging"
+                            : (s.BatteryLifeSec > 60 ? $"{s.BatteryLifeSec / 3600}h {(s.BatteryLifeSec % 3600) / 60}m remaining" : "On battery");
+                        list.Add(new ZoneItem
+                        {
+                            Id = "battery",
+                            TooltipTitle = $"Battery: {s.BatteryPct}%",
+                            TooltipSub = rem,
+                            Width = 26f + MeasureTextW(g, batTxt, _textFont) + 6f,
+                            OnLeftClick = () => ToggleFlyout(ToolbarFlyoutKind.QuickSettings, "battery"),
+                            Draw = (gfx, r, _) =>
+                            {
+                                Color fill = s.IsCharging ? accent : (s.BatteryPct <= 20 ? Color.FromArgb(255, 248, 113, 113) : text);
+                                DrawBatteryGlyph(gfx, r.X + 5f, MathF.Round(r.Y + (r.Height - 10f) * 0.5f), s.BatteryPct, text, fill);
+                                using var tb = new SolidBrush(text);
+                                gfx.DrawString(batTxt, _textFont, tb, new RectangleF(r.X + 25f, r.Y, r.Width - 26f, r.Height), _leftFmt);
+                            }
+                        });
+                    }
+                    break;
+
+                case "bluetooth":
+                    list.Add(new ZoneItem
+                    {
+                        Id = "bluetooth",
+                        TooltipTitle = "Bluetooth",
+                        TooltipSub = "Click for paired devices & battery",
+                        Width = 24f,
+                        OnLeftClick = () => ToggleFlyout(ToolbarFlyoutKind.Bluetooth, "bluetooth"),
+                        Draw = (gfx, r, _) => DrawBluetoothGlyph(gfx, MathF.Round(r.X + (r.Width - 10f) * 0.5f), MathF.Round(r.Y + (r.Height - 13f) * 0.5f), text)
+                    });
+                    break;
+
+                case "volume":
+                    list.Add(new ZoneItem
+                    {
+                        Id = "volume",
+                        TooltipTitle = s.IsMuted ? "Volume: Muted" : $"Volume: {s.VolumePct}%",
+                        TooltipSub = "Scroll to adjust  •  Click for Mixer",
+                        Width = 26f,
+                        SupportsVolumeWheel = true,
+                        OnLeftClick = () => ToggleFlyout(ToolbarFlyoutKind.Media, "volume"),
+                        OnRightClick = () => { _monitor.ToggleMute(); RenderAndCommit(force: true); },
+                        Draw = (gfx, r, _) => DrawVolumeGlyph(gfx, MathF.Round(r.X + (r.Width - 14f) * 0.5f), MathF.Round(r.Y + (r.Height - 12f) * 0.5f), s.VolumePct, s.IsMuted, s.IsMuted ? muted : text)
+                    });
+                    break;
+
+                case "quick-settings":
+                    list.Add(new ZoneItem
+                    {
+                        Id = "quick-settings",
+                        TooltipTitle = "Quick Settings",
+                        TooltipSub = "Wi-Fi, Bluetooth, Brightness, Power Mode",
+                        Width = 26f,
+                        OnLeftClick = () => ToggleFlyout(ToolbarFlyoutKind.QuickSettings, "quick-settings"),
+                        Draw = (gfx, r, _) => DrawQuickSettingsGlyph(gfx, MathF.Round(r.X + (r.Width - 13f) * 0.5f), MathF.Round(r.Y + (r.Height - 11f) * 0.5f), text)
+                    });
+                    break;
+
+                case "clock":
+                    list.Add(new ZoneItem
+                    {
+                        Id = "clock",
+                        TooltipTitle = DateTime.Now.ToString("dddd, MMMM d, yyyy"),
+                        TooltipSub = "Click to open Calendar",
+                        Width = MeasureTextW(g, clockStr, _textFont) + 14f,
+                        OnLeftClick = () => ToggleFlyout(ToolbarFlyoutKind.Calendar, "clock"),
+                        Draw = (gfx, r, _) => { using var tb = new SolidBrush(text); gfx.DrawString(clockStr, _textFont, tb, r, _centerFmt); }
+                    });
+                    break;
+
+                case "power":
+                    list.Add(new ZoneItem
+                    {
+                        Id = "power",
+                        TooltipTitle = "Power Menu",
+                        TooltipSub = "Lock, Sleep, Hibernate, Restart, Shut Down",
+                        Width = 26f,
+                        OnLeftClick = OpenPowerModal,
+                        Draw = (gfx, r, _) => DrawPowerGlyph(gfx, MathF.Round(r.X + (r.Width - 12f) * 0.5f), MathF.Round(r.Y + (r.Height - 12f) * 0.5f), text)
+                    });
+                    break;
+
+                case "notifications":
+                {
+                    bool dnd = ToolbarFlyoutForm.IsDndActive;
+                    list.Add(new ZoneItem
+                    {
+                        Id = "notifications",
+                        TooltipTitle = dnd ? "Focus Mode (Do Not Disturb On)" : "Focus & Status Hub",
+                        TooltipSub = "Clipboard, DND, System Overview",
+                        Width = dnd ? 38f : 26f,
+                        OnLeftClick = () => ToggleFlyout(ToolbarFlyoutKind.Notifications, "notifications"),
+                        Draw = (gfx, r, _) =>
+                        {
+                            if (dnd)
+                            {
+                                using var zb = new SolidBrush(accent);
+                                gfx.DrawString("z", _smallFont, zb, r.X + 4f, r.Y + 4f);
+                                DrawBellGlyph(gfx, r.X + 18f, MathF.Round(r.Y + (r.Height - 13f) * 0.5f), accent);
+                            }
+                            else DrawBellGlyph(gfx, MathF.Round(r.X + (r.Width - 12f) * 0.5f), MathF.Round(r.Y + (r.Height - 13f) * 0.5f), text);
+                        }
+                    });
+                    break;
+                }
+            }
+        }
+
+        return list;
+    }
+
     private void DrawBarSurface(Graphics g, RectangleF r, float radius, Color bg, int bgAlpha, Color bd, int bdAlpha, bool fullBar)
     {
-        // Flat translucent bar matching clean modern shell design (zero heavy outlines)
         using var path = radius > 0.5f ? WonderTheme.RoundRect(r, radius) : null;
         using (var fill = new SolidBrush(Color.FromArgb(bgAlpha, bg)))
         {
             if (path != null) g.FillPath(fill, path);
             else g.FillRectangle(fill, r);
         }
-
         if (bdAlpha > 0)
         {
             using var pen = new Pen(Color.FromArgb(bdAlpha, bd), 1f);
@@ -584,12 +1034,10 @@ internal sealed unsafe class ToolbarOverlayForm : Form
             bool hov = it.Clickable && _hoveredId == it.Id;
             bool pressed = it.Clickable && _pressedId == it.Id;
 
-            // Soft flat hover/pressed wash (20% / 30% accent overlay, border-radius ~5px, zero outline)
             if (hov || pressed)
             {
-                int ovA = Math.Clamp((int)((pressed ? 76 : 50) * eased), 0, 90);
                 using var hp = WonderTheme.RoundRect(rect, 5f);
-                using var hb = new SolidBrush(Color.FromArgb(ovA, accent));
+                using var hb = new SolidBrush(Color.FromArgb(Math.Clamp((int)((pressed ? 76 : 50) * eased), 0, 90), accent));
                 g.FillPath(hb, hp);
             }
 
@@ -600,13 +1048,15 @@ internal sealed unsafe class ToolbarOverlayForm : Form
                 _hits.Add(new ModuleHit
                 {
                     Id = it.Id,
+                    TooltipTitle = it.TooltipTitle,
+                    TooltipSub = it.TooltipSub,
+                    TooltipThumb = it.TooltipThumb,
                     Bounds = rect,
                     OnLeftClick = it.OnLeftClick,
                     OnRightClick = it.OnRightClick,
                     SupportsVolumeWheel = it.SupportsVolumeWheel
                 });
             }
-
             x += it.Width + gap;
         }
     }
@@ -625,314 +1075,13 @@ internal sealed unsafe class ToolbarOverlayForm : Form
     private float MeasureTextW(Graphics g, string text, Font font) =>
         g.MeasureString(text, font, 600, StringFormat.GenericTypographic).Width;
 
-    // ---- LEFT ZONE: User | RAM | CPU | (optional Active App, Net Speed) ----
-
-    private List<ZoneItem> BuildLeftItems(Graphics g, Color text, Color muted, Color accent)
+    private static string FormatMinSec(double sec)
     {
-        var list = new List<ZoneItem>();
-        var s = _monitor.Current;
-
-        if (_cfg.ShowUserMenu)
-        {
-            string user = s.UserName;
-            string initial = string.IsNullOrWhiteSpace(user) ? "U" : user[..1].ToUpperInvariant();
-            float tw = MeasureTextW(g, user, _semiFont);
-            list.Add(new ZoneItem
-            {
-                Id = "user",
-                Width = 24f + tw + 10f,
-                OnLeftClick = () => ToggleFlyout(ToolbarFlyoutKind.UserMenu, "user"),
-                Draw = (gfx, r, _) =>
-                {
-                    float d = 16f;
-                    var av = new RectangleF(r.X + 5f, MathF.Round(r.Y + (r.Height - d) * 0.5f), d, d);
-                    using (var ab = new SolidBrush(Color.FromArgb(48, accent))) gfx.FillEllipse(ab, av);
-                    using (var at = new SolidBrush(accent)) gfx.DrawString(initial, _smallFont, at, av, _centerFmt);
-                    using (var tb = new SolidBrush(text)) gfx.DrawString(user, _semiFont, tb, new RectangleF(av.Right + 5f, r.Y, r.Width - d - 10f, r.Height), _leftFmt);
-                }
-            });
-        }
-
-        if (_cfg.ShowUserMenu && (_cfg.ShowRamUsage || _cfg.ShowCpuUsage || _cfg.ShowActiveApp || _cfg.ShowNetSpeed))
-        {
-            list.Add(new ZoneItem
-            {
-                Id = "sep-l",
-                Width = 8f,
-                Clickable = false,
-                Draw = (gfx, r, _) =>
-                {
-                    float mx = MathF.Round(r.X + r.Width * 0.5f);
-                    using var p = new Pen(Color.FromArgb(65, muted), 1f);
-                    gfx.DrawLine(p, mx, r.Y + 4f, mx, r.Bottom - 4f);
-                }
-            });
-        }
-
-        if (_cfg.ShowRamUsage)
-        {
-            string txt = $"{s.RamPct}%";
-            float w = 22f + MeasureTextW(g, txt, _textFont) + 8f;
-            list.Add(new ZoneItem
-            {
-                Id = "ram",
-                Width = w,
-                OnLeftClick = () => ToggleFlyout(ToolbarFlyoutKind.Performance, "ram"),
-                Draw = (gfx, r, _) =>
-                {
-                    DrawRamGlyph(gfx, r.X + 6f, MathF.Round(r.Y + (r.Height - 12f) * 0.5f), muted);
-                    using var tb = new SolidBrush(text);
-                    gfx.DrawString(txt, _textFont, tb, new RectangleF(r.X + 22f, r.Y, r.Width - 24f, r.Height), _leftFmt);
-                }
-            });
-        }
-
-        if (_cfg.ShowCpuUsage)
-        {
-            string txt = $"{s.CpuPct}%";
-            float w = 22f + MeasureTextW(g, txt, _textFont) + 8f;
-            list.Add(new ZoneItem
-            {
-                Id = "cpu",
-                Width = w,
-                OnLeftClick = () => ToggleFlyout(ToolbarFlyoutKind.Performance, "cpu"),
-                Draw = (gfx, r, _) =>
-                {
-                    DrawCpuGlyph(gfx, r.X + 6f, MathF.Round(r.Y + (r.Height - 12f) * 0.5f), muted);
-                    using var tb = new SolidBrush(text);
-                    gfx.DrawString(txt, _textFont, tb, new RectangleF(r.X + 22f, r.Y, r.Width - 24f, r.Height), _leftFmt);
-                }
-            });
-        }
-
-        if (_cfg.ShowNetSpeed)
-        {
-            string txt = $"↓{ToolbarSystemMonitor.FormatSpeed(s.DownBytesPerSec)}  ↑{ToolbarSystemMonitor.FormatSpeed(s.UpBytesPerSec)}";
-            list.Add(new ZoneItem
-            {
-                Id = "net-speed",
-                Width = MeasureTextW(g, txt, _textFont) + 14f,
-                OnLeftClick = () => ToggleFlyout(ToolbarFlyoutKind.Performance, "net-speed"),
-                Draw = (gfx, r, _) =>
-                {
-                    using var tb = new SolidBrush(muted);
-                    gfx.DrawString(txt, _textFont, tb, new RectangleF(r.X + 7f, r.Y, r.Width - 14f, r.Height), _leftFmt);
-                }
-            });
-        }
-
-        if (_cfg.ShowActiveApp)
-        {
-            string app = string.IsNullOrWhiteSpace(s.ActiveAppName) ? "Desktop" : s.ActiveAppName;
-            list.Add(new ZoneItem
-            {
-                Id = "active-app",
-                Width = Math.Clamp(MeasureTextW(g, app, _textFont) + 14f, 48f, 150f),
-                OnLeftClick = OpenTaskView,
-                Draw = (gfx, r, _) =>
-                {
-                    using var tb = new SolidBrush(muted);
-                    gfx.DrawString(app, _textFont, tb, new RectangleF(r.X + 7f, r.Y, r.Width - 14f, r.Height), _leftFmt);
-                }
-            });
-        }
-
-        return list;
+        var ts = TimeSpan.FromSeconds(Math.Max(0, sec));
+        return ts.TotalHours >= 1 ? $"{(int)ts.TotalHours}:{ts.Minutes:00}:{ts.Seconds:00}" : $"{ts.Minutes}:{ts.Seconds:00}";
     }
 
-    // ---- CENTER ZONE: Inline Media Player (title + ⏮ ▶ ⏭) and optional Centered Clock ----
-
-    private List<ZoneItem> BuildCenterItems(Graphics g, string clockStr, Color text, Color muted, Color accent)
-    {
-        var list = new List<ZoneItem>();
-        var s = _monitor.Current;
-
-        if (_cfg.ShowMediaPill)
-        {
-            bool hasMedia = !string.IsNullOrWhiteSpace(s.MediaTitle);
-            if (!hasMedia)
-            {
-                list.Add(new ZoneItem
-                {
-                    Id = "media-idle",
-                    Width = 26f,
-                    OnLeftClick = () => ToggleFlyout(ToolbarFlyoutKind.Media, "media-idle"),
-                    Draw = (gfx, r, _) => DrawMusicNoteGlyph(gfx, MathF.Round(r.X + (r.Width - 12f) * 0.5f), MathF.Round(r.Y + (r.Height - 12f) * 0.5f), muted)
-                });
-            }
-            else
-            {
-                string title = s.MediaTitle.Length > 30 ? s.MediaTitle[..25] + "..." : s.MediaTitle;
-                float tw = MeasureTextW(g, title, _textFont);
-                list.Add(new ZoneItem
-                {
-                    Id = "media-title",
-                    Width = 22f + tw + 10f,
-                    OnLeftClick = () => ToggleFlyout(ToolbarFlyoutKind.Media, "media-title"),
-                    Draw = (gfx, r, _) =>
-                    {
-                        DrawMusicNoteGlyph(gfx, r.X + 6f, MathF.Round(r.Y + (r.Height - 12f) * 0.5f), s.MediaPlaying ? accent : muted);
-                        using var tb = new SolidBrush(text);
-                        gfx.DrawString(title, _textFont, tb, new RectangleF(r.X + 22f, r.Y, tw + 6f, r.Height), _leftFmt);
-                    }
-                });
-                list.Add(new ZoneItem
-                {
-                    Id = "media-prev",
-                    Width = 22f,
-                    OnLeftClick = () => { ToolbarSystemMonitor.SendMediaPrev(); _lastTelemetryTick = 0; },
-                    Draw = (gfx, r, _) => DrawSkipGlyph(gfx, r, next: false, text)
-                });
-                list.Add(new ZoneItem
-                {
-                    Id = "media-play",
-                    Width = 22f,
-                    OnLeftClick = () => { ToolbarSystemMonitor.SendMediaPlayPause(); s.MediaPlaying = !s.MediaPlaying; RenderAndCommit(force: true); },
-                    Draw = (gfx, r, _) => DrawPlayPauseGlyph(gfx, r, s.MediaPlaying, text)
-                });
-                list.Add(new ZoneItem
-                {
-                    Id = "media-next",
-                    Width = 22f,
-                    OnLeftClick = () => { ToolbarSystemMonitor.SendMediaNext(); _lastTelemetryTick = 0; },
-                    Draw = (gfx, r, _) => DrawSkipGlyph(gfx, r, next: true, text)
-                });
-            }
-        }
-
-        if (_cfg.ShowDateTime && _cfg.CenterClock)
-        {
-            list.Add(new ZoneItem
-            {
-                Id = "clock",
-                Width = MeasureTextW(g, clockStr, _semiFont) + 14f,
-                OnLeftClick = () => ToggleFlyout(ToolbarFlyoutKind.Calendar, "clock"),
-                Draw = (gfx, r, _) =>
-                {
-                    using var tb = new SolidBrush(text);
-                    gfx.DrawString(clockStr, _semiFont, tb, r, _centerFmt);
-                }
-            });
-        }
-
-        return list;
-    }
-
-    // ---- RIGHT ZONE: Icon-only System Cluster (Network, Battery, Bluetooth, Volume, Quick Settings, Clock, Power, Notifications) ----
-
-    private List<ZoneItem> BuildRightItems(Graphics g, string clockStr, Color text, Color muted, Color accent)
-    {
-        var list = new List<ZoneItem>();
-        var s = _monitor.Current;
-
-        if (_cfg.ShowNetwork)
-        {
-            list.Add(new ZoneItem
-            {
-                Id = "network",
-                Width = 26f,
-                OnLeftClick = () => ToggleFlyout(ToolbarFlyoutKind.Network, "network"),
-                Draw = (gfx, r, _) => DrawNetworkGlyph(gfx, MathF.Round(r.X + (r.Width - 14f) * 0.5f), MathF.Round(r.Y + (r.Height - 12f) * 0.5f), s.IsWifi, s.NetConnected, s.NetConnected ? text : Color.FromArgb(230, 248, 113, 113))
-            });
-        }
-
-        if (_cfg.ShowBattery && s.HasBattery)
-        {
-            string batTxt = $"{s.BatteryPct}%";
-            float w = 26f + MeasureTextW(g, batTxt, _textFont) + 6f;
-            list.Add(new ZoneItem
-            {
-                Id = "battery",
-                Width = w,
-                OnLeftClick = () => ToggleFlyout(ToolbarFlyoutKind.QuickSettings, "battery"),
-                Draw = (gfx, r, _) =>
-                {
-                    Color fill = s.IsCharging ? accent : (s.BatteryPct <= 20 ? Color.FromArgb(255, 248, 113, 113) : text);
-                    DrawBatteryGlyph(gfx, r.X + 5f, MathF.Round(r.Y + (r.Height - 10f) * 0.5f), s.BatteryPct, s.IsCharging, text, fill);
-                    using var tb = new SolidBrush(text);
-                    gfx.DrawString(batTxt, _textFont, tb, new RectangleF(r.X + 25f, r.Y, r.Width - 26f, r.Height), _leftFmt);
-                }
-            });
-        }
-
-        if (_cfg.ShowBluetooth)
-        {
-            list.Add(new ZoneItem
-            {
-                Id = "bluetooth",
-                Width = 24f,
-                OnLeftClick = () => ToggleFlyout(ToolbarFlyoutKind.Bluetooth, "bluetooth"),
-                Draw = (gfx, r, _) => DrawBluetoothGlyph(gfx, MathF.Round(r.X + (r.Width - 10f) * 0.5f), MathF.Round(r.Y + (r.Height - 13f) * 0.5f), text)
-            });
-        }
-
-        if (_cfg.ShowVolume)
-        {
-            // Pure clean speaker icon only (scroll wheel adjusts ±4%, click opens Media & Volume popup, right-click mutes)
-            list.Add(new ZoneItem
-            {
-                Id = "volume",
-                Width = 26f,
-                SupportsVolumeWheel = true,
-                OnLeftClick = () => ToggleFlyout(ToolbarFlyoutKind.Media, "volume"),
-                OnRightClick = () => { _monitor.ToggleMute(); RenderAndCommit(force: true); },
-                Draw = (gfx, r, _) => DrawVolumeGlyph(gfx, MathF.Round(r.X + (r.Width - 14f) * 0.5f), MathF.Round(r.Y + (r.Height - 12f) * 0.5f), s.VolumePct, s.IsMuted, s.IsMuted ? muted : text)
-            });
-        }
-
-        if (_cfg.ShowQuickSettings)
-        {
-            list.Add(new ZoneItem
-            {
-                Id = "quick-settings",
-                Width = 26f,
-                OnLeftClick = () => ToggleFlyout(ToolbarFlyoutKind.QuickSettings, "quick-settings"),
-                Draw = (gfx, r, _) => DrawQuickSettingsGlyph(gfx, MathF.Round(r.X + (r.Width - 13f) * 0.5f), MathF.Round(r.Y + (r.Height - 11f) * 0.5f), text)
-            });
-        }
-
-        if (_cfg.ShowDateTime && !_cfg.CenterClock)
-        {
-            list.Add(new ZoneItem
-            {
-                Id = "clock",
-                Width = MeasureTextW(g, clockStr, _textFont) + 14f,
-                OnLeftClick = () => ToggleFlyout(ToolbarFlyoutKind.Calendar, "clock"),
-                OnRightClick = ToolbarSystemMonitor.OpenNotificationsAndCalendar,
-                Draw = (gfx, r, _) =>
-                {
-                    using var tb = new SolidBrush(text);
-                    gfx.DrawString(clockStr, _textFont, tb, r, _centerFmt);
-                }
-            });
-        }
-
-        if (_cfg.ShowPowerButton)
-        {
-            list.Add(new ZoneItem
-            {
-                Id = "power",
-                Width = 26f,
-                OnLeftClick = () => ToggleFlyout(ToolbarFlyoutKind.PowerMenu, "power"),
-                Draw = (gfx, r, _) => DrawPowerGlyph(gfx, MathF.Round(r.X + (r.Width - 12f) * 0.5f), MathF.Round(r.Y + (r.Height - 12f) * 0.5f), text)
-            });
-        }
-
-        if (_cfg.ShowNotifications)
-        {
-            list.Add(new ZoneItem
-            {
-                Id = "notifications",
-                Width = 26f,
-                OnLeftClick = () => ToggleFlyout(ToolbarFlyoutKind.Notifications, "notifications"),
-                Draw = (gfx, r, _) => DrawBellGlyph(gfx, MathF.Round(r.X + (r.Width - 12f) * 0.5f), MathF.Round(r.Y + (r.Height - 13f) * 0.5f), text)
-            });
-        }
-
-        return list;
-    }
-
-    // ---- Crisp Flat Vector Icons ----
+    // ---- Flat Crisp Vector Icons ----
 
     private static void DrawCpuGlyph(Graphics g, float x, float y, Color c)
     {
@@ -957,6 +1106,24 @@ internal sealed unsafe class ToolbarOverlayForm : Form
         g.DrawLine(pen, x + 9f, y + 8.5f, x + 9f, y + 11f);
     }
 
+    private static void DrawGpuGlyph(Graphics g, float x, float y, Color c)
+    {
+        using var pen = new Pen(c, 1.2f);
+        g.DrawRectangle(pen, x + 1.5f, y + 2f, 10f, 6.5f);
+        g.DrawEllipse(pen, x + 3.2f, y + 3.4f, 3.6f, 3.6f);
+        g.DrawEllipse(pen, x + 7.4f, y + 3.4f, 3.2f, 3.2f);
+        g.DrawLine(pen, x + 0.5f, y + 1f, x + 0.5f, y + 10.5f);
+    }
+
+    private static void DrawDiskGlyph(Graphics g, float x, float y, Color c)
+    {
+        using var pen = new Pen(c, 1.2f);
+        g.DrawRectangle(pen, x + 1f, y + 1.5f, 10f, 8f);
+        g.DrawLine(pen, x + 1f, y + 7f, x + 11f, y + 7f);
+        using var br = new SolidBrush(c);
+        g.FillEllipse(br, x + 8.2f, y + 7.6f, 1.8f, 1.8f);
+    }
+
     private static void DrawMusicNoteGlyph(Graphics g, float x, float y, Color c)
     {
         using var pen = new Pen(c, 1.3f) { StartCap = LineCap.Round, EndCap = LineCap.Round };
@@ -972,31 +1139,16 @@ internal sealed unsafe class ToolbarOverlayForm : Form
     {
         using var br = new SolidBrush(c);
         float cx = r.X + r.Width * 0.5f, cy = r.Y + r.Height * 0.5f;
-        if (playing)
-        {
-            g.FillRectangle(br, cx - 3.6f, cy - 4.5f, 2.4f, 9f);
-            g.FillRectangle(br, cx + 1.2f, cy - 4.5f, 2.4f, 9f);
-        }
-        else
-        {
-            g.FillPolygon(br, [new PointF(cx - 3.2f, cy - 4.8f), new PointF(cx + 4.8f, cy), new PointF(cx - 3.2f, cy + 4.8f)]);
-        }
+        if (playing) { g.FillRectangle(br, cx - 3.6f, cy - 4.5f, 2.4f, 9f); g.FillRectangle(br, cx + 1.2f, cy - 4.5f, 2.4f, 9f); }
+        else g.FillPolygon(br, [new PointF(cx - 3.2f, cy - 4.8f), new PointF(cx + 4.8f, cy), new PointF(cx - 3.2f, cy + 4.8f)]);
     }
 
     private static void DrawSkipGlyph(Graphics g, RectangleF r, bool next, Color c)
     {
         using var br = new SolidBrush(c);
         float cx = r.X + r.Width * 0.5f, cy = r.Y + r.Height * 0.5f;
-        if (next)
-        {
-            g.FillPolygon(br, [new PointF(cx - 4.5f, cy - 4f), new PointF(cx + 2f, cy), new PointF(cx - 4.5f, cy + 4f)]);
-            g.FillRectangle(br, cx + 2.6f, cy - 4f, 1.8f, 8f);
-        }
-        else
-        {
-            g.FillRectangle(br, cx - 4.4f, cy - 4f, 1.8f, 8f);
-            g.FillPolygon(br, [new PointF(cx + 4.5f, cy - 4f), new PointF(cx - 2f, cy), new PointF(cx + 4.5f, cy + 4f)]);
-        }
+        if (next) { g.FillPolygon(br, [new PointF(cx - 4.5f, cy - 4f), new PointF(cx + 2f, cy), new PointF(cx - 4.5f, cy + 4f)]); g.FillRectangle(br, cx + 2.6f, cy - 4f, 1.8f, 8f); }
+        else { g.FillRectangle(br, cx - 4.4f, cy - 4f, 1.8f, 8f); g.FillPolygon(br, [new PointF(cx + 4.5f, cy - 4f), new PointF(cx - 2f, cy), new PointF(cx + 4.5f, cy + 4f)]); }
     }
 
     private static void DrawNetworkGlyph(Graphics g, float x, float y, bool wifi, bool connected, Color c)
@@ -1009,12 +1161,7 @@ internal sealed unsafe class ToolbarOverlayForm : Form
             using var br = new SolidBrush(c);
             g.FillEllipse(br, x + 5.7f, y + 8.6f, 2.6f, 2.6f);
         }
-        else
-        {
-            g.DrawRectangle(pen, x + 1.5f, y + 1.5f, 11f, 7.5f);
-            g.DrawLine(pen, x + 7f, y + 9f, x + 7f, y + 11.5f);
-            g.DrawLine(pen, x + 4f, y + 11.5f, x + 10f, y + 11.5f);
-        }
+        else { g.DrawRectangle(pen, x + 1.5f, y + 1.5f, 11f, 7.5f); g.DrawLine(pen, x + 7f, y + 9f, x + 7f, y + 11.5f); g.DrawLine(pen, x + 4f, y + 11.5f, x + 10f, y + 11.5f); }
         if (!connected) g.DrawLine(pen, x + 1f, y + 11f, x + 13f, y + 1f);
     }
 
@@ -1029,52 +1176,33 @@ internal sealed unsafe class ToolbarOverlayForm : Form
     {
         using var pen = new Pen(c, 1.3f) { StartCap = LineCap.Round, LineJoin = LineJoin.Round };
         g.DrawPolygon(pen, [new PointF(x + 0.8f, y + 4.2f), new PointF(x + 3.5f, y + 4.2f), new PointF(x + 7f, y + 1.4f), new PointF(x + 7f, y + 10.6f), new PointF(x + 3.5f, y + 7.8f), new PointF(x + 0.8f, y + 7.8f)]);
-        if (muted || pct == 0)
-        {
-            g.DrawLine(pen, x + 9.2f, y + 4.2f, x + 13f, y + 7.8f);
-            g.DrawLine(pen, x + 13f, y + 4.2f, x + 9.2f, y + 7.8f);
-        }
-        else
-        {
-            if (pct >= 1) g.DrawArc(pen, x + 6.2f, y + 3.5f, 4.2f, 5f, -45, 90);
-            if (pct >= 34) g.DrawArc(pen, x + 6.5f, y + 1.6f, 6.8f, 8.8f, -48, 96);
-        }
+        if (muted || pct == 0) { g.DrawLine(pen, x + 9.2f, y + 4.2f, x + 13f, y + 7.8f); g.DrawLine(pen, x + 13f, y + 4.2f, x + 9.2f, y + 7.8f); }
+        else { if (pct >= 1) g.DrawArc(pen, x + 6.2f, y + 3.5f, 4.2f, 5f, -45, 90); if (pct >= 34) g.DrawArc(pen, x + 6.5f, y + 1.6f, 6.8f, 8.8f, -48, 96); }
     }
 
-    private static void DrawBatteryGlyph(Graphics g, float x, float y, int pct, bool charging, Color outline, Color fill)
+    private static void DrawBatteryGlyph(Graphics g, float x, float y, int pct, Color outline, Color fill)
     {
         using (var cap = WonderTheme.RoundRect(new RectangleF(x + 0.5f, y + 0.8f, 14.5f, 8.4f), 2f))
-        using (var pen = new Pen(outline, 1.2f))
-            g.DrawPath(pen, cap);
-        using (var nub = new SolidBrush(outline))
-            g.FillRectangle(nub, x + 15.5f, y + 3.2f, 1.8f, 3.6f);
+        using (var pen = new Pen(outline, 1.2f)) g.DrawPath(pen, cap);
+        using (var nub = new SolidBrush(outline)) g.FillRectangle(nub, x + 15.5f, y + 3.2f, 1.8f, 3.6f);
         float fw = Math.Clamp(pct / 100f, 0f, 1f) * 11.4f;
-        if (fw > 0.5f)
-        {
-            using var fp = WonderTheme.RoundRect(new RectangleF(x + 2f, y + 2.3f, fw, 5.4f), 1.2f);
-            using var fb = new SolidBrush(fill);
-            g.FillPath(fb, fp);
-        }
+        if (fw > 0.5f) { using var fp = WonderTheme.RoundRect(new RectangleF(x + 2f, y + 2.3f, fw, 5.4f), 1.2f); using var fb = new SolidBrush(fill); g.FillPath(fb, fp); }
     }
 
     private static void DrawQuickSettingsGlyph(Graphics g, float x, float y, Color c)
     {
         using var pen = new Pen(c, 1.25f) { StartCap = LineCap.Round };
         using var br = new SolidBrush(c);
-        g.DrawLine(pen, x + 0.5f, y + 2.8f, x + 12.5f, y + 2.8f);
-        g.FillEllipse(br, x + 2.5f, y + 0.8f, 4f, 4f);
-        g.DrawLine(pen, x + 0.5f, y + 8.4f, x + 12.5f, y + 8.4f);
-        g.FillEllipse(br, x + 7f, y + 6.4f, 4f, 4f);
+        g.DrawLine(pen, x + 0.5f, y + 2.8f, x + 12.5f, y + 2.8f); g.FillEllipse(br, x + 2.5f, y + 0.8f, 4f, 4f);
+        g.DrawLine(pen, x + 0.5f, y + 8.4f, x + 12.5f, y + 8.4f); g.FillEllipse(br, x + 7f, y + 6.4f, 4f, 4f);
     }
 
     private static void DrawBellGlyph(Graphics g, float x, float y, Color c)
     {
         using var pen = new Pen(c, 1.25f) { StartCap = LineCap.Round, LineJoin = LineJoin.Round };
         g.DrawArc(pen, x + 2f, y + 1f, 8f, 8f, 180, 180);
-        g.DrawLine(pen, x + 2f, y + 5f, x + 1.2f, y + 9.5f);
-        g.DrawLine(pen, x + 10f, y + 5f, x + 10.8f, y + 9.5f);
-        g.DrawLine(pen, x + 0.8f, y + 9.5f, x + 11.2f, y + 9.5f);
-        g.DrawArc(pen, x + 4.4f, y + 9.6f, 3.2f, 2.4f, 0, 180);
+        g.DrawLine(pen, x + 2f, y + 5f, x + 1.2f, y + 9.5f); g.DrawLine(pen, x + 10f, y + 5f, x + 10.8f, y + 9.5f);
+        g.DrawLine(pen, x + 0.8f, y + 9.5f, x + 11.2f, y + 9.5f); g.DrawArc(pen, x + 4.4f, y + 9.6f, 3.2f, 2.4f, 0, 180);
     }
 
     private static void DrawPowerGlyph(Graphics g, float x, float y, Color c)
@@ -1090,25 +1218,17 @@ internal sealed unsafe class ToolbarOverlayForm : Form
     {
         base.OnMouseDown(e);
         if (e.Button != MouseButtons.Left) return;
+        _tooltipPopup?.HideTooltip();
         var hit = _hits.FirstOrDefault(h => h.Bounds.Contains(e.Location));
-        if (hit != null)
-        {
-            _pressedId = hit.Id;
-            RenderAndCommit(force: true);
-        }
+        if (hit != null) { _pressedId = hit.Id; RenderAndCommit(force: true); }
     }
 
     protected override void OnMouseUp(MouseEventArgs e)
     {
         base.OnMouseUp(e);
-        if (!string.IsNullOrEmpty(_pressedId))
-        {
-            _pressedId = "";
-            RenderAndCommit(force: true);
-        }
+        if (!string.IsNullOrEmpty(_pressedId)) { _pressedId = ""; RenderAndCommit(force: true); }
         var hit = _hits.FirstOrDefault(h => h.Bounds.Contains(e.Location));
-        if (e.Button == MouseButtons.Left)
-            hit?.OnLeftClick?.Invoke();
+        if (e.Button == MouseButtons.Left) hit?.OnLeftClick?.Invoke();
         else if (e.Button == MouseButtons.Right)
         {
             if (hit?.OnRightClick != null) hit.OnRightClick();
@@ -1124,11 +1244,37 @@ internal sealed unsafe class ToolbarOverlayForm : Form
         {
             _monitor.AdjustVolume(e.Delta > 0 ? 4 : -4);
             RenderAndCommit(force: true);
+            if (_cfg.ShowTooltips && !_popupOpen)
+            {
+                _tooltipPopup ??= new ToolbarTooltipPopup();
+                int ax = Left + (int)(hit.Bounds.X + hit.Bounds.Width * 0.5f);
+                int ay = IsBottom ? Top + (int)hit.Bounds.Top - 6 : Top + (int)hit.Bounds.Bottom + 6;
+                _tooltipPopup.ShowTooltip("volume", _monitor.Current.IsMuted ? "Volume: Muted" : $"Volume: {_monitor.Current.VolumePct}%",
+                    null, null, new Point(ax, ay), _screen.Bounds, openUpward: IsBottom, _cfg);
+            }
         }
+    }
+
+    private void OpenPowerModal()
+    {
+        _tooltipPopup?.HideTooltip();
+        if (_activeFlyout != null && !_activeFlyout.IsDisposed) _activeFlyout.Close();
+        if (_powerModal != null && !_powerModal.IsDisposed) { _powerModal.Close(); return; }
+
+        _popupOpen = true;
+        _powerModal = new ToolbarPowerModal(_cfg, _screen, onClosed: () =>
+        {
+            _popupOpen = false;
+            _powerModal = null;
+            WakeAnimator();
+        });
+        _powerModal.Show();
     }
 
     private void ToggleFlyout(ToolbarFlyoutKind kind, string anchorId)
     {
+        _tooltipPopup?.HideTooltip();
+        if (_powerModal != null && !_powerModal.IsDisposed) _powerModal.Close();
         if (_activeFlyout != null && !_activeFlyout.IsDisposed)
         {
             bool same = _activeFlyout.Kind == kind;
@@ -1148,7 +1294,9 @@ internal sealed unsafe class ToolbarOverlayForm : Form
             _monitor,
             kind,
             new Point(ax, ay),
+            _screen.Bounds,
             openUpward: IsBottom,
+            onOpenPowerModal: OpenPowerModal,
             onStateChanged: () => RenderAndCommit(force: true),
             onClosed: () =>
             {
@@ -1161,19 +1309,19 @@ internal sealed unsafe class ToolbarOverlayForm : Form
 
     private void ShowContextMenu(Point localPt)
     {
+        _tooltipPopup?.HideTooltip();
         var menu = new ContextMenuStrip { Renderer = new DarkMenuRenderer(), ShowImageMargin = false };
         menu.Items.Add("Fancy Toolbar Settings...", null, (_, _) => _onOpenSettings());
         menu.Items.Add(new ToolStripSeparator());
         menu.Items.Add("System Telemetry", null, (_, _) => ToggleFlyout(ToolbarFlyoutKind.Performance, "cpu"));
         menu.Items.Add("Quick Settings", null, (_, _) => ToggleFlyout(ToolbarFlyoutKind.QuickSettings, "quick-settings"));
-        menu.Items.Add("Power Menu", null, (_, _) => ToggleFlyout(ToolbarFlyoutKind.PowerMenu, "power"));
+        menu.Items.Add("Power Menu", null, (_, _) => OpenPowerModal());
 
         _popupOpen = true;
         menu.Closed += (_, _) =>
         {
             _popupOpen = false;
-            if (!IsDisposed && IsHandleCreated)
-                BeginInvoke(() => { try { menu.Dispose(); } catch { } });
+            if (!IsDisposed && IsHandleCreated) BeginInvoke(() => { try { menu.Dispose(); } catch { } });
             WakeAnimator();
         };
         menu.Show(this, localPt);
@@ -1181,36 +1329,21 @@ internal sealed unsafe class ToolbarOverlayForm : Form
 
     private static void OpenTaskView()
     {
-        keybd_event(0x5B, 0, 0, UIntPtr.Zero);
-        keybd_event(0x09, 0, 0, UIntPtr.Zero);
-        keybd_event(0x09, 0, 0x0002, UIntPtr.Zero);
-        keybd_event(0x5B, 0, 0x0002, UIntPtr.Zero);
+        keybd_event(0x5B, 0, 0, UIntPtr.Zero); keybd_event(0x09, 0, 0, UIntPtr.Zero);
+        keybd_event(0x09, 0, 0x0002, UIntPtr.Zero); keybd_event(0x5B, 0, 0x0002, UIntPtr.Zero);
     }
-
-    // ---- Surface & Win32 ----
 
     private void CreateSurface(int w, int h)
     {
         DisposeSurface();
         _surfW = Math.Max(64, w);
         _surfH = Math.Max(22, h);
-
-        var bmi = new Win32.BITMAPINFOHEADER
-        {
-            biSize = (uint)Marshal.SizeOf<Win32.BITMAPINFOHEADER>(),
-            biWidth = _surfW,
-            biHeight = -_surfH,
-            biPlanes = 1,
-            biBitCount = 32,
-            biCompression = 0
-        };
-
+        var bmi = new Win32.BITMAPINFOHEADER { biSize = (uint)Marshal.SizeOf<Win32.BITMAPINFOHEADER>(), biWidth = _surfW, biHeight = -_surfH, biPlanes = 1, biBitCount = 32, biCompression = 0 };
         IntPtr hdcScreen = Win32.GetDC(IntPtr.Zero);
         _hdcMem = Win32.CreateCompatibleDC(hdcScreen);
         _hDib = Win32.CreateDIBSection(_hdcMem, ref bmi, 0, out _pBits, IntPtr.Zero, 0);
         _hOldBmp = Win32.SelectObject(_hdcMem, _hDib);
         Win32.ReleaseDC(IntPtr.Zero, hdcScreen);
-
         _surfaceBmp = new Bitmap(_surfW, _surfH, _surfW * 4, PixelFormat.Format32bppPArgb, _pBits);
         _surfaceGfx = Graphics.FromImage(_surfaceBmp);
     }
@@ -1242,20 +1375,19 @@ internal sealed unsafe class ToolbarOverlayForm : Form
         if (disposing && !_disposed)
         {
             _disposed = true;
-            _idleTimer.Stop();
-            _idleTimer.Dispose();
+            _idleTimer.Stop(); _idleTimer.Dispose();
             try { _animCts.Cancel(); } catch { }
             try { _animWake.Set(); } catch { }
             try { _vsyncThread?.Join(150); } catch { }
-            _animCts.Dispose();
-            _animWake.Dispose();
+            _animCts.Dispose(); _animWake.Dispose();
+            try { _tooltipPopup?.HideTooltip(); } catch { }
+            _tooltipPopup?.Dispose();
             try { _activeFlyout?.Close(); } catch { }
             _activeFlyout?.Dispose();
-            _textFont?.Dispose();
-            _semiFont?.Dispose();
-            _smallFont?.Dispose();
-            _centerFmt.Dispose();
-            _leftFmt.Dispose();
+            try { _powerModal?.Close(); } catch { }
+            _powerModal?.Dispose();
+            _textFont?.Dispose(); _semiFont?.Dispose(); _smallFont?.Dispose();
+            _centerFmt.Dispose(); _leftFmt.Dispose();
             DisposeSurface();
         }
         base.Dispose(disposing);

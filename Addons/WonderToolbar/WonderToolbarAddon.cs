@@ -9,11 +9,11 @@ public sealed class WonderToolbarAddon : IWidgetAddon
 {
     public string Id => "wonder-toolbar";
     public string Name => "Fancy Toolbar";
-    public string Description => "Modular 3-zone top or bottom status bar with custom telemetry & calendar flyouts, inline audio/media controls, smooth VSync glass UI, and power menu.";
-    public string Version => "1.1";
+    public string Description => "Modular multi-monitor 3-zone status bar with reorderable modules, GPU/Disk/Workspaces/Keyboard telemetry, hover tooltips, live Wi-Fi/BT/Audio Mixer popovers, and centered Power Menu.";
+    public string Version => "2.0";
     public string IconGlyph => "▬";
     public bool EnabledByDefault => false;
-    public bool IsRunning => _overlay != null && !_overlay.IsDisposed;
+    public bool IsRunning => _overlays.Any(o => !o.IsDisposed);
 
     private static readonly string[] DateFormatOptions =
     [
@@ -29,7 +29,7 @@ public sealed class WonderToolbarAddon : IWidgetAddon
     private string _cfgPath = "";
     private WonderToolbarConfig _cfg = ToolbarPresets.All["Wonder Emerald"]();
     private ToolbarSystemMonitor? _monitor;
-    private ToolbarOverlayForm? _overlay;
+    private readonly List<ToolbarOverlayForm> _overlays = [];
 
     public void Initialize(IWidgetHost host)
     {
@@ -42,20 +42,37 @@ public sealed class WonderToolbarAddon : IWidgetAddon
     {
         if (IsRunning) return;
         _monitor = new ToolbarSystemMonitor();
-        _overlay = new ToolbarOverlayForm(_cfg, _monitor, onOpenSettings: () => _host?.OpenDashboard(Id));
-        _overlay.Show();
+        SpawnMonitorBars();
+    }
+
+    private void SpawnMonitorBars()
+    {
+        CloseOverlaysOnly();
+        if (_monitor == null) return;
+        var screens = _cfg.ShowOnAllMonitors ? Screen.AllScreens : [Screen.PrimaryScreen!];
+        for (int i = 0; i < screens.Length; i++)
+        {
+            var ov = new ToolbarOverlayForm(_cfg, _monitor, screens[i], isPrimaryHost: i == 0, onOpenSettings: () => _host?.OpenDashboard(Id));
+            _overlays.Add(ov);
+            ov.Show();
+        }
+    }
+
+    private void CloseOverlaysOnly()
+    {
+        foreach (var ov in _overlays)
+        {
+            try { ov.Close(); } catch { }
+            try { ov.Dispose(); } catch { }
+        }
+        _overlays.Clear();
     }
 
     public void Stop()
     {
         ToolbarNativeControls.RestoreNightWarmth();
-        if (_overlay != null)
-        {
-            var ov = _overlay;
-            _overlay = null;
-            try { ov.Close(); } catch { }
-            try { ov.Dispose(); } catch { }
-        }
+        ToolbarNativeControls.ClearTransientCaches();
+        CloseOverlaysOnly();
         if (_monitor != null)
         {
             _monitor.Dispose();
@@ -73,15 +90,19 @@ public sealed class WonderToolbarAddon : IWidgetAddon
     public void ResetDefaults()
     {
         _cfg = ToolbarPresets.All["Wonder Emerald"]();
-        SaveAndApply();
+        SaveAndApply(respawnMonitors: true);
     }
 
     public void Dispose() => Stop();
 
-    private void SaveAndApply()
+    private void SaveAndApply(bool respawnMonitors = false)
     {
         SaveConfig();
-        _overlay?.UpdateConfig(_cfg);
+        if (!IsRunning) return;
+        if (respawnMonitors || _overlays.Count != (_cfg.ShowOnAllMonitors ? Screen.AllScreens.Length : 1))
+            SpawnMonitorBars();
+        else
+            foreach (var ov in _overlays) ov.UpdateConfig(_cfg);
     }
 
     public Control CreateSettingsView(int contentWidth)
@@ -100,7 +121,7 @@ public sealed class WonderToolbarAddon : IWidgetAddon
             var cards = new List<Control>();
 
             // Header Card
-            var cHdr = new WonderCard("", cw, 88);
+            var cHdr = new WonderCard("", cw, 92);
             cHdr.Controls.Add(new Label
             {
                 Text = $"{IconGlyph}  {Name}   v{Version}",
@@ -114,7 +135,7 @@ public sealed class WonderToolbarAddon : IWidgetAddon
             {
                 Text = Description,
                 Location = new Point(padX, 38),
-                Size = new Size(innerW - 110, 42),
+                Size = new Size(innerW - 110, 44),
                 ForeColor = WonderTheme.TextMuted,
                 BackColor = Color.Transparent,
                 Font = WonderTheme.FontSmall
@@ -124,7 +145,7 @@ public sealed class WonderToolbarAddon : IWidgetAddon
             cHdr.Controls.Add(btnReset);
             cards.Add(cHdr);
 
-            // Card 1: Presets & Placement
+            // Card 1: Presets, Monitors & Placement
             var pCtrls = new List<Control>();
             int py = 46;
 
@@ -138,7 +159,7 @@ public sealed class WonderToolbarAddon : IWidgetAddon
                 if (ToolbarPresets.All.TryGetValue(name, out var factory))
                 {
                     _cfg = factory();
-                    SaveAndApply();
+                    SaveAndApply(respawnMonitors: true);
                     RebuildCards(true);
                 }
             };
@@ -156,23 +177,32 @@ public sealed class WonderToolbarAddon : IWidgetAddon
             py += 42;
 
             pCtrls.Add(MakeFieldLabel("Auto-Hide Behavior", padX, py));
+            pCtrls.Add(MakeFieldLabel("Workspaces Style", padX + halfW + 12, py));
             py += 18;
-            var pHide = new WonderPillSelector(["Never", "OnOverlap", "Always"], _cfg.HideMode, innerW, 32) { Location = new Point(padX, py) };
+            var pHide = new WonderPillSelector(["Never", "OnOverlap", "Always"], _cfg.HideMode, halfW, 32) { Location = new Point(padX, py) };
             pHide.SelectionChanged += v => { _cfg.HideMode = v; SaveAndApply(); };
-            pCtrls.Add(pHide);
+            var pWs = new WonderPillSelector(["Numbered", "Dotted", "Named"], _cfg.WorkspaceStyle, halfW, 32) { Location = new Point(padX + halfW + 12, py) };
+            pWs.SelectionChanged += v => { _cfg.WorkspaceStyle = v; SaveAndApply(); };
+            pCtrls.AddRange([pHide, pWs]);
             py += 42;
+
+            var tAllMon = new WonderToggle("Show on All Monitors", _cfg.ShowOnAllMonitors, halfW) { Location = new Point(padX, py) };
+            tAllMon.Toggled += v => { _cfg.ShowOnAllMonitors = v; SaveAndApply(respawnMonitors: true); };
+            var tTips = new WonderToggle("Rich Bar Hover Tooltips", _cfg.ShowTooltips, halfW) { Location = new Point(padX + halfW + 12, py) };
+            tTips.Toggled += v => { _cfg.ShowTooltips = v; SaveAndApply(); };
+            pCtrls.AddRange([tAllMon, tTips]);
+            py += 38;
 
             var sShow = new WonderSlider("Reveal Delay", 0, 500, _cfg.DelayToShowMs, " ms", 0, halfW) { Location = new Point(padX, py) };
             sShow.ValueChanged += v => _cfg.DelayToShowMs = (int)v;
             sShow.ValueCommitted += _ => SaveAndApply();
-
             var sHide = new WonderSlider("Hide Delay", 150, 2500, _cfg.DelayToHideMs, " ms", 0, halfW) { Location = new Point(padX + halfW + 12, py) };
             sHide.ValueChanged += v => _cfg.DelayToHideMs = (int)v;
             sHide.ValueCommitted += _ => SaveAndApply();
             pCtrls.AddRange([sShow, sHide]);
             py += 54;
 
-            var cPlace = new WonderCard("Presets & Placement", cw, py + 8);
+            var cPlace = new WonderCard("Presets, Monitors & Behavior", cw, py + 8);
             cPlace.Controls.AddRange([.. pCtrls]);
             cards.Add(cPlace);
 
@@ -181,25 +211,22 @@ public sealed class WonderToolbarAddon : IWidgetAddon
             int gy = 46;
 
             var sHeight = new WonderSlider("Bar Height", 24, 40, _cfg.BarHeight, " px", 0, colW) { Location = new Point(padX, gy) };
-            sHeight.ValueChanged += v => { _cfg.BarHeight = (int)v; _overlay?.UpdateConfig(_cfg); };
+            sHeight.ValueChanged += v => { _cfg.BarHeight = (int)v; foreach (var o in _overlays) o.UpdateConfig(_cfg); };
             sHeight.ValueCommitted += _ => SaveAndApply();
-
             var sFont = new WonderSlider("Font Size", 10f, 15f, _cfg.FontSize, " px", 1, colW) { Location = new Point(padX + colStep, gy) };
-            sFont.ValueChanged += v => { _cfg.FontSize = v; _overlay?.UpdateConfig(_cfg); };
+            sFont.ValueChanged += v => { _cfg.FontSize = v; foreach (var o in _overlays) o.UpdateConfig(_cfg); };
             sFont.ValueCommitted += _ => SaveAndApply();
-
-            var sMargin = new WonderSlider("Edge Margin", 0, 24, _cfg.EdgeMargin, " px", 0, colW) { Location = new Point(padX + colStep * 2, gy) };
-            sMargin.ValueChanged += v => { _cfg.EdgeMargin = (int)v; _overlay?.UpdateConfig(_cfg); };
+            var sMargin = new WonderSlider("Edge Margin", 0, 20, _cfg.EdgeMargin, " px", 0, colW) { Location = new Point(padX + colStep * 2, gy) };
+            sMargin.ValueChanged += v => { _cfg.EdgeMargin = (int)v; foreach (var o in _overlays) o.UpdateConfig(_cfg); };
             sMargin.ValueCommitted += _ => SaveAndApply();
             gCtrls.AddRange([sHeight, sFont, sMargin]);
             gy += 54;
 
-            var sPad = new WonderSlider("Side Padding", 4, 24, _cfg.SidePadding, " px", 0, halfW) { Location = new Point(padX, gy) };
-            sPad.ValueChanged += v => { _cfg.SidePadding = (int)v; _overlay?.UpdateConfig(_cfg); };
+            var sPad = new WonderSlider("Side Padding", 4, 20, _cfg.SidePadding, " px", 0, halfW) { Location = new Point(padX, gy) };
+            sPad.ValueChanged += v => { _cfg.SidePadding = (int)v; foreach (var o in _overlays) o.UpdateConfig(_cfg); };
             sPad.ValueCommitted += _ => SaveAndApply();
-
-            var sRad = new WonderSlider("Corner Radius", 0, 22, _cfg.CornerRadius, " px", 0, halfW) { Location = new Point(padX + halfW + 12, gy) };
-            sRad.ValueChanged += v => { _cfg.CornerRadius = (int)v; _overlay?.UpdateConfig(_cfg); };
+            var sRad = new WonderSlider("Corner Radius", 0, 18, _cfg.CornerRadius, " px", 0, halfW) { Location = new Point(padX + halfW + 12, gy) };
+            sRad.ValueChanged += v => { _cfg.CornerRadius = (int)v; foreach (var o in _overlays) o.UpdateConfig(_cfg); };
             sRad.ValueCommitted += _ => SaveAndApply();
             gCtrls.AddRange([sPad, sRad]);
             gy += 54;
@@ -216,21 +243,20 @@ public sealed class WonderToolbarAddon : IWidgetAddon
             cGeom.Controls.AddRange([.. gCtrls]);
             cards.Add(cGeom);
 
-            // Card 3: Glass Style & Colors
+            // Card 3: Surface & Colors
             var sCtrls = new List<Control>();
             int sy = 46;
 
-            var sBgOp = new WonderSlider("Glass Opacity", 50, 252, _cfg.BgOpacity, "", 0, halfW) { Location = new Point(padX, sy) };
-            sBgOp.ValueChanged += v => { _cfg.BgOpacity = (int)v; _overlay?.UpdateConfig(_cfg); };
+            var sBgOp = new WonderSlider("Background Opacity", 50, 252, _cfg.BgOpacity, "", 0, halfW) { Location = new Point(padX, sy) };
+            sBgOp.ValueChanged += v => { _cfg.BgOpacity = (int)v; foreach (var o in _overlays) o.UpdateConfig(_cfg); };
             sBgOp.ValueCommitted += _ => SaveAndApply();
-
             var sBdOp = new WonderSlider("Border Opacity", 0, 240, _cfg.BorderOpacity, "", 0, halfW) { Location = new Point(padX + halfW + 12, sy) };
-            sBdOp.ValueChanged += v => { _cfg.BorderOpacity = (int)v; _overlay?.UpdateConfig(_cfg); };
+            sBdOp.ValueChanged += v => { _cfg.BorderOpacity = (int)v; foreach (var o in _overlays) o.UpdateConfig(_cfg); };
             sBdOp.ValueCommitted += _ => SaveAndApply();
             sCtrls.AddRange([sBgOp, sBdOp]);
             sy += 54;
 
-            var chBg = new WonderColorChip("Glass Bg", _cfg.BgColor, colW) { Location = new Point(padX, sy) };
+            var chBg = new WonderColorChip("Surface Bg", _cfg.BgColor, colW) { Location = new Point(padX, sy) };
             chBg.ColorPicked += h => { _cfg.BgColor = h; SaveAndApply(); };
             var chBd = new WonderColorChip("Border", _cfg.BorderColor, colW) { Location = new Point(padX + colStep, sy) };
             chBd.ColorPicked += h => { _cfg.BorderColor = h; SaveAndApply(); };
@@ -246,69 +272,86 @@ public sealed class WonderToolbarAddon : IWidgetAddon
             sCtrls.AddRange([chTx, chMu]);
             sy += 46;
 
-            var cStyle = new WonderCard("Glass Style & Colors", cw, sy + 8);
+            var cStyle = new WonderCard("Surface & Colors", cw, sy + 8);
             cStyle.Controls.AddRange([.. sCtrls]);
             cards.Add(cStyle);
 
-            // Card 4: 3-Zone Modules
+            // Card 4: Reorderable 3-Zone Module Builder
             var mCtrls = new List<Control>();
             int my = 46;
 
-            mCtrls.Add(MakeSectionHeader("LEFT ZONE", padX, my));
-            my += 20;
-            var tUser = new WonderToggle("User Menu", _cfg.ShowUserMenu, colW) { Location = new Point(padX, my) };
-            tUser.Toggled += v => { _cfg.ShowUserMenu = v; SaveAndApply(); };
-            var tCpu = new WonderToggle("CPU Usage", _cfg.ShowCpuUsage, colW) { Location = new Point(padX + colStep, my) };
-            tCpu.Toggled += v => { _cfg.ShowCpuUsage = v; SaveAndApply(); };
-            var tRam = new WonderToggle("RAM Usage", _cfg.ShowRamUsage, colW) { Location = new Point(padX + colStep * 2, my) };
-            tRam.Toggled += v => { _cfg.ShowRamUsage = v; SaveAndApply(); };
-            mCtrls.AddRange([tUser, tCpu, tRam]);
-            my += 36;
+            string[] addOptions = ToolbarModuleCatalog.All.Select(x => x.Label).ToArray();
+            string selectedToAdd = addOptions[0];
+            var ddAdd = new WonderDropdown(addOptions, selectedToAdd, innerW - 220, 32) { Location = new Point(padX, my) };
+            ddAdd.SelectionChanged += v => selectedToAdd = v;
 
-            var tApp = new WonderToggle("Focused App", _cfg.ShowActiveApp, halfW) { Location = new Point(padX, my) };
-            tApp.Toggled += v => { _cfg.ShowActiveApp = v; SaveAndApply(); };
-            var tNetSpd = new WonderToggle("Live Net Speed", _cfg.ShowNetSpeed, halfW) { Location = new Point(padX + halfW + 12, my) };
-            tNetSpd.Toggled += v => { _cfg.ShowNetSpeed = v; SaveAndApply(); };
-            mCtrls.AddRange([tApp, tNetSpd]);
-            my += 42;
+            void AddSelectedTo(List<string> zone)
+            {
+                string id = ToolbarModuleCatalog.All.FirstOrDefault(x => x.Label == selectedToAdd).Id ?? "divider";
+                if (id != "divider")
+                {
+                    _cfg.LeftModules.RemoveAll(x => x.Equals(id, StringComparison.OrdinalIgnoreCase));
+                    _cfg.CenterModules.RemoveAll(x => x.Equals(id, StringComparison.OrdinalIgnoreCase));
+                    _cfg.RightModules.RemoveAll(x => x.Equals(id, StringComparison.OrdinalIgnoreCase));
+                }
+                zone.Add(id);
+                SaveAndApply();
+                RebuildCards(true);
+            }
 
-            mCtrls.Add(MakeSectionHeader("CENTER ZONE", padX, my));
-            my += 20;
-            var tMedia = new WonderToggle("Inline Media Player", _cfg.ShowMediaPill, colW) { Location = new Point(padX, my) };
-            tMedia.Toggled += v => { _cfg.ShowMediaPill = v; SaveAndApply(); };
-            var tClock = new WonderToggle("Date & Clock", _cfg.ShowDateTime, colW) { Location = new Point(padX + colStep, my) };
-            tClock.Toggled += v => { _cfg.ShowDateTime = v; SaveAndApply(); };
-            var tCtrClk = new WonderToggle("Clock in Center", _cfg.CenterClock, colW) { Location = new Point(padX + colStep * 2, my) };
-            tCtrClk.Toggled += v => { _cfg.CenterClock = v; SaveAndApply(); };
-            mCtrls.AddRange([tMedia, tClock, tCtrClk]);
-            my += 42;
+            var bAddL = new WonderButton("+ Left", 66, 32, primary: true) { Location = new Point(padX + innerW - 210, my) };
+            bAddL.Click += (_, _) => AddSelectedTo(_cfg.LeftModules);
+            var bAddC = new WonderButton("+ Center", 72, 32) { Location = new Point(padX + innerW - 140, my) };
+            bAddC.Click += (_, _) => AddSelectedTo(_cfg.CenterModules);
+            var bAddR = new WonderButton("+ Right", 66, 32) { Location = new Point(padX + innerW - 66, my) };
+            bAddR.Click += (_, _) => AddSelectedTo(_cfg.RightModules);
+            mCtrls.AddRange([ddAdd, bAddL, bAddC, bAddR]);
+            my += 44;
 
-            mCtrls.Add(MakeSectionHeader("RIGHT ZONE", padX, my));
-            my += 20;
-            var tNet = new WonderToggle("Network Status", _cfg.ShowNetwork, colW) { Location = new Point(padX, my) };
-            tNet.Toggled += v => { _cfg.ShowNetwork = v; SaveAndApply(); };
-            var tBt = new WonderToggle("Bluetooth", _cfg.ShowBluetooth, colW) { Location = new Point(padX + colStep, my) };
-            tBt.Toggled += v => { _cfg.ShowBluetooth = v; SaveAndApply(); };
-            var tVol = new WonderToggle("Volume (Scroll)", _cfg.ShowVolume, colW) { Location = new Point(padX + colStep * 2, my) };
-            tVol.Toggled += v => { _cfg.ShowVolume = v; SaveAndApply(); };
-            mCtrls.AddRange([tNet, tBt, tVol]);
-            my += 36;
+            void RenderZoneEditor(string title, List<string> zone)
+            {
+                mCtrls.Add(MakeSectionHeader(title, padX, my));
+                my += 20;
+                if (zone.Count == 0)
+                {
+                    mCtrls.Add(new Label { Text = "No modules in this zone.", Location = new Point(padX, my), AutoSize = true, ForeColor = WonderTheme.TextMuted, BackColor = Color.Transparent, Font = WonderTheme.FontSmall });
+                    my += 24;
+                    return;
+                }
 
-            var tBat = new WonderToggle("Battery", _cfg.ShowBattery, colW) { Location = new Point(padX, my) };
-            tBat.Toggled += v => { _cfg.ShowBattery = v; SaveAndApply(); };
-            var tQs = new WonderToggle("Quick Settings", _cfg.ShowQuickSettings, colW) { Location = new Point(padX + colStep, my) };
-            tQs.Toggled += v => { _cfg.ShowQuickSettings = v; SaveAndApply(); };
-            var tNotif = new WonderToggle("Notifications", _cfg.ShowNotifications, colW) { Location = new Point(padX + colStep * 2, my) };
-            tNotif.Toggled += v => { _cfg.ShowNotifications = v; SaveAndApply(); };
-            mCtrls.AddRange([tBat, tQs, tNotif]);
-            my += 36;
+                for (int idx = 0; idx < zone.Count; idx++)
+                {
+                    int i = idx;
+                    string modId = zone[i];
+                    var row = new Panel { Location = new Point(padX, my), Size = new Size(innerW, 30), BackColor = WonderTheme.BgInput };
+                    row.Controls.Add(new Label
+                    {
+                        Text = ToolbarModuleCatalog.GetLabel(modId),
+                        Location = new Point(10, 6),
+                        Size = new Size(innerW - 160, 18),
+                        ForeColor = WonderTheme.TextMain,
+                        BackColor = Color.Transparent,
+                        Font = WonderTheme.FontSmall
+                    });
 
-            var tPow = new WonderToggle("Power Menu Button", _cfg.ShowPowerButton, halfW) { Location = new Point(padX, my) };
-            tPow.Toggled += v => { _cfg.ShowPowerButton = v; SaveAndApply(); };
-            mCtrls.Add(tPow);
-            my += 38;
+                    var bUp = new WonderButton("↑", 28, 22) { Location = new Point(innerW - 140, 4) };
+                    bUp.Click += (_, _) => { if (i > 0) { (zone[i - 1], zone[i]) = (zone[i], zone[i - 1]); SaveAndApply(); RebuildCards(true); } };
+                    var bDn = new WonderButton("↓", 28, 22) { Location = new Point(innerW - 108, 4) };
+                    bDn.Click += (_, _) => { if (i + 1 < zone.Count) { (zone[i + 1], zone[i]) = (zone[i], zone[i + 1]); SaveAndApply(); RebuildCards(true); } };
+                    var bRm = new WonderButton("Remove", 68, 22, danger: true) { Location = new Point(innerW - 74, 4) };
+                    bRm.Click += (_, _) => { zone.RemoveAt(i); SaveAndApply(); RebuildCards(true); };
+                    row.Controls.AddRange([bUp, bDn, bRm]);
+                    mCtrls.Add(row);
+                    my += 34;
+                }
+                my += 8;
+            }
 
-            var cMods = new WonderCard("Toolbar Modules (Left / Center / Right)", cw, my + 8);
+            RenderZoneEditor("LEFT ZONE", _cfg.LeftModules);
+            RenderZoneEditor("CENTER ZONE", _cfg.CenterModules);
+            RenderZoneEditor("RIGHT ZONE", _cfg.RightModules);
+
+            var cMods = new WonderCard("Reorderable 3-Zone Modules", cw, my + 8);
             cMods.Controls.AddRange([.. mCtrls]);
             cards.Add(cMods);
 
@@ -345,6 +388,9 @@ public sealed class WonderToolbarAddon : IWidgetAddon
         {
             if (File.Exists(_cfgPath))
                 _cfg = JsonSerializer.Deserialize<WonderToolbarConfig>(File.ReadAllText(_cfgPath)) ?? ToolbarPresets.All["Wonder Emerald"]();
+            _cfg.LeftModules ??= ["user", "divider", "workspaces", "ram", "cpu", "gpu"];
+            _cfg.CenterModules ??= ["media"];
+            _cfg.RightModules ??= ["keyboard", "network", "battery", "bluetooth", "volume", "quick-settings", "clock", "power", "notifications"];
         }
         catch { _cfg = ToolbarPresets.All["Wonder Emerald"](); }
     }
