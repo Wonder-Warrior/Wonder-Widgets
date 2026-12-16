@@ -35,7 +35,8 @@ internal sealed record AudioDeviceInfo(
     string DeviceId,
     string FriendlyName,
     bool IsDefault,
-    bool IsInput);
+    bool IsInput,
+    bool IsDefaultCommunications = false);
 
 internal sealed class AudioAppSessionInfo
 {
@@ -674,10 +675,16 @@ internal static unsafe class ToolbarNativeControls
             if (CoCreateInstance(in CLSID_MMDeviceEnumerator, IntPtr.Zero, 23 /* CLSCTX_ALL */, in IID_IMMDeviceEnumerator, out enumerator) != 0 || enumerator == IntPtr.Zero)
                 return list;
 
-            string defaultId = "";
+            string defaultId = "", commId = "";
             // IMMDeviceEnumerator::GetDefaultAudioEndpoint (slot 4)
             if (((delegate* unmanaged[Stdcall]<IntPtr, int, int, IntPtr*, int>)(*(IntPtr**)enumerator)[4])(enumerator, dataFlow, 0, &defDev) == 0 && defDev != IntPtr.Zero)
                 defaultId = ReadDeviceId(defDev);
+            IntPtr commDev = IntPtr.Zero;
+            if (((delegate* unmanaged[Stdcall]<IntPtr, int, int, IntPtr*, int>)(*(IntPtr**)enumerator)[4])(enumerator, dataFlow, 2 /* eCommunications */, &commDev) == 0 && commDev != IntPtr.Zero)
+            {
+                commId = ReadDeviceId(commDev);
+                SafeComRelease(ref commDev);
+            }
 
             // IMMDeviceEnumerator::EnumAudioEndpoints (slot 3)
             if (((delegate* unmanaged[Stdcall]<IntPtr, int, uint, IntPtr*, int>)(*(IntPtr**)enumerator)[3])(enumerator, dataFlow, 1 /* ACTIVE */, &coll) == 0 && coll != IntPtr.Zero)
@@ -695,7 +702,11 @@ internal static unsafe class ToolbarNativeControls
                         string id = ReadDeviceId(dev);
                         string name = ReadFriendlyDeviceName(dev);
                         if (!string.IsNullOrWhiteSpace(id) && !string.IsNullOrWhiteSpace(name))
-                            list.Add(new AudioDeviceInfo(id, name, id.Equals(defaultId, StringComparison.OrdinalIgnoreCase), inputs));
+                            list.Add(new AudioDeviceInfo(
+                                id, name,
+                                id.Equals(defaultId, StringComparison.OrdinalIgnoreCase),
+                                inputs,
+                                id.Equals(commId, StringComparison.OrdinalIgnoreCase)));
                     }
                     finally { SafeComRelease(ref dev); }
                 }
@@ -731,6 +742,108 @@ internal static unsafe class ToolbarNativeControls
         }
         catch { return false; }
         finally { SafeComRelease(ref pc); }
+    }
+
+    public static bool SetDefaultAudioDeviceRole(string deviceId, bool communications)
+    {
+        if (string.IsNullOrWhiteSpace(deviceId)) return false;
+        IntPtr pc = IntPtr.Zero;
+        try
+        {
+            if (CoCreateInstance(in CLSID_PolicyConfigClient, IntPtr.Zero, 23, in IID_IPolicyConfig, out pc) != 0 || pc == IntPtr.Zero)
+                return false;
+            var setDef = (delegate* unmanaged[Stdcall]<IntPtr, char*, int, int>)(*(IntPtr**)pc)[13];
+            fixed (char* pId = deviceId)
+            {
+                if (communications) return setDef(pc, pId, 2 /* eCommunications */) == 0;
+                int hr0 = setDef(pc, pId, 0 /* eConsole */);
+                int hr1 = setDef(pc, pId, 1 /* eMultimedia */);
+                return hr0 == 0 || hr1 == 0;
+            }
+        }
+        catch { return false; }
+        finally { SafeComRelease(ref pc); }
+    }
+
+    private static readonly Guid IID_IAudioEndpointVolume = new("5CDF2C82-841E-4546-9722-0CF74078229A");
+
+    public static (int Pct, bool Muted) GetMicVolumeState()
+    {
+        IntPtr enumerator = IntPtr.Zero, dev = IntPtr.Zero, epVol = IntPtr.Zero;
+        try
+        {
+            if (CoCreateInstance(in CLSID_MMDeviceEnumerator, IntPtr.Zero, 23, in IID_IMMDeviceEnumerator, out enumerator) != 0 || enumerator == IntPtr.Zero)
+                return (55, false);
+            if (((delegate* unmanaged[Stdcall]<IntPtr, int, int, IntPtr*, int>)(*(IntPtr**)enumerator)[4])(enumerator, 1 /* eCapture */, 0, &dev) != 0 || dev == IntPtr.Zero)
+                return (55, false);
+            Guid iid = IID_IAudioEndpointVolume;
+            if (((delegate* unmanaged[Stdcall]<IntPtr, Guid*, uint, IntPtr, IntPtr*, int>)(*(IntPtr**)dev)[3])(dev, &iid, 23, IntPtr.Zero, &epVol) != 0 || epVol == IntPtr.Zero)
+                return (55, false);
+            float level = 0.55f;
+            int muted = 0;
+            ((delegate* unmanaged[Stdcall]<IntPtr, float*, int>)(*(IntPtr**)epVol)[9])(epVol, &level);
+            ((delegate* unmanaged[Stdcall]<IntPtr, int*, int>)(*(IntPtr**)epVol)[15])(epVol, &muted);
+            return (Math.Clamp((int)Math.Round(level * 100f), 0, 100), muted != 0);
+        }
+        catch { return (55, false); }
+        finally { SafeComRelease(ref epVol); SafeComRelease(ref dev); SafeComRelease(ref enumerator); }
+    }
+
+    public static void SetMicVolumePct(int pct)
+    {
+        IntPtr enumerator = IntPtr.Zero, dev = IntPtr.Zero, epVol = IntPtr.Zero;
+        try
+        {
+            if (CoCreateInstance(in CLSID_MMDeviceEnumerator, IntPtr.Zero, 23, in IID_IMMDeviceEnumerator, out enumerator) != 0 || enumerator == IntPtr.Zero) return;
+            if (((delegate* unmanaged[Stdcall]<IntPtr, int, int, IntPtr*, int>)(*(IntPtr**)enumerator)[4])(enumerator, 1 /* eCapture */, 0, &dev) != 0 || dev == IntPtr.Zero) return;
+            Guid iid = IID_IAudioEndpointVolume;
+            if (((delegate* unmanaged[Stdcall]<IntPtr, Guid*, uint, IntPtr, IntPtr*, int>)(*(IntPtr**)dev)[3])(dev, &iid, 23, IntPtr.Zero, &epVol) != 0 || epVol == IntPtr.Zero) return;
+            Guid ctx = Guid.Empty;
+            ((delegate* unmanaged[Stdcall]<IntPtr, float, Guid*, int>)(*(IntPtr**)epVol)[7])(epVol, Math.Clamp(pct, 0, 100) / 100f, &ctx);
+        }
+        catch { }
+        finally { SafeComRelease(ref epVol); SafeComRelease(ref dev); SafeComRelease(ref enumerator); }
+    }
+
+    public static void ToggleMicMute()
+    {
+        var (_, muted) = GetMicVolumeState();
+        IntPtr enumerator = IntPtr.Zero, dev = IntPtr.Zero, epVol = IntPtr.Zero;
+        try
+        {
+            if (CoCreateInstance(in CLSID_MMDeviceEnumerator, IntPtr.Zero, 23, in IID_IMMDeviceEnumerator, out enumerator) != 0 || enumerator == IntPtr.Zero) return;
+            if (((delegate* unmanaged[Stdcall]<IntPtr, int, int, IntPtr*, int>)(*(IntPtr**)enumerator)[4])(enumerator, 1 /* eCapture */, 0, &dev) != 0 || dev == IntPtr.Zero) return;
+            Guid iid = IID_IAudioEndpointVolume;
+            if (((delegate* unmanaged[Stdcall]<IntPtr, Guid*, uint, IntPtr, IntPtr*, int>)(*(IntPtr**)dev)[3])(dev, &iid, 23, IntPtr.Zero, &epVol) != 0 || epVol == IntPtr.Zero) return;
+            Guid ctx = Guid.Empty;
+            ((delegate* unmanaged[Stdcall]<IntPtr, int, Guid*, int>)(*(IntPtr**)epVol)[14])(epVol, muted ? 0 : 1, &ctx);
+        }
+        catch { }
+        finally { SafeComRelease(ref epVol); SafeComRelease(ref dev); SafeComRelease(ref enumerator); }
+    }
+
+    public static bool GetWindowsDarkMode()
+    {
+        try
+        {
+            using var k = Registry.CurrentUser.OpenSubKey(@"SOFTWARE\Microsoft\Windows\CurrentVersion\Themes\Personalize", false);
+            return Convert.ToInt32(k?.GetValue("AppsUseLightTheme", 0)) == 0;
+        }
+        catch { return true; }
+    }
+
+    public static bool SetWindowsDarkMode(bool dark)
+    {
+        try
+        {
+            using var k = Registry.CurrentUser.CreateSubKey(@"SOFTWARE\Microsoft\Windows\CurrentVersion\Themes\Personalize", true);
+            int val = dark ? 0 : 1;
+            k?.SetValue("AppsUseLightTheme", val, RegistryValueKind.DWord);
+            k?.SetValue("SystemUsesLightTheme", val, RegistryValueKind.DWord);
+            SendMessageTimeoutW((IntPtr)0xFFFF, 0x001A /* WM_SETTINGCHANGE */, IntPtr.Zero, "ImmersiveColorSet", 0x0002, 1000, out _);
+            return true;
+        }
+        catch { return false; }
     }
 
     public static List<AudioAppSessionInfo> GetAppAudioSessions()

@@ -638,6 +638,13 @@ internal sealed unsafe class ToolbarFlyoutForm : Form
     // =========================================================================
     // 1. NETWORK POPUP (exact network-popup.scss)
     // =========================================================================
+    // ---- 1. NETWORK POPUP (exact network-popup.scss: Adapters -> Wi-Fi -> Hotspot -> Available Networks) ----
+    private long _ipCopiedTicks;
+    private bool _hotspotOn;
+    private int _micPct = 55;
+    private bool _micMuted;
+    private bool _darkMode = ToolbarNativeControls.GetWindowsDarkMode();
+
     private void DrawNetwork(Graphics g, RectangleF p, Palette pal, float ease)
     {
         var s = _monitor.Current;
@@ -645,17 +652,41 @@ internal sealed unsafe class ToolbarFlyoutForm : Form
 
         if (_backKind.HasValue)
         {
-            DrawStdBtn(g, new RectangleF(x, y, 26f, 24f), "‹", "nav-back", BtnSkin.Transparent, pal, ease, () => SwitchKindInline(_backKind.Value, null));
+            var bkR = new RectangleF(x, y, 26f, 24f);
+            if (_hoveredId == "nav-back") FillRound(g, bkR, RadS, pal.Hover);
+            ToolbarSvgIcons.Draw(g, "IoArrowBack", bkR.X + 13f, bkR.Y + 12f, 15f, pal.Fg);
+            _hits.Add(new HitBox { Id = "nav-back", Bounds = bkR, OnClick = () => SwitchKindInline(_backKind.Value, null) });
             using var tb = new SolidBrush(pal.Fg); g.DrawString("Network", _titleFont, tb, x + 32f, y + 3f);
             y += 30f;
         }
 
-        // .network-radio-control (bg-light + --shadow-s, radius 6px, Wi-Fi icon + bold label + 36x18 pill switch)
-        var radR = new RectangleF(x, y, w, 38f);
+        // 1) NETWORK ADAPTERS card with TbNetwork icon + Copy-IP button (IoCopyOutline -> IoCheckmark)
+        using (var lb = new SolidBrush(pal.FgSec)) g.DrawString("NETWORK ADAPTERS", _sectionFont, lb, x + 4f, y);
+        y += 16f;
+        var adR = new RectangleF(x, y, w, 46f);
+        DrawElevatedCard(g, adR, RadS, pal.BgLight, ease);
+        ToolbarSvgIcons.Draw(g, "TbNetwork", adR.X + 16f, adR.Y + 23f, 18f, s.NetConnected ? pal.Accent : pal.FgMuted);
+        string adapter = string.IsNullOrWhiteSpace(s.AdapterName) ? (s.NetConnected ? "Connected" : "Offline") : s.AdapterName;
+        using (var ab = new SolidBrush(pal.Fg)) g.DrawString(adapter, _semiFont, ab, new RectangleF(adR.X + 34f, adR.Y + 5f, adR.Width - 74f, 18f), _leftFmt);
+        string ipStr = string.IsNullOrWhiteSpace(s.LocalIp) ? (s.NetConnected ? "Connected" : "No Internet") : $"{(s.NetConnected ? "Connected" : "No Internet")}  ·  {s.LocalIp}";
+        using (var ib = new SolidBrush(pal.FgSec)) g.DrawString(!string.IsNullOrEmpty(_statusMsg) ? _statusMsg : ipStr, _subFont, ib, new RectangleF(adR.X + 34f, adR.Y + 24f, adR.Width - 74f, 16f), _leftFmt);
+
+        if (!string.IsNullOrWhiteSpace(s.LocalIp))
+        {
+            var cpR = new RectangleF(adR.Right - 32f, adR.Y + 9f, 28f, 28f);
+            if (_hoveredId == "net-copy") FillRound(g, cpR, RadS, pal.Hover);
+            bool copied = Environment.TickCount64 - _ipCopiedTicks < 1500;
+            ToolbarSvgIcons.Draw(g, copied ? "IoCheckmark" : "IoCopyOutline", cpR.X + 14f, cpR.Y + 14f, 14f, copied ? pal.Accent : pal.FgSec);
+            _hits.Add(new HitBox { Id = "net-copy", Bounds = cpR, OnClick = () => { try { Clipboard.SetText(s.LocalIp); _ipCopiedTicks = Environment.TickCount64; RenderAndCommit(); } catch { } } });
+        }
+        y += 54f;
+
+        // 2) Full-width rounded Wi-Fi toggle card (.network-radio-control)
+        var radR = new RectangleF(x, y, w, 36f);
         DrawElevatedCard(g, radR, RadS, pal.BgLight, ease);
-        DrawWifiGlyphSmall(g, radR.X + 10f, radR.Y + 12f, _wifiRadioOn ? pal.Accent : pal.FgMuted);
-        using (var lb = new SolidBrush(pal.Fg)) g.DrawString("Wi-Fi", _semiFont, lb, radR.X + 30f, radR.Y + 10f);
-        DrawPillSwitch(g, radR.Right - 46f, radR.Y + 10f, _wifiRadioOn, "wifi-rad", pal, () =>
+        ToolbarSvgIcons.Draw(g, "IoWifiSharp", radR.X + 16f, radR.Y + 18f, 16f, _wifiRadioOn ? pal.Accent : pal.FgMuted);
+        using (var lb = new SolidBrush(pal.Fg)) g.DrawString("Wi-Fi", _semiFont, lb, radR.X + 32f, radR.Y + 9f);
+        DrawPillSwitch(g, radR.Right - 46f, radR.Y + 9f, _wifiRadioOn, "wifi-rad", pal, () =>
         {
             bool next = !_wifiRadioOn;
             _wifiRadioOn = next;
@@ -669,15 +700,28 @@ internal sealed unsafe class ToolbarFlyoutForm : Form
                 LoadNativeDataForCurrentKind(triggerWifiScan: next);
             });
         });
-        y += 46f;
+        y += 42f;
 
-        // Section 1: WI-FI NETWORKS (.network-section)
-        using (var lb = new SolidBrush(pal.FgSec)) g.DrawString("WI-FI NETWORKS", _sectionFont, lb, x + Pad, y + 4f);
-        DrawStdBtn(g, new RectangleF(x + w - 54f, y, 54f, 22f), _wifiScanning ? "..." : "Scan", "wifi-scan", BtnSkin.Transparent, pal, ease, () => LoadNativeDataForCurrentKind(true));
-        y += 26f;
+        // 3) HOTSPOT row with MdWifiTethering + chevron (IoChevronForward)
+        var hsR = new RectangleF(x, y, w, 32f);
+        if (_hoveredId == "net-hs") FillRound(g, hsR, RadS, pal.Hover);
+        ToolbarSvgIcons.Draw(g, "MdWifiTethering", hsR.X + 16f, hsR.Y + 16f, 16f, _hotspotOn ? pal.Accent : pal.FgSec);
+        using (var lb = new SolidBrush(pal.Fg)) g.DrawString("Hotspot", _semiFont, lb, hsR.X + 32f, hsR.Y + 7f);
+        using (var sb = new SolidBrush(_hotspotOn ? pal.Accent : pal.FgMuted))
+            g.DrawString(_hotspotOn ? "On" : "Off", _subBoldFont, sb, new RectangleF(hsR.Right - 64f, hsR.Y + 7f, 38f, 18f), _rightFmt);
+        ToolbarSvgIcons.Draw(g, "IoChevronForward", hsR.Right - 14f, hsR.Y + 16f, 13f, pal.FgSec);
+        _hits.Add(new HitBox { Id = "net-hs", Bounds = hsR, OnClick = () => { _hotspotOn = !_hotspotOn; RenderAndCommit(); } });
+        y += 38f;
 
-        float adapterH = 74f;
-        var listR = new RectangleF(x, y, w, p.Bottom - y - adapterH - Pad);
+        // 4) AVAILABLE NETWORKS header + TbRefresh icon button
+        using (var lb = new SolidBrush(pal.FgSec)) g.DrawString("AVAILABLE NETWORKS", _sectionFont, lb, x + 4f, y + 3f);
+        var refR = new RectangleF(x + w - 26f, y, 24f, 22f);
+        if (_hoveredId == "wifi-scan") FillRound(g, refR, RadS, pal.Hover);
+        ToolbarSvgIcons.Draw(g, "TbRefresh", refR.X + 12f, refR.Y + 11f, 14f, _wifiScanning ? pal.Accent : pal.FgSec);
+        _hits.Add(new HitBox { Id = "wifi-scan", Bounds = refR, OnClick = () => LoadNativeDataForCurrentKind(true) });
+        y += 24f;
+
+        var listR = new RectangleF(x, y, w, MathF.Max(80f, p.Bottom - y - Pad));
         var prevClip = g.Clip; g.SetClip(listR);
 
         if (!_wifiRadioOn)
@@ -714,17 +758,15 @@ internal sealed unsafe class ToolbarFlyoutForm : Form
                     using (var nb = new SolidBrush(net.IsConnected ? pal.Accent : pal.Fg))
                         g.DrawString(net.Ssid, _semiFont, nb, new RectangleF(rr.X + 28f, rr.Y + 7f, rr.Width - 116f, 20f), _leftFmt);
 
-                    // .wlan-entry-band pill (bg-light, radius-xs 4px)
+                    // .wlan-entry-band pill (2.4G / 5G) + PiPasswordFill lock badge
                     if (!string.IsNullOrEmpty(net.Band))
                     {
-                        var br = new RectangleF(rr.Right - 84f, rr.Y + 9f, 30f, 16f);
+                        var br = new RectangleF(rr.Right - (net.IsSecured ? 62f : 42f), rr.Y + 9f, 34f, 16f);
                         FillRound(g, br, RadXs, pal.BgLight);
                         using var bb = new SolidBrush(pal.FgSec); g.DrawString(net.Band, _subBoldFont, bb, br, _centerFmt);
                     }
-
-                    string tag = net.IsConnected ? "On" : (net.IsInRange ? $"{net.SignalPct}%" : "Saved");
-                    using (var tb = new SolidBrush(net.IsConnected ? pal.Accent : pal.FgSec))
-                        g.DrawString(tag, _subFont, tb, new RectangleF(rr.X, rr.Y + 8f, rr.Width - 8f, 18f), _rightFmt);
+                    if (net.IsSecured)
+                        ToolbarSvgIcons.Draw(g, "PiPasswordFill", rr.Right - 14f, rr.Y + 17f, 13f, net.IsConnected ? pal.Accent : pal.FgSec);
 
                     var captured = net;
                     if (sel)
@@ -787,24 +829,6 @@ internal sealed unsafe class ToolbarFlyoutForm : Form
             DrawScrollbar(g, listR, totalH, pal);
         }
         g.Clip = prevClip;
-
-        // Section 2: ADAPTERS (.network-section -> .adapter-entry)
-        float ay = listR.Bottom + 4f;
-        using (var sep = new Pen(pal.FgMuted, 1f)) g.DrawLine(sep, x, ay, x + w, ay);
-        ay += 6f;
-        using (var lb = new SolidBrush(pal.FgSec)) g.DrawString("ADAPTERS", _sectionFont, lb, x + Pad, ay);
-        ay += 16f;
-
-        var adR = new RectangleF(x, ay, w, 46f);
-        if (_hoveredId == "net-copy") FillRound(g, adR, RadS, pal.Hover);
-        string adapter = string.IsNullOrWhiteSpace(s.AdapterName) ? (s.NetConnected ? "Connected" : "Offline") : s.AdapterName;
-        string subTxt = !string.IsNullOrEmpty(_statusMsg) ? _statusMsg : (string.IsNullOrWhiteSpace(s.LocalIp) ? "No IPv4" : $"{s.LocalIp}  •  ↓{ToolbarSystemMonitor.FormatSpeed(s.DownBytesPerSec)}");
-        DrawWifiGlyphSmall(g, adR.X + 8f, adR.Y + 14f, s.NetConnected ? pal.Accent : pal.FgMuted);
-        using (var ab = new SolidBrush(pal.Fg)) g.DrawString(adapter, _semiFont, ab, new RectangleF(adR.X + 28f, adR.Y + 5f, adR.Width - 90f, 18f), _leftFmt);
-        using (var st = new SolidBrush(s.NetConnected ? pal.Accent : Color.FromArgb((int)(235 * ease), 248, 113, 113)))
-            g.DrawString(s.NetConnected ? "Online" : "Offline", _subBoldFont, st, new RectangleF(adR.X, adR.Y + 5f, adR.Width - 8f, 18f), _rightFmt);
-        using (var ib = new SolidBrush(pal.FgSec)) g.DrawString(subTxt, _subFont, ib, new RectangleF(adR.X + 28f, adR.Y + 24f, adR.Width - 36f, 16f), _leftFmt);
-        _hits.Add(new HitBox { Id = "net-copy", Bounds = adR, OnClick = () => { if (!string.IsNullOrWhiteSpace(s.LocalIp)) try { Clipboard.SetText(s.LocalIp); _statusMsg = $"Copied {s.LocalIp}"; RenderAndCommit(); } catch { } } });
     }
 
     // =========================================================================
@@ -991,13 +1015,34 @@ internal sealed unsafe class ToolbarFlyoutForm : Form
         float startY = curY;
         float rw = viewR.Width - 6f;
 
-        // 1) Master Volume (.media-control-volume with 24px flat pill slider)
-        using (var lb = new SolidBrush(pal.FgSec)) g.DrawString("VOLUME", _sectionFont, lb, viewR.X + 2f, curY);
+        // 1) MULTIMEDIA VOLUME (Speaker + Mic thick rounded-pill bars + right-aligned RiEqualizerLine)
+        using (var lb = new SolidBrush(pal.FgSec)) g.DrawString("MULTIMEDIA VOLUME", _sectionFont, lb, viewR.X + 2f, curY);
         curY += 16f;
-        DrawFlatSliderRow(g, new RectangleF(viewR.X, curY, rw, 26f), "vol-master", s.IsMuted ? 0 : s.VolumePct, s.IsMuted,
+        DrawFlatSliderRow(g, new RectangleF(viewR.X, curY, rw - 28f, 26f), "vol-master", s.IsMuted ? 0 : s.VolumePct, s.IsMuted,
             () => { _monitor.ToggleMute(); _onStateChanged(); RenderAndCommit(); },
             pct => { _monitor.SetVolumePct(pct); _onStateChanged(); }, false, pal, viewR);
-        curY += 34f;
+        var eqOutR = new RectangleF(viewR.X + rw - 24f, curY + 1f, 24f, 24f);
+        if (_hoveredId == "eq-out") FillRound(g, eqOutR, RadS, pal.Hover);
+        ToolbarSvgIcons.Draw(g, "RiEqualizerLine", eqOutR.X + 12f, eqOutR.Y + 12f, 14f, pal.FgSec);
+        if (RectangleF.Intersect(eqOutR, viewR).Height > 4f)
+            _hits.Add(new HitBox { Id = "eq-out", Bounds = RectangleF.Intersect(eqOutR, viewR), OnClick = () => { _detailDevice = _audioOutputs.FirstOrDefault(d => d.IsDefault) ?? new AudioDeviceInfo("", "Output", true, false); _scrollY = 0; RenderAndCommit(); } });
+        curY += 32f;
+
+        // Mic volume row
+        var micIconR = new RectangleF(viewR.X, curY, 26f, 26f);
+        if (_hoveredId == "mic-mute") FillRound(g, micIconR, RadS, pal.Hover);
+        ToolbarSvgIcons.Draw(g, _micMuted ? "IoMicOffOutline" : "IoMicOutline", micIconR.X + 13f, micIconR.Y + 13f, 15f, _micMuted ? pal.FgMuted : pal.Fg);
+        if (RectangleF.Intersect(micIconR, viewR).Height > 4f)
+            _hits.Add(new HitBox { Id = "mic-mute", Bounds = RectangleF.Intersect(micIconR, viewR), OnClick = () => { _micMuted = !_micMuted; ThreadPool.QueueUserWorkItem(_ => ToolbarNativeControls.ToggleMicMute()); RenderAndCommit(); } });
+        var micTrackR = new RectangleF(viewR.X + 30f, curY + 1f, rw - 60f, 24f);
+        FillRound(g, micTrackR, 6f, pal.BgLight);
+        float mFrac = _micMuted ? 0f : Math.Clamp(_micPct / 100f, 0f, 1f);
+        if (mFrac > 0.01f) FillRound(g, new RectangleF(micTrackR.X, micTrackR.Y, MathF.Max(10f, micTrackR.Width * mFrac), micTrackR.Height), 6f, pal.Accent);
+        if (RectangleF.Intersect(micTrackR, viewR).Height > 4f)
+            _sliders.Add(new SliderHit { Id = "vol-mic", Track = micTrackR, OnSetPct = pct => { _micPct = Math.Clamp(pct, 0, 100); _micMuted = false; ThreadPool.QueueUserWorkItem(_ => ToolbarNativeControls.SetMicVolumePct(_micPct)); } });
+        var eqInR = new RectangleF(viewR.X + rw - 24f, curY + 1f, 24f, 24f);
+        ToolbarSvgIcons.Draw(g, "RiEqualizerLine", eqInR.X + 12f, eqInR.Y + 12f, 14f, pal.FgMuted);
+        curY += 36f;
 
         // 2) Media Sessions (.media-control-session-list -> .media-session)
         if (s.MediaSessions.Count > 0)
@@ -1115,19 +1160,26 @@ internal sealed unsafe class ToolbarFlyoutForm : Form
                     var selectR = new RectangleF(rr.X, rr.Y, rr.Width - nameRightPad, rr.Height);
                     if (_hoveredId == did) FillRound(g, selectR, RadS, pal.Hover);
 
-                    // Exact 16x16 Seelen Radio Button
-                    DrawRadioDot(g, rr.X + 4f, rr.Y + 7f, dev.IsDefault, pal);
+                    // Dual-segment [IoMusicalNotes | IoCall] Multimedia / Communications role pill!
+                    var multR = new RectangleF(rr.X, rr.Y + 2f, 24f, 24f);
+                    var commR = new RectangleF(rr.X + 25f, rr.Y + 2f, 24f, 24f);
+                    string mid = $"{did}:m", cid = $"{did}:c";
+                    FillRound(g, multR, RadXs, dev.IsDefault ? pal.Accent : (_hoveredId == mid ? pal.Hover : pal.BgLight));
+                    FillRound(g, commR, RadXs, dev.IsDefaultCommunications ? pal.Accent : (_hoveredId == cid ? pal.Hover : pal.BgLight));
+                    ToolbarSvgIcons.Draw(g, "IoMusicalNotes", multR.X + 12f, multR.Y + 12f, 12f, dev.IsDefault ? pal.UiFg : pal.FgSec);
+                    ToolbarSvgIcons.Draw(g, "IoCall", commR.X + 12f, commR.Y + 12f, 11f, dev.IsDefaultCommunications ? pal.UiFg : pal.FgSec, flipX: true);
+
                     using (var nb = new SolidBrush(dev.IsDefault ? pal.Fg : pal.FgSec))
-                        g.DrawString(dev.FriendlyName, dev.IsDefault ? _semiFont : _textFont, nb, new RectangleF(rr.X + 26f, rr.Y, rr.Width - 26f - nameRightPad, rr.Height), _leftFmt);
+                        g.DrawString(dev.FriendlyName, dev.IsDefault ? _semiFont : _textFont, nb, new RectangleF(rr.X + 55f, rr.Y, rr.Width - 55f - nameRightPad, rr.Height), _leftFmt);
 
                     var captured = dev;
-                    var hitR = RectangleF.Intersect(selectR, viewR);
-                    if (hitR.Height > 4f)
+                    var hitM = RectangleF.Intersect(multR, viewR);
+                    if (hitM.Height > 4f)
                     {
                         _hits.Add(new HitBox
                         {
-                            Id = did,
-                            Bounds = hitR,
+                            Id = mid,
+                            Bounds = hitM,
                             OnClick = () =>
                             {
                                 if (isInput) _audioInputs = _audioInputs.Select(d => d with { IsDefault = d.DeviceId == captured.DeviceId }).ToList();
@@ -1135,32 +1187,50 @@ internal sealed unsafe class ToolbarFlyoutForm : Form
                                 RenderAndCommit();
                                 ThreadPool.QueueUserWorkItem(_ =>
                                 {
-                                    ToolbarNativeControls.SetDefaultAudioDevice(captured.DeviceId);
+                                    ToolbarNativeControls.SetDefaultAudioDeviceRole(captured.DeviceId, communications: false);
                                     if (!isInput) _monitor.ResetAudioEndpoint();
                                     Thread.Sleep(150);
                                     var outs = ToolbarNativeControls.GetAudioDevices(inputs: false);
                                     var ins = ToolbarNativeControls.GetAudioDevices(inputs: true);
-                                    var sess = ToolbarNativeControls.GetAppAudioSessions();
-                                    PostUi(() => { _audioOutputs = outs; _audioInputs = ins; _audioSessions = sess; _onStateChanged(); RenderAndCommit(); });
+                                    PostUi(() => { _audioOutputs = outs; _audioInputs = ins; _onStateChanged(); RenderAndCommit(); });
+                                });
+                            }
+                        });
+                    }
+                    var hitC = RectangleF.Intersect(commR, viewR);
+                    if (hitC.Height > 4f)
+                    {
+                        _hits.Add(new HitBox
+                        {
+                            Id = cid,
+                            Bounds = hitC,
+                            OnClick = () =>
+                            {
+                                if (isInput) _audioInputs = _audioInputs.Select(d => d with { IsDefaultCommunications = d.DeviceId == captured.DeviceId }).ToList();
+                                else _audioOutputs = _audioOutputs.Select(d => d with { IsDefaultCommunications = d.DeviceId == captured.DeviceId }).ToList();
+                                RenderAndCommit();
+                                ThreadPool.QueueUserWorkItem(_ =>
+                                {
+                                    ToolbarNativeControls.SetDefaultAudioDeviceRole(captured.DeviceId, communications: true);
+                                    Thread.Sleep(150);
+                                    var outs = ToolbarNativeControls.GetAudioDevices(inputs: false);
+                                    var ins = ToolbarNativeControls.GetAudioDevices(inputs: true);
+                                    PostUi(() => { _audioOutputs = outs; _audioInputs = ins; _onStateChanged(); RenderAndCommit(); });
                                 });
                             }
                         });
                     }
 
-                    // Right-side › drill-in button to .media-device-view (App Volume Mixer!)
+                    // Right-side RiEqualizerLine drill-in button to App Volume Mixer
                     if (showMixerChevron)
                     {
                         var mixR = new RectangleF(rr.Right - 26f, rr.Y + 2f, 26f, 26f);
                         var mixHit = RectangleF.Intersect(mixR, viewR);
                         if (mixHit.Height > 4f)
                         {
-                            DrawStdBtn(g, mixR, "›", $"dmix:{i}", BtnSkin.Transparent, pal, ease, () =>
-                            {
-                                _detailDevice = captured;
-                                _scrollY = 0;
-                                LoadNativeDataForCurrentKind();
-                                RenderAndCommit();
-                            }, clipRect: viewR);
+                            if (_hoveredId == $"dmix:{i}") FillRound(g, mixR, RadS, pal.Hover);
+                            ToolbarSvgIcons.Draw(g, "RiEqualizerLine", mixR.X + 13f, mixR.Y + 13f, 14f, pal.FgSec);
+                            _hits.Add(new HitBox { Id = $"dmix:{i}", Bounds = mixHit, OnClick = () => { _detailDevice = captured; _scrollY = 0; LoadNativeDataForCurrentKind(); RenderAndCommit(); } });
                         }
                     }
                 }
@@ -1597,14 +1667,12 @@ internal sealed unsafe class ToolbarFlyoutForm : Form
         var s = _monitor.Current;
         float x = p.X + Pad, w = p.Width - Pad * 2f, y = p.Y + Pad;
 
-        (string id, string label, bool active, Action act)[] tiles =
+        (string id, string icon, string label, bool active, Action act)[] tiles =
         [
-            ("qs-net", s.NetConnected ? (s.IsWifi ? "Wi-Fi" : "Ethernet") : "Network", s.NetConnected, () => SwitchKindInline(ToolbarFlyoutKind.Network, ToolbarFlyoutKind.QuickSettings)),
-            ("qs-bt",  _btRadioOn ? "Bluetooth" : "BT Off", _btRadioOn, () => SwitchKindInline(ToolbarFlyoutKind.Bluetooth, ToolbarFlyoutKind.QuickSettings)),
-            ("qs-aud", s.IsMuted ? "Muted" : "Sound On", !s.IsMuted, () => { _monitor.ToggleMute(); _onStateChanged(); RenderAndCommit(); }),
-            ("qs-pwr", _powerPlan, _powerPlan == "High Perf", () => { _powerPlan = ToolbarNativeControls.CyclePowerPlan(); RenderAndCommit(); }),
-            ("qs-nl",  ToolbarNativeControls.IsNightWarmthEnabled ? "Night On" : "Night Light", ToolbarNativeControls.IsNightWarmthEnabled, () => { ToolbarNativeControls.ToggleNightWarmth(); RenderAndCommit(); }),
-            ("qs-hdr", _hdrSupported ? (_hdrEnabled ? "HDR On" : "HDR Off") : "HDR N/A", _hdrSupported && _hdrEnabled, () =>
+            ("qs-net", "IoWifiSharp", "Wi-Fi", _wifiRadioOn || s.NetConnected, () => SwitchKindInline(ToolbarFlyoutKind.Network, ToolbarFlyoutKind.QuickSettings)),
+            ("qs-bt",  "IoBluetooth", "Bluetooth", _btRadioOn, () => SwitchKindInline(ToolbarFlyoutKind.Bluetooth, ToolbarFlyoutKind.QuickSettings)),
+            ("qs-hs",  "MdWifiTethering", "Hotspot", _hotspotOn, () => { _hotspotOn = !_hotspotOn; RenderAndCommit(); }),
+            ("qs-hdr", "TbHdr", "High Dynamic Range", _hdrSupported && _hdrEnabled, () =>
             {
                 if (!_hdrSupported) return;
                 bool target = !_hdrEnabled;
@@ -1615,12 +1683,19 @@ internal sealed unsafe class ToolbarFlyoutForm : Form
                     var (sup, en) = ToolbarNativeControls.SetHdrEnabled(target);
                     PostUi(() => { _hdrSupported = sup; _hdrEnabled = en; RenderAndCommit(); });
                 });
-            })
+            }),
+            ("qs-dm",  _darkMode ? "IoMoon" : "IoSunny", _darkMode ? "Dark Mode" : "Light Mode", _darkMode, () =>
+            {
+                _darkMode = !_darkMode;
+                RenderAndCommit();
+                ThreadPool.QueueUserWorkItem(_ => ToolbarNativeControls.SetWindowsDarkMode(_darkMode));
+            }),
+            ("qs-eye", "IoEye", "Eye Care", ToolbarNativeControls.IsNightWarmthEnabled, () => { ToolbarNativeControls.ToggleNightWarmth(); RenderAndCommit(); })
         ];
 
-        // .radio-buttons-container (2 columns, gap 8px, min-height 80px, radius 10px, 2rem icons)
+        // .radio-buttons-container (2x3 grid, gap 8px, min-height 72px, radius 10px, exact react-icons)
         float tileW = (w - GapXs) * 0.5f;
-        const float tileH = 80f;
+        const float tileH = 72f;
         for (int i = 0; i < tiles.Length; i++)
         {
             int col = i % 2, row = i / 2;
@@ -1634,33 +1709,52 @@ internal sealed unsafe class ToolbarFlyoutForm : Form
             else FillRound(g, tr, RadM, fill);
 
             Color fg = t.active ? pal.UiFg : pal.Fg;
-            DrawQuickIcon(g, t.id, new RectangleF(tr.X + (tr.Width - 24f) * 0.5f, tr.Y + 14f, 24f, 24f), fg);
-            using (var lb = new SolidBrush(fg)) g.DrawString(t.label, _semiFont, lb, new RectangleF(tr.X + 6f, tr.Y + 46f, tr.Width - 12f, 20f), _centerFmt);
+            ToolbarSvgIcons.Draw(g, t.icon, tr.X + tr.Width * 0.5f, tr.Y + 25f, 24f, fg);
+            using (var lb = new SolidBrush(fg)) g.DrawString(t.label, _subBoldFont, lb, new RectangleF(tr.X + 4f, tr.Y + 44f, tr.Width - 8f, 22f), _centerFmt);
             _hits.Add(new HitBox { Id = t.id, Bounds = tr, OnClick = t.act });
         }
 
-        // .quick-settings-item (30px | 1fr | 30px, 24px flat pill sliders)
+        // Brightness pill bar
         y += 3 * (tileH + GapXs) + 4f;
-        DrawFlatSliderRow(g, new RectangleF(x, y, w, 26f), "qs-vol", s.IsMuted ? 0 : s.VolumePct, s.IsMuted,
-            () => { _monitor.ToggleMute(); _onStateChanged(); RenderAndCommit(); },
-            pct => { _monitor.SetVolumePct(pct); _onStateChanged(); }, false, pal, null);
-        y += 34f;
-
         int brVal = _brightnessPct >= 0 ? _brightnessPct : 100;
         DrawFlatSliderRow(g, new RectangleF(x, y, w, 26f), "qs-br", brVal, false,
             () => { int next = brVal > 55 ? 40 : 100; _brightnessPct = next; ToolbarNativeControls.SetBrightnessPct(next); RenderAndCommit(); },
             pct => { _brightnessPct = Math.Clamp(pct, 5, 100); ToolbarNativeControls.SetBrightnessPct(_brightnessPct); }, true, pal, null);
-        y += 36f;
+        y += 32f;
 
-        // .quick-settings-footer
-        string batInfo = s.HasBattery ? $"Battery {s.BatteryPct}%{(s.IsCharging ? " ⚡" : "")}" : "AC Power";
-        using (var mb = new SolidBrush(pal.FgSec)) g.DrawString(batInfo, _subFont, mb, new RectangleF(x + 4f, y, w - 134f, 26f), _leftFmt);
-        DrawStdBtn(g, new RectangleF(x + w - 126f, y, 60f, 26f), "Mixer", "qs-mix", BtnSkin.Default, pal, ease, () =>
-        {
-            _openMixerOnLoad = true;
-            SwitchKindInline(ToolbarFlyoutKind.Media, ToolbarFlyoutKind.QuickSettings);
-        });
-        DrawStdBtn(g, new RectangleF(x + w - 60f, y, 60f, 26f), "Power", "qs-pm", BtnSkin.Default, pal, ease, () => { Close(); _onOpenPowerModal(); });
+        // DEFAULT MULTIMEDIA VOLUME (Speaker + Mic pill bars with 100% / 55% labels)
+        using (var lb = new SolidBrush(pal.FgSec)) g.DrawString("DEFAULT MULTIMEDIA VOLUME", _sectionFont, lb, x + 2f, y);
+        y += 16f;
+        DrawFlatSliderRow(g, new RectangleF(x, y, w, 26f), "qs-vol", s.IsMuted ? 0 : s.VolumePct, s.IsMuted,
+            () => { _monitor.ToggleMute(); _onStateChanged(); RenderAndCommit(); },
+            pct => { _monitor.SetVolumePct(pct); _onStateChanged(); }, false, pal, null);
+        y += 30f;
+
+        var mIconR = new RectangleF(x, y, 26f, 26f);
+        if (_hoveredId == "qs-mic") FillRound(g, mIconR, RadS, pal.Hover);
+        ToolbarSvgIcons.Draw(g, _micMuted ? "IoMicOffOutline" : "IoMicOutline", mIconR.X + 13f, mIconR.Y + 13f, 15f, _micMuted ? pal.FgMuted : pal.Fg);
+        _hits.Add(new HitBox { Id = "qs-mic", Bounds = mIconR, OnClick = () => { _micMuted = !_micMuted; ThreadPool.QueueUserWorkItem(_ => ToolbarNativeControls.ToggleMicMute()); RenderAndCommit(); } });
+        var mTrackR = new RectangleF(x + 32f, y + 1f, w - 70f, 24f);
+        FillRound(g, mTrackR, 6f, pal.BgLight);
+        float mf = _micMuted ? 0f : Math.Clamp(_micPct / 100f, 0f, 1f);
+        if (mf > 0.01f) FillRound(g, new RectangleF(mTrackR.X, mTrackR.Y, MathF.Max(10f, mTrackR.Width * mf), mTrackR.Height), 6f, pal.Accent);
+        _sliders.Add(new SliderHit { Id = "qs-mic-sl", Track = mTrackR, OnSetPct = pct => { _micPct = Math.Clamp(pct, 0, 100); _micMuted = false; ThreadPool.QueueUserWorkItem(_ => ToolbarNativeControls.SetMicVolumePct(_micPct)); } });
+        using (var pb = new SolidBrush(pal.FgSec)) g.DrawString($"{(_micMuted ? 0 : _micPct)}%", _subFont, pb, new RectangleF(x + w - 34f, y, 34f, 26f), _rightFmt);
+        y += 32f;
+
+        // .quick-settings-footer: bottom-right gear (RiSettings4Fill) + power (IoPower)
+        string batInfo = s.HasBattery ? $"Battery {s.BatteryPct}%{(s.IsCharging ? " · Charging" : "")}" : "AC Power";
+        using (var mb = new SolidBrush(pal.FgSec)) g.DrawString(batInfo, _subFont, mb, new RectangleF(x + 2f, y, w - 76f, 26f), _leftFmt);
+
+        var gearR = new RectangleF(x + w - 60f, y, 28f, 26f);
+        if (_hoveredId == "qs-gear") FillRound(g, gearR, RadS, pal.Hover);
+        ToolbarSvgIcons.Draw(g, "RiSettings4Fill", gearR.X + 14f, gearR.Y + 13f, 15f, pal.Fg);
+        _hits.Add(new HitBox { Id = "qs-gear", Bounds = gearR, OnClick = () => { _openMixerOnLoad = true; SwitchKindInline(ToolbarFlyoutKind.Media, ToolbarFlyoutKind.QuickSettings); } });
+
+        var pwrR = new RectangleF(x + w - 28f, y, 28f, 26f);
+        if (_hoveredId == "qs-pm") FillRound(g, pwrR, RadS, pal.Hover);
+        ToolbarSvgIcons.Draw(g, "IoPower", pwrR.X + 14f, pwrR.Y + 13f, 15f, pal.Fg);
+        _hits.Add(new HitBox { Id = "qs-pm", Bounds = pwrR, OnClick = () => { Close(); _onOpenPowerModal(); } });
     }
 
     // =========================================================================
@@ -1824,8 +1918,8 @@ internal sealed unsafe class ToolbarFlyoutForm : Form
     {
         var iconR = new RectangleF(r.X, r.Y + (r.Height - 24f) * 0.5f, 26f, 24f);
         if (_hoveredId == id + ":ico") FillRound(g, iconR, RadS, pal.Hover);
-        if (isBrightness) DrawSunGlyph(g, iconR.X + 6f, iconR.Y + 5f, pal.Fg);
-        else DrawSpeakerGlyph(g, iconR.X + 6f, iconR.Y + 6f, mutedIcon || pct == 0, mutedIcon ? pal.FgMuted : pal.Fg);
+        if (isBrightness) ToolbarSvgIcons.Draw(g, "IoSunny", iconR.X + 13f, iconR.Y + 12f, 15f, pal.Fg);
+        else ToolbarSvgIcons.Draw(g, (mutedIcon || pct == 0) ? "IoVolumeMuteOutline" : "IoVolumeHighOutline", iconR.X + 13f, iconR.Y + 12f, 15f, mutedIcon ? pal.FgMuted : pal.Fg);
 
         var iconHit = clipRect.HasValue ? RectangleF.Intersect(iconR, clipRect.Value) : iconR;
         if (iconHit.Height > 4f)
@@ -1929,23 +2023,13 @@ internal sealed unsafe class ToolbarFlyoutForm : Form
     private void DrawMediaTransportBtn(Graphics g, RectangleF r, string id, bool isPlaying, Palette pal, RectangleF clipRect, Action onClick)
     {
         if (_hoveredId == id) FillRound(g, r, RadS, pal.Hover);
-        using var br = new SolidBrush(pal.Fg);
         float cx = r.X + r.Width * 0.5f, cy = r.Y + r.Height * 0.5f;
         if (id.StartsWith("mplay:"))
-        {
-            if (isPlaying) { g.FillRectangle(br, cx - 4.2f, cy - 5.5f, 2.8f, 11f); g.FillRectangle(br, cx + 1.4f, cy - 5.5f, 2.8f, 11f); }
-            else g.FillPolygon(br, [new PointF(cx - 4f, cy - 6f), new PointF(cx + 6f, cy), new PointF(cx - 4f, cy + 6f)]);
-        }
+            ToolbarSvgIcons.Draw(g, isPlaying ? "IoPause" : "IoPlay", cx, cy, 14f, pal.Fg);
         else if (id.StartsWith("mp:"))
-        {
-            g.FillRectangle(br, cx - 5.5f, cy - 4.5f, 2f, 9f);
-            g.FillPolygon(br, [new PointF(cx + 5f, cy - 5f), new PointF(cx - 2.5f, cy), new PointF(cx + 5f, cy + 5f)]);
-        }
+            ToolbarSvgIcons.Draw(g, "IoPlaySkipBack", cx, cy, 13f, pal.Fg);
         else
-        {
-            g.FillPolygon(br, [new PointF(cx - 5f, cy - 5f), new PointF(cx + 2.5f, cy), new PointF(cx - 5f, cy + 5f)]);
-            g.FillRectangle(br, cx + 3.5f, cy - 4.5f, 2f, 9f);
-        }
+            ToolbarSvgIcons.Draw(g, "IoPlaySkipForward", cx, cy, 13f, pal.Fg);
         var hit = RectangleF.Intersect(r, clipRect);
         if (hit.Height > 4f) _hits.Add(new HitBox { Id = id, Bounds = hit, OnClick = onClick });
     }
