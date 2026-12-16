@@ -19,15 +19,24 @@ internal sealed class WindowToggler : IDisposable
     private const int SW_MINIMIZE = 6;
     private const int SW_RESTORE = 9;
     private const int GWL_EXSTYLE = -20;
+    private const long WS_EX_TOPMOST = 0x00000008L;
     private const long WS_EX_TOOLWINDOW = 0x00000080L;
     private const long WS_EX_NOACTIVATE = 0x08000000L;
     private const int DWMWA_CLOAKED = 14;
+    private const uint ASFW_ANY = 0xFFFFFFFF;
+    private const uint SWP_NOSIZE = 0x0001;
+    private const uint SWP_NOMOVE = 0x0002;
+    private const uint SWP_NOACTIVATE = 0x0010;
+    private const uint SWP_SHOWWINDOW = 0x0040;
+    private static readonly IntPtr HWND_TOPMOST = new(-1);
+    private static readonly IntPtr HWND_NOTOPMOST = new(-2);
 
     private readonly Action<string, string, int, FlyoutOverride?> _showFlyout; // (label, iconKey, durationMs, override)
     private readonly Action<int> _scheduleFadeOut;
     private readonly Func<IntPtr> _getFlyoutHwnd;
 
     private System.Windows.Forms.Timer? _waitTimer;
+    private System.Windows.Forms.Timer? _focusRetryTimer;
     private long _waitStartTick;
     private int _waitTimeoutMs;
     private int _waitPostDelayMs;
@@ -99,6 +108,7 @@ internal sealed class WindowToggler : IDisposable
             else
             {
                 ActivateWindow(hwnd);
+                ScheduleFocusVerify(hwnd);
                 _showFlyout($"{displayName} • Focused", iconKey, 1000, ov);
             }
         }
@@ -113,6 +123,7 @@ internal sealed class WindowToggler : IDisposable
                     if (newHwnd != IntPtr.Zero)
                     {
                         ActivateWindow(newHwnd);
+                        ScheduleFocusVerify(newHwnd);
                         return true;
                     }
                     return false;
@@ -218,11 +229,48 @@ internal sealed class WindowToggler : IDisposable
         catch { }
     }
 
+    private void ScheduleFocusVerify(IntPtr targetHwnd)
+    {
+        CancelFocusVerify();
+        if (targetHwnd == IntPtr.Zero || GetForegroundWindow() == targetHwnd) return;
+
+        // Exclusive Direct3D/Vulkan fullscreen games can take 60-150 ms to finish yielding
+        // desktop composition; verify once after transition and re-assert focus if needed.
+        var t = new System.Windows.Forms.Timer { Interval = 130 };
+        t.Tick += (_, _) =>
+        {
+            CancelFocusVerify();
+            if (IsWindow(targetHwnd) && GetForegroundWindow() != targetHwnd)
+            {
+                AllowSetForegroundWindow(ASFW_ANY);
+                SwitchToThisWindow(targetHwnd, true);
+                BringWindowToTop(targetHwnd);
+                SetForegroundWindow(targetHwnd);
+            }
+        };
+        _focusRetryTimer = t;
+        t.Start();
+    }
+
+    private void CancelFocusVerify()
+    {
+        if (_focusRetryTimer != null)
+        {
+            _focusRetryTimer.Stop();
+            _focusRetryTimer.Dispose();
+            _focusRetryTimer = null;
+        }
+    }
+
     public static void ActivateWindow(IntPtr hwnd)
     {
         if (hwnd == IntPtr.Zero || !IsWindow(hwnd)) return;
         try
         {
+            IntPtr prevFg = GetForegroundWindow();
+            bool prevTopmost = prevFg != IntPtr.Zero && prevFg != hwnd &&
+                (GetWindowLongPtr(prevFg, GWL_EXSTYLE).ToInt64() & WS_EX_TOPMOST) != 0;
+
             if (IsIconic(hwnd) || !IsZoomed(hwnd))
             {
                 var wp = new WINDOWPLACEMENT { length = Marshal.SizeOf<WINDOWPLACEMENT>() };
@@ -235,21 +283,24 @@ internal sealed class WindowToggler : IDisposable
                 ShowWindow(hwnd, SW_MAXIMIZE);
             }
 
-            if (GetForegroundWindow() == hwnd) return;
+            AllowSetForegroundWindow(ASFW_ANY);
 
-            // Fast path first: try SetForegroundWindow directly without any synthetic Alt tap
-            BringWindowToTop(hwnd);
-            SetForegroundWindow(hwnd);
-            if (GetForegroundWindow() == hwnd) return;
+            // Fast path: direct activation when not foreground-locked or behind a topmost game
+            if (!prevTopmost)
+            {
+                BringWindowToTop(hwnd);
+                SetForegroundWindow(hwnd);
+                if (GetForegroundWindow() == hwnd) return;
+            }
+
+            // Kernel Alt+Tab switch path: yields exclusive D3D/Vulkan fullscreen games and works across UIPI
+            SwitchToThisWindow(hwnd, true);
+            if (GetForegroundWindow() == hwnd && !prevTopmost) return;
 
             IntPtr fg = GetForegroundWindow();
             uint fgThread = fg != IntPtr.Zero ? GetWindowThreadProcessId(fg, out _) : 0;
             uint targetThread = GetWindowThreadProcessId(hwnd, out _);
             uint curThread = GetCurrentThreadId();
-
-            // Fallback: standard LAlt tap (never EXTENDEDKEY/AltGr) tagged with MagicExtraInfo
-            keybd_event(0x12, 0x38, 0, GlobalKeyHook.MagicExtraInfo);
-            keybd_event(0x12, 0x38, 0x0002, GlobalKeyHook.MagicExtraInfo);
 
             bool attFg = false, attTarget = false;
             if (fgThread != 0 && fgThread != curThread)
@@ -259,10 +310,31 @@ internal sealed class WindowToggler : IDisposable
 
             try
             {
+                // If a borderless fullscreen game holds WS_EX_TOPMOST, lower it and bump target Z-order
+                if (prevTopmost && prevFg != IntPtr.Zero && IsWindow(prevFg))
+                    SetWindowPos(prevFg, HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+
+                SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW);
+                SetWindowPos(hwnd, HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW);
                 BringWindowToTop(hwnd);
                 SetForegroundWindow(hwnd);
+
+                // Last-resort foreground-lock bypass: hold LAlt around SetForegroundWindow so Windows grants focus
                 if (GetForegroundWindow() != hwnd)
-                    SwitchToThisWindow(hwnd, true);
+                {
+                    keybd_event(0x12, 0x38, 0, GlobalKeyHook.MagicExtraInfo);
+                    try
+                    {
+                        BringWindowToTop(hwnd);
+                        SetForegroundWindow(hwnd);
+                        if (GetForegroundWindow() != hwnd)
+                            SwitchToThisWindow(hwnd, true);
+                    }
+                    finally
+                    {
+                        keybd_event(0x12, 0x38, 0x0002, GlobalKeyHook.MagicExtraInfo);
+                    }
+                }
             }
             finally
             {
@@ -427,6 +499,19 @@ internal sealed class WindowToggler : IDisposable
     {
         GetWindowThreadProcessId(hwnd, out uint pid);
         if (pid == 0) return "";
+        IntPtr hProc = OpenProcess(0x1000 /* PROCESS_QUERY_LIMITED_INFORMATION */, false, pid);
+        if (hProc != IntPtr.Zero)
+        {
+            try
+            {
+                var buf = new char[260];
+                uint len = (uint)buf.Length;
+                if (QueryFullProcessImageName(hProc, 0, buf, ref len) && len > 0)
+                    return Path.GetFileNameWithoutExtension(new string(buf, 0, (int)len));
+            }
+            catch { }
+            finally { CloseHandle(hProc); }
+        }
         try
         {
             using var p = Process.GetProcessById((int)pid);
@@ -435,7 +520,11 @@ internal sealed class WindowToggler : IDisposable
         catch { return ""; }
     }
 
-    public void Dispose() => CancelWait();
+    public void Dispose()
+    {
+        CancelWait();
+        CancelFocusVerify();
+    }
 
     private delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);
 
@@ -465,12 +554,17 @@ internal sealed class WindowToggler : IDisposable
     [DllImport("user32.dll")] private static extern bool SetWindowPlacement(IntPtr hWnd, [In] ref WINDOWPLACEMENT lpwndpl);
     [DllImport("user32.dll")] private static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
     [DllImport("user32.dll")] private static extern IntPtr GetForegroundWindow();
+    [DllImport("user32.dll")] private static extern bool AllowSetForegroundWindow(uint dwProcessId);
     [DllImport("user32.dll")] private static extern bool SetForegroundWindow(IntPtr hWnd);
     [DllImport("user32.dll")] private static extern bool BringWindowToTop(IntPtr hWnd);
+    [DllImport("user32.dll")] private static extern bool SetWindowPos(IntPtr hWnd, IntPtr hWndInsertAfter, int X, int Y, int cx, int cy, uint uFlags);
     [DllImport("user32.dll")] private static extern void SwitchToThisWindow(IntPtr hWnd, bool fAltTab);
     [DllImport("user32.dll")] private static extern void keybd_event(byte bVk, byte bScan, uint dwFlags, UIntPtr dwExtraInfo);
     [DllImport("user32.dll")] private static extern bool AttachThreadInput(uint idAttach, uint idAttachTo, bool fAttach);
     [DllImport("kernel32.dll")] private static extern uint GetCurrentThreadId();
+    [DllImport("kernel32.dll", SetLastError = true)] private static extern IntPtr OpenProcess(uint dwDesiredAccess, bool bInheritHandle, uint dwProcessId);
+    [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)] private static extern bool QueryFullProcessImageName(IntPtr hProcess, uint dwFlags, [Out] char[] lpExeName, ref uint lpdwSize);
+    [DllImport("kernel32.dll", SetLastError = true)] private static extern bool CloseHandle(IntPtr hObject);
     [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId);
     [DllImport("user32.dll")] private static extern bool PostMessage(IntPtr hWnd, uint Msg, nint wParam, nint lParam);
     [DllImport("user32.dll")] private static extern bool GetWindowRect(IntPtr hWnd, out RECT lpRect);
