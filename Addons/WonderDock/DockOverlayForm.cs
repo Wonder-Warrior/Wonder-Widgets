@@ -1222,6 +1222,28 @@ internal sealed unsafe class DockOverlayForm : Form
         return _iconAttr;
     }
 
+    public void ToggleStartMenuFromWinKey()
+    {
+        if (IsDisposed || !IsHandleCreated || !_cfg.UseCustomStartMenu) return;
+        if (_startMenu != null && !_startMenu.IsDisposed)
+        {
+            _startMenu.Close();
+            return;
+        }
+        int ax = Left + Width / 2;
+        int ay = _cfg.Position == "Top"
+            ? Top + (int)_pillBounds.Bottom + 8
+            : Top + (int)_pillBounds.Top;
+        _menuOpen = true;
+        _startMenu = new DockStartMenuForm(_cfg, _tracker, new Point(ax, ay), _onPinApp, onClosed: () =>
+        {
+            _menuOpen = false;
+            _startMenu = null;
+            WakeAnimator();
+        });
+        _startMenu.Show();
+    }
+
     private void ToggleCustomStartMenu(DockItemModel startItem)
     {
         if (_startMenu != null && !_startMenu.IsDisposed)

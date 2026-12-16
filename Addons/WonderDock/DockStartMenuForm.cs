@@ -964,3 +964,71 @@ internal sealed unsafe class DockStartMenuForm : Form
         public override Color SeparatorLight => Color.FromArgb(36, 52, 42);
     }
 }
+
+/// <summary>
+/// Low-level keyboard hook (WH_KEYBOARD_LL) that intercepts standalone VK_LWIN / VK_RWIN
+/// press+release without interfering with Win+E, Win+R, Win+Shift+S, Win+Tab, or any other Win chord.
+/// </summary>
+internal sealed class WinKeyInterceptor : IDisposable
+{
+    private delegate IntPtr LowLevelKeyboardProc(int nCode, IntPtr wParam, IntPtr lParam);
+    private readonly LowLevelKeyboardProc _proc;
+    private readonly Action _onStandaloneWinKey;
+    private IntPtr _hookId;
+    private bool _winDown;
+    private bool _otherKeyPressed;
+
+    private const int WH_KEYBOARD_LL = 13;
+    private const int WM_KEYDOWN = 0x0100;
+    private const int WM_KEYUP = 0x0101;
+    private const int WM_SYSKEYDOWN = 0x0104;
+    private const int VK_LWIN = 0x5B;
+    private const int VK_RWIN = 0x5C;
+
+    public WinKeyInterceptor(Action onStandaloneWinKey)
+    {
+        _onStandaloneWinKey = onStandaloneWinKey;
+        _proc = HookCallback;
+        _hookId = SetWindowsHookExW(WH_KEYBOARD_LL, _proc, IntPtr.Zero, 0);
+    }
+
+    private IntPtr HookCallback(int nCode, IntPtr wParam, IntPtr lParam)
+    {
+        if (nCode >= 0)
+        {
+            int vk = Marshal.ReadInt32(lParam);
+            int msg = wParam.ToInt32();
+            bool isWin = vk == VK_LWIN || vk == VK_RWIN;
+
+            if (isWin && msg == WM_KEYDOWN)
+            {
+                if (!_winDown) { _winDown = true; _otherKeyPressed = false; }
+            }
+            else if (isWin && msg == WM_KEYUP)
+            {
+                bool standalone = _winDown && !_otherKeyPressed;
+                _winDown = false;
+                _otherKeyPressed = false;
+                if (standalone)
+                {
+                    _onStandaloneWinKey();
+                    return (IntPtr)1;
+                }
+            }
+            else if (_winDown && (msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN))
+            {
+                _otherKeyPressed = true;
+            }
+        }
+        return CallNextHookEx(_hookId, nCode, wParam, lParam);
+    }
+
+    public void Dispose()
+    {
+        if (_hookId != IntPtr.Zero) { UnhookWindowsHookEx(_hookId); _hookId = IntPtr.Zero; }
+    }
+
+    [DllImport("user32.dll", SetLastError = true)] private static extern IntPtr SetWindowsHookExW(int idHook, LowLevelKeyboardProc lpfn, IntPtr hMod, uint dwThreadId);
+    [DllImport("user32.dll", SetLastError = true)] private static extern bool UnhookWindowsHookEx(IntPtr hhk);
+    [DllImport("user32.dll")] private static extern IntPtr CallNextHookEx(IntPtr hhk, int nCode, IntPtr wParam, IntPtr lParam);
+}

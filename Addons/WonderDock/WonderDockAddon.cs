@@ -20,6 +20,7 @@ public sealed class WonderDockAddon : IWidgetAddon
     private WonderDockConfig _cfg = DockPresets.All["Wonder Emerald"]();
     private DockWindowTracker? _tracker;
     private DockOverlayForm? _overlay;
+    private WinKeyInterceptor? _winKeyHook;
 
     public void Initialize(IWidgetHost host)
     {
@@ -56,10 +57,21 @@ public sealed class WonderDockAddon : IWidgetAddon
             },
             onOpenSettings: () => _host?.OpenDashboard(Id));
         _overlay.Show();
+        _winKeyHook = new WinKeyInterceptor(() =>
+        {
+            var ov = _overlay;
+            if (ov != null && !ov.IsDisposed && ov.IsHandleCreated)
+                try { ov.BeginInvoke(ov.ToggleStartMenuFromWinKey); } catch { }
+        });
     }
 
     public void Stop()
     {
+        if (_winKeyHook != null)
+        {
+            _winKeyHook.Dispose();
+            _winKeyHook = null;
+        }
         if (_overlay != null)
         {
             var ov = _overlay;
