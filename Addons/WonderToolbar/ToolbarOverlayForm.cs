@@ -977,8 +977,8 @@ internal sealed unsafe class ToolbarOverlayForm : Form
                     list.Add(new ZoneItem
                     {
                         Id = "notifications",
-                        TooltipTitle = dnd ? "Focus Mode (Do Not Disturb On)" : "Focus & Status Hub",
-                        TooltipSub = "Clipboard, DND, System Overview",
+                        TooltipTitle = dnd ? "Notifications (Do Not Disturb On)" : "Notifications",
+                        TooltipSub = "Recent Windows alerts, DND & Clipboard",
                         Width = dnd ? 38f : 26f,
                         OnLeftClick = () => ToggleFlyout(ToolbarFlyoutKind.Notifications, "notifications"),
                         Draw = (gfx, r, _) =>

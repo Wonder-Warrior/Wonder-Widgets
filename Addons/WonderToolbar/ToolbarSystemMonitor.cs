@@ -95,6 +95,7 @@ internal sealed unsafe class ToolbarSystemMonitor : IDisposable
     private long _lastPdhTick;
     private long _lastDriveInfoTick;
 
+    private readonly object _audioLock = new();
     private IMMDeviceEnumerator? _audioEnum;
     private IMMDevice? _audioDev;
     private IAudioEndpointVolume? _audioVol;
@@ -333,6 +334,16 @@ internal sealed unsafe class ToolbarSystemMonitor : IDisposable
         catch { ReleaseAudio(); }
     }
 
+    public void ResetAudioEndpoint()
+    {
+        lock (_audioLock)
+        {
+            ReleaseAudio();
+            _lastAudioInitTick = 0;
+        }
+        SampleVolume();
+    }
+
     private void ReleaseAudio()
     {
         if (_audioVol != null) { try { Marshal.ReleaseComObject(_audioVol); } catch { } _audioVol = null; }
@@ -342,67 +353,82 @@ internal sealed unsafe class ToolbarSystemMonitor : IDisposable
 
     private void SampleVolume()
     {
-        EnsureAudioEndpoint();
-        if (_audioVol == null) return;
-        try
+        lock (_audioLock)
         {
-            if (_audioVol.GetMasterVolumeLevelScalar(out float level) == 0 &&
-                _audioVol.GetMute(out bool muted) == 0)
+            EnsureAudioEndpoint();
+            if (_audioVol == null) return;
+            try
             {
-                Current.VolumePct = Math.Clamp((int)MathF.Round(level * 100f), 0, 100);
-                Current.IsMuted = muted;
+                if (_audioVol.GetMasterVolumeLevelScalar(out float level) == 0 &&
+                    _audioVol.GetMute(out bool muted) == 0)
+                {
+                    Current.VolumePct = Math.Clamp((int)MathF.Round(level * 100f), 0, 100);
+                    Current.IsMuted = muted;
+                }
+                else ReleaseAudio();
             }
-            else ReleaseAudio();
+            catch { ReleaseAudio(); }
         }
-        catch { ReleaseAudio(); }
     }
 
     public void SetVolumePct(int pct)
     {
-        EnsureAudioEndpoint();
-        if (_audioVol == null) return;
-        try
+        lock (_audioLock)
         {
-            int clamped = Math.Clamp(pct, 0, 100);
-            _audioVol.SetMasterVolumeLevelScalar(clamped / 100f, Guid.Empty);
-            if (clamped > 0) _audioVol.SetMute(false, Guid.Empty);
-            Current.VolumePct = clamped;
-            Current.IsMuted = clamped == 0;
+            EnsureAudioEndpoint();
+            if (_audioVol == null) return;
+            try
+            {
+                int clamped = Math.Clamp(pct, 0, 100);
+                Guid ctx = Guid.Empty;
+                _audioVol.SetMasterVolumeLevelScalar(clamped / 100f, in ctx);
+                if (clamped > 0) _audioVol.SetMute(false, in ctx);
+                Current.VolumePct = clamped;
+                Current.IsMuted = clamped == 0;
+            }
+            catch { ReleaseAudio(); }
         }
-        catch { ReleaseAudio(); }
     }
 
     public void AdjustVolume(int deltaPct)
     {
-        EnsureAudioEndpoint();
-        if (_audioVol == null) return;
-        try
+        lock (_audioLock)
         {
-            if (_audioVol.GetMasterVolumeLevelScalar(out float cur) == 0)
+            EnsureAudioEndpoint();
+            if (_audioVol == null) return;
+            try
             {
-                float next = Math.Clamp(cur + deltaPct / 100f, 0f, 1f);
-                _audioVol.SetMasterVolumeLevelScalar(next, Guid.Empty);
-                if (next > 0.01f) _audioVol.SetMute(false, Guid.Empty);
-                Current.VolumePct = Math.Clamp((int)MathF.Round(next * 100f), 0, 100);
-                Current.IsMuted = false;
+                if (_audioVol.GetMasterVolumeLevelScalar(out float cur) == 0)
+                {
+                    float next = Math.Clamp(cur + deltaPct / 100f, 0f, 1f);
+                    Guid ctx = Guid.Empty;
+                    _audioVol.SetMasterVolumeLevelScalar(next, in ctx);
+                    if (next > 0.01f) _audioVol.SetMute(false, in ctx);
+                    Current.VolumePct = Math.Clamp((int)MathF.Round(next * 100f), 0, 100);
+                    Current.IsMuted = false;
+                }
             }
+            catch { ReleaseAudio(); }
         }
-        catch { ReleaseAudio(); }
     }
 
     public void ToggleMute()
     {
-        EnsureAudioEndpoint();
-        if (_audioVol == null) return;
-        try
+        lock (_audioLock)
         {
-            if (_audioVol.GetMute(out bool muted) == 0)
+            EnsureAudioEndpoint();
+            if (_audioVol == null) return;
+            try
             {
-                _audioVol.SetMute(!muted, Guid.Empty);
-                Current.IsMuted = !muted;
+                if (_audioVol.GetMute(out bool muted) == 0)
+                {
+                    Guid ctx = Guid.Empty;
+                    _audioVol.SetMute(!muted, in ctx);
+                    Current.IsMuted = !muted;
+                }
             }
+            catch { ReleaseAudio(); }
         }
-        catch { ReleaseAudio(); }
     }
 
     private void SampleActiveApp()
@@ -967,15 +993,15 @@ internal sealed unsafe class ToolbarSystemMonitor : IDisposable
         [PreserveSig] int RegisterControlChangeNotify(IntPtr pNotify);
         [PreserveSig] int UnregisterControlChangeNotify(IntPtr pNotify);
         [PreserveSig] int GetChannelCount(out uint pnChannelCount);
-        [PreserveSig] int SetMasterVolumeLevel(float fLevelDB, Guid pguidEventContext);
-        [PreserveSig] int SetMasterVolumeLevelScalar(float fLevel, Guid pguidEventContext);
+        [PreserveSig] int SetMasterVolumeLevel(float fLevelDB, in Guid pguidEventContext);
+        [PreserveSig] int SetMasterVolumeLevelScalar(float fLevel, in Guid pguidEventContext);
         [PreserveSig] int GetMasterVolumeLevel(out float pfLevelDB);
         [PreserveSig] int GetMasterVolumeLevelScalar(out float pfLevel);
-        [PreserveSig] int SetChannelVolumeLevel(uint nChannel, float fLevelDB, Guid pguidEventContext);
-        [PreserveSig] int SetChannelVolumeLevelScalar(uint nChannel, float fLevel, Guid pguidEventContext);
+        [PreserveSig] int SetChannelVolumeLevel(uint nChannel, float fLevelDB, in Guid pguidEventContext);
+        [PreserveSig] int SetChannelVolumeLevelScalar(uint nChannel, float fLevel, in Guid pguidEventContext);
         [PreserveSig] int GetChannelVolumeLevel(uint nChannel, out float pfLevelDB);
         [PreserveSig] int GetChannelVolumeLevelScalar(uint nChannel, out float pfLevel);
-        [PreserveSig] int SetMute([MarshalAs(UnmanagedType.Bool)] bool bMute, Guid pguidEventContext);
+        [PreserveSig] int SetMute([MarshalAs(UnmanagedType.Bool)] bool bMute, in Guid pguidEventContext);
         [PreserveSig] int GetMute([MarshalAs(UnmanagedType.Bool)] out bool pbMute);
     }
 
