@@ -81,6 +81,7 @@ internal sealed unsafe class DockStartMenuForm : Form
 
     private readonly ManualResetEventSlim _animWake = new(true);
     private readonly CancellationTokenSource _animCts = new();
+    private bool _disposed;
     private Thread? _vsyncThread;
     private int _frameQueued;
     private long _lastFrameTs = Stopwatch.GetTimestamp();
@@ -898,10 +899,11 @@ internal sealed unsafe class DockStartMenuForm : Form
 
     protected override void Dispose(bool disposing)
     {
-        if (disposing)
+        if (disposing && !_disposed)
         {
-            _animCts.Cancel();
-            _animWake.Set();
+            _disposed = true;
+            try { _animCts.Cancel(); } catch { }
+            try { _animWake.Set(); } catch { }
             try { _vsyncThread?.Join(120); } catch { }
             _animCts.Dispose();
             _animWake.Dispose();

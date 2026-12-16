@@ -37,6 +37,7 @@ internal sealed unsafe class DockOverlayForm : Form
     // VSync animation thread (0% CPU when idle via ManualResetEventSlim, monitor refresh rate when active)
     private readonly ManualResetEventSlim _animWake = new(false);
     private readonly CancellationTokenSource _animCts = new();
+    private bool _disposed;
     private Thread? _vsyncThread;
     private int _frameQueued;
 
@@ -1365,12 +1366,13 @@ internal sealed unsafe class DockOverlayForm : Form
 
     protected override void Dispose(bool disposing)
     {
-        if (disposing)
+        if (disposing && !_disposed)
         {
+            _disposed = true;
             _idleTimer.Stop();
             _idleTimer.Dispose();
-            _animCts.Cancel();
-            _animWake.Set();
+            try { _animCts.Cancel(); } catch { }
+            try { _animWake.Set(); } catch { }
             try { _vsyncThread?.Join(150); } catch { }
             _animCts.Dispose();
             _animWake.Dispose();
