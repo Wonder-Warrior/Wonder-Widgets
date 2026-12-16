@@ -62,14 +62,17 @@ $hostBin = Join-Path $Root "WonderWidgets.Host\bin\Release\net11.0-windows"
 $addonsDir = Join-Path $hostBin "Addons"
 New-Item -ItemType Directory -Force -Path $addonsDir | Out-Null
 
-# 3. Build & pack all 6 addons
+# 3. Build & pack all 9 addons
 $addons = @(
-    @{ Proj = "Addons\WonderClock\WonderClock.csproj";           Dll = "WonderClock.dll";      Wwa = "Clock.wwa";      Id = "wonder-clock";      Name = "Clock";             Desc = "Customizable desktop clock with curated presets and Google Fonts." },
-    @{ Proj = "Addons\WonderSpotify\WonderSpotify.csproj";       Dll = "WonderSpotify.dll";    Wwa = "Music.wwa";      Id = "wonder-spotify";    Name = "Music & Equalizer"; Desc = "Desktop music player & real-time audio spectrum equalizer with beat effects." },
-    @{ Proj = "Addons\WonderLyrics\WonderLyrics.csproj";         Dll = "WonderLyrics.dll";     Wwa = "Lyrics.wwa";     Id = "wonder-lyrics";     Name = "Lyrics";            Desc = "Live synced lyrics with Floating Lyrics, AI word focus, and per-song offsets." },
-    @{ Proj = "Addons\WonderStreamDeck\WonderStreamDeck.csproj"; Dll = "WonderStreamDeck.dll"; Wwa = "StreamDeck.wwa"; Id = "wonder-streamdeck"; Name = "Stream Deck";       Desc = "Custom keyboard & mouse macro deck with smart app toggling and notifications." },
-    @{ Proj = "Addons\WonderGameMode\WonderGameMode.csproj";     Dll = "WonderGameMode.dll";   Wwa = "GameMode.wwa";   Id = "wonder-gamemode";   Name = "Game Mode";         Desc = "Universal Game Mode that pauses selected widgets while gaming." },
-    @{ Proj = "Addons\WonderDiscordRpc\WonderDiscordRpc.csproj"; Dll = "WonderDiscordRpc.dll"; Wwa = "DiscordRPC.wwa"; Id = "wonder-discordrpc"; Name = "Discord RPC";       Desc = "Customizable Discord Rich Presence status changer with live preview." }
+    @{ Proj = "Addons\WonderClock\WonderClock.csproj";           Dll = "WonderClock.dll";      Wwa = "Clock.wwa";        Id = "wonder-clock";      Name = "Clock";             Desc = "Customizable desktop clock with curated presets and Google Fonts." },
+    @{ Proj = "Addons\WonderSpotify\WonderSpotify.csproj";       Dll = "WonderSpotify.dll";    Wwa = "Music.wwa";        Id = "wonder-spotify";    Name = "Music & Equalizer"; Desc = "Desktop music player & real-time audio spectrum equalizer with beat effects." },
+    @{ Proj = "Addons\WonderLyrics\WonderLyrics.csproj";         Dll = "WonderLyrics.dll";     Wwa = "Lyrics.wwa";       Id = "wonder-lyrics";     Name = "Lyrics";            Desc = "Live synced lyrics with Floating Lyrics, AI word focus, and per-song offsets." },
+    @{ Proj = "Addons\WonderStreamDeck\WonderStreamDeck.csproj"; Dll = "WonderStreamDeck.dll"; Wwa = "StreamDeck.wwa";   Id = "wonder-streamdeck"; Name = "Stream Deck";       Desc = "Custom keyboard & mouse macro deck with smart app toggling and notifications." },
+    @{ Proj = "Addons\WonderGameMode\WonderGameMode.csproj";     Dll = "WonderGameMode.dll";   Wwa = "GameMode.wwa";     Id = "wonder-gamemode";   Name = "Game Mode";         Desc = "Universal Game Mode that pauses selected widgets while gaming." },
+    @{ Proj = "Addons\WonderDiscordRpc\WonderDiscordRpc.csproj"; Dll = "WonderDiscordRpc.dll"; Wwa = "DiscordRPC.wwa";   Id = "wonder-discordrpc"; Name = "Discord RPC";       Desc = "Customizable Discord Rich Presence status changer with live preview." },
+    @{ Proj = "Addons\WonderWallpaper\WonderWallpaper.csproj";   Dll = "WonderWallpaper.dll";  Wwa = "Wallpaper.wwa";    Id = "wonder-wallpaper";  Name = "Live Wallpaper";    Desc = "Lightweight hardware-accelerated video desktop wallpaper that pauses when covered." },
+    @{ Proj = "Addons\WonderDock\WonderDock.csproj";             Dll = "WonderDock.dll";       Wwa = "Dock.wwa";         Id = "wonder-dock";       Name = "Dock";              Desc = "Seelen-inspired floating glass dock with macOS wave magnification and auto-hide." },
+    @{ Proj = "Addons\WonderToolbar\WonderToolbar.csproj";       Dll = "WonderToolbar.dll";    Wwa = "FancyToolbar.wwa"; Id = "wonder-toolbar";    Name = "Fancy Toolbar";     Desc = "Seelen-inspired 3-zone status bar with zero-WMI telemetry, scroll volume, and power menu." }
 )
 
 # Remove legacy standalone Equalizer.wwa if present
@@ -161,7 +164,7 @@ if ($Publish) {
     git push origin "v$newVersion" --force
 
     $relNotes = if ([string]::IsNullOrWhiteSpace($Notes)) {
-        "Wonder Widgets v$newVersion - includes Windows Installer (.exe) and Portable (.zip) bundles with all 7 addons."
+        "Wonder Widgets v$newVersion - includes Windows Installer (.exe) and Portable (.zip) bundles with all 9 addons."
     } else { $Notes }
 
     gh release create "v$newVersion" $setupExe $portableZip --title "Wonder Widgets v$newVersion" --notes $relNotes

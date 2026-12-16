@@ -1,0 +1,146 @@
+using System.Text.Json;
+
+namespace WonderDockAddon;
+
+public sealed class DockPinnedApp
+{
+    public string Name { get; set; } = "";
+    public string TargetPath { get; set; } = "";      // .exe, .lnk, or shell:AppsFolder\...
+    public string ProcessName { get; set; } = "";     // exe name without .exe for running-window matching
+    public string Arguments { get; set; } = "";
+    public string IconPath { get; set; } = "";        // optional custom .ico/.png/.exe path
+}
+
+public sealed class WonderDockConfig
+{
+    public string PresetName { get; set; } = "Seelen Glass";
+
+    // Layout & Placement (mirrors Seelen UI Weg settings)
+    public string Position { get; set; } = "Bottom";       // Bottom | Top | Left | Right
+    public string DockMode { get; set; } = "Floating Pill"; // Floating Pill | Full Width
+    public string HideMode { get; set; } = "OnOverlap";    // Never | OnOverlap | Always
+    public int DelayToShowMs { get; set; } = 60;
+    public int DelayToHideMs { get; set; } = 750;
+    public bool HideWindowsTaskbar { get; set; } = false;
+
+    // Sizing & Spacing
+    public int IconSize { get; set; } = 48;                // 28..68 px
+    public int ZoomSize { get; set; } = 74;                // 44..108 px (macOS pop-up peak size)
+    public float WaveRadius { get; set; } = 2.4f;          // 1.2..4.0 neighboring icons affected
+    public int PopLiftPx { get; set; } = 14;               // 0..32 px upward macOS icon pop-up lift
+    public bool EnableMagnification { get; set; } = true;
+    public bool EnableLaunchBounce { get; set; } = true;
+    public int ItemSpacing { get; set; } = 8;              // 2..20 px
+    public int Padding { get; set; } = 9;                  // 4..20 px
+    public int EdgeMargin { get; set; } = 10;              // 0..32 px
+    public int CornerRadius { get; set; } = 20;            // 0..36 px
+
+    // Features & Indicators
+    public bool ShowStartButton { get; set; } = true;
+    public bool ShowRunningApps { get; set; } = true;
+    public bool ShowTooltips { get; set; } = true;
+    public bool ShowRunningDots { get; set; } = true;
+    public bool ShowInstanceCounter { get; set; } = true;
+    public bool SeparateRunningApps { get; set; } = true;
+    public bool MiddleClickNewInstance { get; set; } = true;
+
+    // Appearance & Icon Filter
+    public string BgColor { get; set; } = "121418";
+    public int BgOpacity { get; set; } = 205;              // 40..250
+    public string BorderColor { get; set; } = "3A4250";
+    public int BorderOpacity { get; set; } = 120;
+    public string AccentColor { get; set; } = "3BFF53";
+    public string IndicatorColor { get; set; } = "FFFFFF";
+    public string IconFilter { get; set; } = "Normal";     // Normal | Monochrome | Accent Tint
+    public int IconBrightness { get; set; } = 100;         // 60..130 %
+
+    // Pinned Applications
+    public bool ImportedTaskbarPins { get; set; } = false;
+    public List<DockPinnedApp> PinnedApps { get; set; } = [];
+
+    public WonderDockConfig Clone() =>
+        JsonSerializer.Deserialize<WonderDockConfig>(JsonSerializer.Serialize(this))!;
+}
+
+internal enum DockEntryKind { StartButton, Separator, PinnedApp, RunningApp }
+
+internal sealed class DockItemModel
+{
+    public string Key { get; set; } = "";
+    public DockEntryKind Kind { get; set; }
+    public string DisplayName { get; set; } = "";
+    public string ProcessName { get; set; } = "";
+    public string LaunchPath { get; set; } = "";
+    public string LaunchArgs { get; set; } = "";
+    public string IconPath { get; set; } = "";
+    public bool IsPinned { get; set; }
+    public bool IsRunning { get; set; }
+    public bool IsFocused { get; set; }
+    public int WindowCount { get; set; }
+    public List<IntPtr> Windows { get; } = [];
+    public IntPtr PrimaryHwnd => Windows.Count > 0 ? Windows[0] : IntPtr.Zero;
+
+    // Per-item spring animation state (updated at 60 FPS only during interaction/bounce)
+    public float CurrentSize;
+    public float CurrentLift;
+    public float BouncePhase; // > 0 when playing macOS launch bounce
+    public float HoverGlow;
+    public System.Drawing.RectangleF LastHitRect;
+}
+
+internal static class DockPresets
+{
+    public static readonly Dictionary<string, Func<WonderDockConfig>> All = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ["Seelen Glass"] = () => new WonderDockConfig
+        {
+            PresetName = "Seelen Glass",
+            Position = "Bottom", DockMode = "Floating Pill", HideMode = "OnOverlap",
+            IconSize = 48, ZoomSize = 74, WaveRadius = 2.4f, PopLiftPx = 14,
+            EnableMagnification = true, EnableLaunchBounce = true,
+            ItemSpacing = 8, Padding = 9, EdgeMargin = 10, CornerRadius = 20,
+            BgColor = "121418", BgOpacity = 205, BorderColor = "424A58", BorderOpacity = 125,
+            AccentColor = "3BFF53", IndicatorColor = "FFFFFF", IconFilter = "Normal", IconBrightness = 100
+        },
+        ["macOS Frosted"] = () => new WonderDockConfig
+        {
+            PresetName = "macOS Frosted",
+            Position = "Bottom", DockMode = "Floating Pill", HideMode = "OnOverlap",
+            IconSize = 48, ZoomSize = 82, WaveRadius = 2.6f, PopLiftPx = 18,
+            EnableMagnification = true, EnableLaunchBounce = true,
+            ItemSpacing = 7, Padding = 8, EdgeMargin = 8, CornerRadius = 22,
+            BgColor = "1E2128", BgOpacity = 185, BorderColor = "FFFFFF", BorderOpacity = 65,
+            AccentColor = "60A5FA", IndicatorColor = "E2E8F0", IconFilter = "Normal", IconBrightness = 100
+        },
+        ["Seelen Minimal Mono"] = () => new WonderDockConfig
+        {
+            PresetName = "Seelen Minimal Mono",
+            Position = "Bottom", DockMode = "Floating Pill", HideMode = "Always",
+            IconSize = 46, ZoomSize = 70, WaveRadius = 2.2f, PopLiftPx = 12,
+            EnableMagnification = true, EnableLaunchBounce = true,
+            ItemSpacing = 8, Padding = 8, EdgeMargin = 8, CornerRadius = 18,
+            BgColor = "0B0C0E", BgOpacity = 215, BorderColor = "2E343D", BorderOpacity = 110,
+            AccentColor = "FFFFFF", IndicatorColor = "FFFFFF", IconFilter = "Monochrome", IconBrightness = 95
+        },
+        ["Wonder Emerald"] = () => new WonderDockConfig
+        {
+            PresetName = "Wonder Emerald",
+            Position = "Bottom", DockMode = "Floating Pill", HideMode = "OnOverlap",
+            IconSize = 48, ZoomSize = 76, WaveRadius = 2.5f, PopLiftPx = 15,
+            EnableMagnification = true, EnableLaunchBounce = true,
+            ItemSpacing = 8, Padding = 9, EdgeMargin = 10, CornerRadius = 20,
+            BgColor = "090E0B", BgOpacity = 220, BorderColor = "3BFF53", BorderOpacity = 95,
+            AccentColor = "3BFF53", IndicatorColor = "3BFF53", IconFilter = "Normal", IconBrightness = 100
+        },
+        ["Full Width Taskbar"] = () => new WonderDockConfig
+        {
+            PresetName = "Full Width Taskbar",
+            Position = "Bottom", DockMode = "Full Width", HideMode = "Never",
+            IconSize = 40, ZoomSize = 56, WaveRadius = 2.0f, PopLiftPx = 8,
+            EnableMagnification = true, EnableLaunchBounce = true,
+            ItemSpacing = 6, Padding = 6, EdgeMargin = 0, CornerRadius = 0,
+            BgColor = "101216", BgOpacity = 225, BorderColor = "2A303B", BorderOpacity = 120,
+            AccentColor = "3BFF53", IndicatorColor = "3BFF53", IconFilter = "Normal", IconBrightness = 100
+        }
+    };
+}

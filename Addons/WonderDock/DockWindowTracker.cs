@@ -1,0 +1,714 @@
+using System.Diagnostics;
+using System.Drawing;
+using System.Drawing.Imaging;
+using System.Runtime.InteropServices;
+using System.Text;
+
+namespace WonderDockAddon;
+
+/// <summary>
+/// Tracks live Windows top-level applications, imports Windows pinned taskbar apps,
+/// extracts and caches crisp application icons, activates/minimizes/cycles windows,
+/// and optionally hides/restores the native Windows taskbar cleanly.
+/// </summary>
+internal sealed class DockWindowTracker : IDisposable
+{
+    private readonly Dictionary<string, Bitmap> _iconCache = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<uint, string> _pidPathCache = new();
+    private bool _taskbarHiddenByUs;
+    private readonly Dictionary<string, int> _cycleIndex = new(StringComparer.OrdinalIgnoreCase);
+
+    private static readonly HashSet<string> IgnoredClasses = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "Progman", "WorkerW", "Shell_TrayWnd", "Shell_SecondaryTrayWnd",
+        "Windows.UI.Core.CoreWindow", "DV2ControlHost", "MsgrIMEWindowClass",
+        "SysShadow", "Button", "NotifyIconOverflowWindow", "TopLevelWindowForOverflowXamlIsland",
+        "ForegroundStaging", "ApplicationManager_DesktopShellWindow", "MultitaskingViewFrame",
+        "Xaml_WindowedPopupClass", "EdgeUiInputTopWndClass"
+    };
+
+    private static readonly HashSet<string> IgnoredProcesses = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "TextInputHost", "SearchHost", "StartMenuExperienceHost", "ShellExperienceHost",
+        "LockApp", "ApplicationFrameHost", "SystemSettings", "ScreenClippingHost",
+        "seelen-ui", "WonderWidgets"
+    };
+
+    /// <summary>Imports the user's current Windows Taskbar pinned shortcuts on first run.</summary>
+    public static List<DockPinnedApp> ImportWindowsTaskbarPins()
+    {
+        var result = new List<DockPinnedApp>();
+        try
+        {
+            string pinnedDir = Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
+                @"Microsoft\Internet Explorer\Quick Launch\User Pinned\TaskBar");
+
+            if (Directory.Exists(pinnedDir))
+            {
+                foreach (var lnk in Directory.GetFiles(pinnedDir, "*.lnk").OrderBy(f => f, StringComparer.OrdinalIgnoreCase))
+                {
+                    string name = Path.GetFileNameWithoutExtension(lnk);
+                    string resolved = ResolveShortcutTarget(lnk);
+                    string proc = !string.IsNullOrWhiteSpace(resolved)
+                        ? Path.GetFileNameWithoutExtension(resolved)
+                        : GuessProcessName(name);
+
+                    result.Add(new DockPinnedApp
+                    {
+                        Name = name,
+                        TargetPath = lnk,
+                        ProcessName = proc,
+                        IconPath = !string.IsNullOrWhiteSpace(resolved) && File.Exists(resolved) ? resolved : lnk
+                    });
+                }
+            }
+        }
+        catch { }
+
+        if (result.Count == 0)
+        {
+            result.Add(new DockPinnedApp
+            {
+                Name = "File Explorer",
+                TargetPath = "explorer.exe",
+                ProcessName = "explorer",
+                IconPath = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "explorer.exe")
+            });
+        }
+
+        return result;
+    }
+
+    private static string GuessProcessName(string displayName)
+    {
+        string lower = displayName.Trim().ToLowerInvariant();
+        if (lower.Contains("explorer")) return "explorer";
+        if (lower.Contains("chrome")) return "chrome";
+        if (lower.Contains("edge")) return "msedge";
+        if (lower.Contains("firefox")) return "firefox";
+        if (lower.Contains("visual studio code") || lower == "vs code") return "Code";
+        if (lower.Contains("spotify")) return "Spotify";
+        if (lower.Contains("discord")) return "Discord";
+        if (lower.Contains("terminal")) return "WindowsTerminal";
+        return displayName.Replace(" ", "");
+    }
+
+    /// <summary>Lightweight ShellLink (.lnk) target resolver via COM IShellLinkW (zero external references).</summary>
+    public static string ResolveShortcutTarget(string lnkPath)
+    {
+        if (!File.Exists(lnkPath)) return "";
+        IShellLinkW? link = null;
+        try
+        {
+            link = (IShellLinkW)new ShellLinkCom();
+            if (link is IPersistFile pf)
+            {
+                pf.Load(lnkPath, 0);
+                var sb = new StringBuilder(520);
+                var data = new WIN32_FIND_DATAW();
+                link.GetPath(sb, sb.Capacity, ref data, 0);
+                string target = sb.ToString().Trim();
+                if (!string.IsNullOrEmpty(target))
+                    return Environment.ExpandEnvironmentVariables(target);
+            }
+        }
+        catch { }
+        finally
+        {
+            if (link != null) try { Marshal.ReleaseComObject(link); } catch { }
+        }
+        return "";
+    }
+
+    public sealed record RunningWindowInfo(IntPtr Hwnd, uint Pid, string ProcessName, string ExePath, string Title, bool IsFocused, bool IsMinimized);
+
+    public List<RunningWindowInfo> SnapshotRunningWindows(IntPtr ignoreSelfHwnd)
+    {
+        var list = new List<RunningWindowInfo>(16);
+        IntPtr fg = GetForegroundWindow();
+        var seenPids = new HashSet<uint>();
+
+        EnumWindows((hwnd, _) =>
+        {
+            if (hwnd == ignoreSelfHwnd || !IsWindowVisible(hwnd)) return true;
+
+            long ex = GetWindowLongPtr(hwnd, GWL_EXSTYLE).ToInt64();
+            if ((ex & WS_EX_TOOLWINDOW) != 0) return true;
+            if ((ex & WS_EX_APPWINDOW) == 0 && GetWindow(hwnd, GW_OWNER) != IntPtr.Zero) return true;
+
+            bool iconic = IsIconic(hwnd);
+            if (!iconic && IsCloaked(hwnd)) return true;
+
+            string cls = GetClassNameStr(hwnd);
+            if (IgnoredClasses.Contains(cls)) return true;
+
+            string title = GetWindowTitleStr(hwnd);
+            if (string.IsNullOrWhiteSpace(title)) return true;
+
+            GetWindowThreadProcessId(hwnd, out uint pid);
+            if (pid == 0) return true;
+
+            // Handle UWP ApplicationFrameHost -> resolve real hosted app PID
+            string exePath = QueryProcessPathCached(pid);
+            string procName = string.IsNullOrEmpty(exePath) ? "" : Path.GetFileNameWithoutExtension(exePath);
+
+            if (procName.Equals("ApplicationFrameHost", StringComparison.OrdinalIgnoreCase))
+            {
+                uint realPid = FindHostedUwpPid(hwnd, pid);
+                if (realPid != 0)
+                {
+                    pid = realPid;
+                    exePath = QueryProcessPathCached(pid);
+                    procName = string.IsNullOrEmpty(exePath) ? "" : Path.GetFileNameWithoutExtension(exePath);
+                }
+            }
+
+            if (string.IsNullOrEmpty(procName) || IgnoredProcesses.Contains(procName))
+            {
+                // Allow WonderWidgets Dashboard window itself to appear on dock, just not desktop widget overlays
+                if (!(procName.Equals("WonderWidgets", StringComparison.OrdinalIgnoreCase) && title.Equals("Wonder Widgets", StringComparison.Ordinal)))
+                    return true;
+            }
+
+            // Skip tiny phantom helper windows (unless minimized)
+            if (!iconic && GetWindowRect(hwnd, out var rc))
+            {
+                if ((rc.Right - rc.Left) < 80 || (rc.Bottom - rc.Top) < 50) return true;
+            }
+
+            seenPids.Add(pid);
+            list.Add(new RunningWindowInfo(hwnd, pid, procName, exePath, title, hwnd == fg, iconic));
+            return true;
+        }, IntPtr.Zero);
+
+        // Prune dead PIDs from cache periodically
+        if (_pidPathCache.Count > 64)
+        {
+            foreach (var k in _pidPathCache.Keys.Where(k => !seenPids.Contains(k)).ToList())
+                _pidPathCache.Remove(k);
+        }
+
+        return list;
+    }
+
+    private static uint FindHostedUwpPid(IntPtr frameHwnd, uint hostPid)
+    {
+        uint found = 0;
+        EnumChildWindows(frameHwnd, (child, _) =>
+        {
+            GetWindowThreadProcessId(child, out uint cpid);
+            if (cpid != 0 && cpid != hostPid)
+            {
+                found = cpid;
+                return false;
+            }
+            return true;
+        }, IntPtr.Zero);
+        return found;
+    }
+
+    public bool IsAnyWindowOverlappingEdge(IntPtr ignoreSelfHwnd, Rectangle edgeBand)
+    {
+        bool overlaps = false;
+        EnumWindows((hwnd, _) =>
+        {
+            if (hwnd == ignoreSelfHwnd || !IsWindowVisible(hwnd) || IsIconic(hwnd) || IsCloaked(hwnd)) return true;
+            long ex = GetWindowLongPtr(hwnd, GWL_EXSTYLE).ToInt64();
+            if ((ex & (WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE)) != 0) return true;
+
+            string cls = GetClassNameStr(hwnd);
+            if (IgnoredClasses.Contains(cls)) return true;
+
+            GetWindowThreadProcessId(hwnd, out uint pid);
+            string exePath = pid != 0 ? QueryProcessPathCached(pid) : "";
+            string proc = string.IsNullOrEmpty(exePath) ? "" : Path.GetFileNameWithoutExtension(exePath);
+            if (proc.Equals("WonderWidgets", StringComparison.OrdinalIgnoreCase))
+            {
+                string title = GetWindowTitleStr(hwnd);
+                if (!title.Equals("Wonder Widgets", StringComparison.Ordinal)) return true;
+            }
+
+            if (DwmGetWindowAttribute(hwnd, DWMWA_EXTENDED_FRAME_BOUNDS, out RECT rc, Marshal.SizeOf<RECT>()) != 0)
+            {
+                if (!GetWindowRect(hwnd, out rc)) return true;
+            }
+
+            var wr = Rectangle.FromLTRB(rc.Left, rc.Top, rc.Right, rc.Bottom);
+            if (wr.Width < 120 || wr.Height < 80) return true;
+            if (wr.IntersectsWith(edgeBand))
+            {
+                overlaps = true;
+                return false;
+            }
+            return true;
+        }, IntPtr.Zero);
+        return overlaps;
+    }
+
+    public Bitmap GetOrExtractIcon(string cacheKey, string? filePath, IntPtr hwnd, string fallbackLabel)
+    {
+        if (_iconCache.TryGetValue(cacheKey, out var cached))
+            return cached;
+
+        if (_iconCache.Count >= 96)
+        {
+            foreach (var b in _iconCache.Values) b.Dispose();
+            _iconCache.Clear();
+        }
+
+        Bitmap? bmp = null;
+
+        // 1. Custom PNG/ICO file
+        if (!string.IsNullOrWhiteSpace(filePath) && File.Exists(filePath) &&
+            filePath.EndsWith(".png", StringComparison.OrdinalIgnoreCase))
+        {
+            try
+            {
+                using var raw = new Bitmap(filePath);
+                bmp = ResizeToIconBitmap(raw, 96);
+            }
+            catch { }
+        }
+
+        // 2. Shell Jumbo/Extra-Large icon from exe or .lnk (gives crisp 48-256px Windows icons!)
+        if (bmp == null && !string.IsNullOrWhiteSpace(filePath))
+        {
+            string resolved = filePath.EndsWith(".lnk", StringComparison.OrdinalIgnoreCase)
+                ? ResolveShortcutTarget(filePath) : filePath;
+
+            if (!string.IsNullOrWhiteSpace(resolved) && File.Exists(resolved))
+                bmp = ExtractShellIcon(resolved);
+            if (bmp == null && File.Exists(filePath))
+                bmp = ExtractShellIcon(filePath);
+        }
+
+        // 3. Live window icon handle (WM_GETICON / GCLP_HICON)
+        if (bmp == null && hwnd != IntPtr.Zero && IsWindow(hwnd))
+            bmp = ExtractWindowIcon(hwnd);
+
+        // 4. Clean monogram fallback badge
+        bmp ??= CreateFallbackMonogram(fallbackLabel);
+
+        _iconCache[cacheKey] = bmp;
+        return bmp;
+    }
+
+    public void InvalidateIconCache()
+    {
+        foreach (var b in _iconCache.Values) b.Dispose();
+        _iconCache.Clear();
+    }
+
+    private static Bitmap? ExtractShellIcon(string path)
+    {
+        // Try SHGetFileInfo -> SHIL_EXTRALARGE (48px) or SHIL_JUMBO (256px via IImageList) first, fallback to ExtractAssociatedIcon
+        try
+        {
+            var shfi = new SHFILEINFOW();
+            IntPtr res = SHGetFileInfoW(path, 0, ref shfi, (uint)Marshal.SizeOf<SHFILEINFOW>(), SHGFI_SYSICONINDEX);
+            if (res != IntPtr.Zero && shfi.iIcon >= 0)
+            {
+                // SHIL_JUMBO = 4 (256x256), SHIL_EXTRALARGE = 2 (48x48)
+                foreach (int shil in new[] { 4, 2 })
+                {
+                    Guid iid = new("46EB5926-582E-4017-9FDF-E8998DAA0950");
+                    if (SHGetImageList(shil, ref iid, out IImageList? imgList) == 0 && imgList != null)
+                    {
+                        IntPtr hIcon = IntPtr.Zero;
+                        try
+                        {
+                            if (imgList.GetIcon(shfi.iIcon, 0x00000001 /* ILD_TRANSPARENT */, out hIcon) == 0 && hIcon != IntPtr.Zero)
+                            {
+                                using var ico = Icon.FromHandle(hIcon);
+                                using var raw = ico.ToBitmap();
+                                // Check if Jumbo icon is actually a tiny icon stuck in top-left of 256x256 canvas
+                                if (shil == 4 && IsTinyCornerIcon(raw))
+                                    continue;
+                                return ResizeToIconBitmap(raw, 96);
+                            }
+                        }
+                        finally
+                        {
+                            if (hIcon != IntPtr.Zero) DestroyIcon(hIcon);
+                            Marshal.ReleaseComObject(imgList);
+                        }
+                    }
+                }
+            }
+        }
+        catch { }
+
+        try
+        {
+            using var ico = Icon.ExtractAssociatedIcon(path);
+            if (ico != null)
+            {
+                using var raw = ico.ToBitmap();
+                return ResizeToIconBitmap(raw, 96);
+            }
+        }
+        catch { }
+        return null;
+    }
+
+    private static bool IsTinyCornerIcon(Bitmap bmp)
+    {
+        if (bmp.Width < 128 || bmp.Height < 128) return false;
+        // Sample center and lower-right quadrant; if completely transparent, it's an old 32/48px icon in a 256px frame
+        int w = bmp.Width, h = bmp.Height;
+        for (int y = h / 2; y < h - 16; y += 16)
+        {
+            for (int x = w / 2; x < w - 16; x += 16)
+            {
+                if (bmp.GetPixel(x, y).A > 15)
+                    return false;
+            }
+        }
+        return true;
+    }
+
+    private static Bitmap? ExtractWindowIcon(IntPtr hwnd)
+    {
+        IntPtr hIcon = IntPtr.Zero;
+        SendMessageTimeout(hwnd, WM_GETICON, (IntPtr)2 /* ICON_BIG2 */, IntPtr.Zero, 0x0002, 120, out hIcon);
+        if (hIcon == IntPtr.Zero)
+            SendMessageTimeout(hwnd, WM_GETICON, (IntPtr)1 /* ICON_BIG */, IntPtr.Zero, 0x0002, 120, out hIcon);
+        if (hIcon == IntPtr.Zero)
+            hIcon = GetClassLongPtr(hwnd, GCLP_HICON);
+        if (hIcon == IntPtr.Zero)
+            SendMessageTimeout(hwnd, WM_GETICON, IntPtr.Zero /* ICON_SMALL */, IntPtr.Zero, 0x0002, 120, out hIcon);
+        if (hIcon == IntPtr.Zero) return null;
+
+        try
+        {
+            using var ico = Icon.FromHandle(hIcon);
+            using var raw = ico.ToBitmap();
+            return ResizeToIconBitmap(raw, 96);
+        }
+        catch { return null; }
+    }
+
+    private static Bitmap ResizeToIconBitmap(Bitmap src, int size)
+    {
+        var dst = new Bitmap(size, size, PixelFormat.Format32bppPArgb);
+        using var g = Graphics.FromImage(dst);
+        g.Clear(Color.Transparent);
+        g.InterpolationMode = System.Drawing.Drawing2D.InterpolationMode.HighQualityBicubic;
+        g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+        g.PixelOffsetMode = System.Drawing.Drawing2D.PixelOffsetMode.HighQuality;
+        g.DrawImage(src, 0, 0, size, size);
+        return dst;
+    }
+
+    private static Bitmap CreateFallbackMonogram(string label)
+    {
+        var bmp = new Bitmap(96, 96, PixelFormat.Format32bppPArgb);
+        using var g = Graphics.FromImage(bmp);
+        g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+        using var path = WonderWidgets.SDK.WonderTheme.RoundRect(new RectangleF(6, 6, 84, 84), 20);
+        using var br = new System.Drawing.Drawing2D.LinearGradientBrush(
+            new Rectangle(6, 6, 84, 84), Color.FromArgb(255, 38, 46, 58), Color.FromArgb(255, 22, 26, 34), 45f);
+        g.FillPath(br, path);
+        using var pen = new Pen(Color.FromArgb(95, 255, 255, 255), 2f);
+        g.DrawPath(pen, path);
+
+        string ch = string.IsNullOrWhiteSpace(label) ? "?" : label.Trim()[0].ToString().ToUpperInvariant();
+        using var f = new Font("Segoe UI Semibold", 40f, FontStyle.Bold, GraphicsUnit.Pixel);
+        using var tbr = new SolidBrush(Color.FromArgb(240, 245, 250));
+        using var fmt = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center };
+        g.DrawString(ch, f, tbr, new RectangleF(6, 6, 84, 84), fmt);
+        return bmp;
+    }
+
+    public void HandleItemClick(DockItemModel item)
+    {
+        if (item.Kind == DockEntryKind.StartButton)
+        {
+            // Trigger Windows Start Menu via synthetic LWin tap
+            keybd_event(0x5B, 0, 0, UIntPtr.Zero);
+            keybd_event(0x5B, 0, 0x0002, UIntPtr.Zero);
+            return;
+        }
+
+        if (item.Windows.Count == 0)
+        {
+            LaunchApp(item.LaunchPath, item.LaunchArgs);
+            return;
+        }
+
+        IntPtr fg = GetForegroundWindow();
+        int focusedIdx = item.Windows.IndexOf(fg);
+
+        if (item.Windows.Count == 1)
+        {
+            IntPtr target = item.Windows[0];
+            if (focusedIdx == 0 && !IsIconic(target))
+                ShowWindow(target, SW_MINIMIZE);
+            else
+                ActivateWindow(target);
+            return;
+        }
+
+        // Multiple windows of same app: cycle to next window cleanly
+        int nextIdx;
+        if (focusedIdx >= 0)
+            nextIdx = (focusedIdx + 1) % item.Windows.Count;
+        else
+        {
+            _cycleIndex.TryGetValue(item.Key, out int prev);
+            nextIdx = prev % item.Windows.Count;
+        }
+        _cycleIndex[item.Key] = (nextIdx + 1) % item.Windows.Count;
+        ActivateWindow(item.Windows[nextIdx]);
+    }
+
+    public static void LaunchApp(string targetPath, string args = "")
+    {
+        if (string.IsNullOrWhiteSpace(targetPath)) return;
+        try
+        {
+            string raw = Environment.ExpandEnvironmentVariables(targetPath.Trim());
+            if (raw.StartsWith("shell:", StringComparison.OrdinalIgnoreCase))
+            {
+                Process.Start(new ProcessStartInfo("explorer.exe", raw) { UseShellExecute = false });
+                return;
+            }
+            var psi = new ProcessStartInfo(raw) { UseShellExecute = true };
+            if (!string.IsNullOrWhiteSpace(args)) psi.Arguments = args;
+            Process.Start(psi);
+        }
+        catch { }
+    }
+
+    public static void CloseWindow(IntPtr hwnd)
+    {
+        if (hwnd != IntPtr.Zero && IsWindow(hwnd))
+            PostMessage(hwnd, WM_SYSCOMMAND, SC_CLOSE, IntPtr.Zero);
+    }
+
+    public static void ActivateWindow(IntPtr hwnd)
+    {
+        if (hwnd == IntPtr.Zero || !IsWindow(hwnd)) return;
+        try
+        {
+            if (IsIconic(hwnd))
+                ShowWindow(hwnd, SW_RESTORE);
+
+            AllowSetForegroundWindow(0xFFFFFFFF);
+            BringWindowToTop(hwnd);
+            SetForegroundWindow(hwnd);
+            if (GetForegroundWindow() == hwnd) return;
+
+            SwitchToThisWindow(hwnd, true);
+            if (GetForegroundWindow() == hwnd) return;
+
+            IntPtr fg = GetForegroundWindow();
+            uint fgThread = fg != IntPtr.Zero ? GetWindowThreadProcessId(fg, out _) : 0;
+            uint targetThread = GetWindowThreadProcessId(hwnd, out _);
+            uint curThread = GetCurrentThreadId();
+
+            bool attFg = fgThread != 0 && fgThread != curThread && AttachThreadInput(curThread, fgThread, true);
+            bool attTarget = targetThread != 0 && targetThread != curThread && targetThread != fgThread && AttachThreadInput(curThread, targetThread, true);
+            try
+            {
+                BringWindowToTop(hwnd);
+                SetForegroundWindow(hwnd);
+            }
+            finally
+            {
+                if (attTarget) AttachThreadInput(curThread, targetThread, false);
+                if (attFg) AttachThreadInput(curThread, fgThread, false);
+            }
+        }
+        catch { }
+    }
+
+    public void SetWindowsTaskbarHidden(bool hide)
+    {
+        if (hide == _taskbarHiddenByUs) return;
+        try
+        {
+            int cmd = hide ? SW_HIDE : SW_SHOW;
+            IntPtr primary = FindWindow("Shell_TrayWnd", null);
+            if (primary != IntPtr.Zero) ShowWindow(primary, cmd);
+
+            IntPtr secondary = IntPtr.Zero;
+            while ((secondary = FindWindowEx(IntPtr.Zero, secondary, "Shell_SecondaryTrayWnd", null)) != IntPtr.Zero)
+                ShowWindow(secondary, cmd);
+
+            _taskbarHiddenByUs = hide;
+        }
+        catch { }
+    }
+
+    public string QueryProcessPathCached(uint pid)
+    {
+        if (_pidPathCache.TryGetValue(pid, out var p)) return p;
+        IntPtr h = OpenProcess(0x1000 /* PROCESS_QUERY_LIMITED_INFORMATION */, false, pid);
+        if (h == IntPtr.Zero) return "";
+        try
+        {
+            var buf = new char[520];
+            uint len = (uint)buf.Length;
+            if (QueryFullProcessImageName(h, 0, buf, ref len) && len > 0)
+            {
+                string path = new string(buf, 0, (int)len);
+                _pidPathCache[pid] = path;
+                return path;
+            }
+        }
+        catch { }
+        finally { CloseHandle(h); }
+        return "";
+    }
+
+    public void Dispose()
+    {
+        SetWindowsTaskbarHidden(false);
+        InvalidateIconCache();
+        _pidPathCache.Clear();
+    }
+
+    private static bool IsCloaked(IntPtr hwnd) =>
+        DwmGetWindowAttribute(hwnd, DWMWA_CLOAKED, out int cloaked, sizeof(int)) == 0 && cloaked != 0;
+
+    private static string GetWindowTitleStr(IntPtr hwnd)
+    {
+        int len = GetWindowTextLengthW(hwnd);
+        if (len <= 0) return "";
+        var sb = new StringBuilder(Math.Min(len + 1, 256));
+        GetWindowTextW(hwnd, sb, sb.Capacity);
+        return sb.ToString();
+    }
+
+    private static string GetClassNameStr(IntPtr hwnd)
+    {
+        var sb = new StringBuilder(128);
+        GetClassNameW(hwnd, sb, sb.Capacity);
+        return sb.ToString();
+    }
+
+    private const int GWL_EXSTYLE = -20;
+    private const int GCLP_HICON = -14;
+    private const uint GW_OWNER = 4;
+    private const long WS_EX_TOOLWINDOW = 0x00000080L;
+    private const long WS_EX_APPWINDOW = 0x00040000L;
+    private const long WS_EX_NOACTIVATE = 0x08000000L;
+    private const int DWMWA_EXTENDED_FRAME_BOUNDS = 9;
+    private const int DWMWA_CLOAKED = 14;
+    private const uint WM_GETICON = 0x007F;
+    private const uint WM_SYSCOMMAND = 0x0112;
+    private const nint SC_CLOSE = 0xF060;
+    private const int SW_HIDE = 0;
+    private const int SW_SHOW = 5;
+    private const int SW_MINIMIZE = 6;
+    private const int SW_RESTORE = 9;
+    private const uint SHGFI_SYSICONINDEX = 0x00004000;
+
+    private delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);
+    [StructLayout(LayoutKind.Sequential)] private struct RECT { public int Left, Top, Right, Bottom; }
+
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    private struct SHFILEINFOW
+    {
+        public IntPtr hIcon;
+        public int iIcon;
+        public uint dwAttributes;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 260)] public string szDisplayName;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 80)] public string szTypeName;
+    }
+
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    private struct WIN32_FIND_DATAW
+    {
+        public uint dwFileAttributes;
+        public long ftCreationTime, ftLastAccessTime, ftLastWriteTime;
+        public uint nFileSizeHigh, nFileSizeLow, dwReserved0, dwReserved1;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 260)] public string cFileName;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 14)] public string cAlternateFileName;
+    }
+
+    [ComImport, Guid("00021401-0000-0000-C000-000000000046")] private class ShellLinkCom { }
+    [ComImport, InterfaceType(ComInterfaceType.InterfaceIsIUnknown), Guid("000214F9-0000-0000-C000-000000000046")]
+    private interface IShellLinkW
+    {
+        void GetPath([Out, MarshalAs(UnmanagedType.LPWStr)] StringBuilder pszFile, int cchMaxPath, ref WIN32_FIND_DATAW pfd, uint fFlags);
+        void GetIDList(out IntPtr ppidl);
+        void SetIDList(IntPtr pidl);
+        void GetDescription([Out, MarshalAs(UnmanagedType.LPWStr)] StringBuilder pszName, int cchMaxName);
+        void SetDescription([MarshalAs(UnmanagedType.LPWStr)] string pszName);
+        void GetWorkingDirectory([Out, MarshalAs(UnmanagedType.LPWStr)] StringBuilder pszDir, int cchMaxPath);
+        void SetWorkingDirectory([MarshalAs(UnmanagedType.LPWStr)] string pszDir);
+        void GetArguments([Out, MarshalAs(UnmanagedType.LPWStr)] StringBuilder pszArgs, int cchMaxPath);
+        void SetArguments([MarshalAs(UnmanagedType.LPWStr)] string pszArgs);
+        void GetHotkey(out short pwHotkey);
+        void SetHotkey(short wHotkey);
+        void GetShowCmd(out int piShowCmd);
+        void SetShowCmd(int iShowCmd);
+        void GetIconLocation([Out, MarshalAs(UnmanagedType.LPWStr)] StringBuilder pszIconPath, int cchIconPath, out int piIcon);
+        void SetIconLocation([MarshalAs(UnmanagedType.LPWStr)] string pszIconPath, int iIcon);
+        void SetRelativePath([MarshalAs(UnmanagedType.LPWStr)] string pszPathRel, uint dwReserved);
+        void Resolve(IntPtr hwnd, uint fFlags);
+        void SetPath([MarshalAs(UnmanagedType.LPWStr)] string pszFile);
+    }
+
+    [ComImport, InterfaceType(ComInterfaceType.InterfaceIsIUnknown), Guid("0000010b-0000-0000-C000-000000000046")]
+    private interface IPersistFile
+    {
+        void GetClassID(out Guid pClassID);
+        [PreserveSig] int IsDirty();
+        void Load([MarshalAs(UnmanagedType.LPWStr)] string pszFileName, uint dwMode);
+        void Save([MarshalAs(UnmanagedType.LPWStr)] string pszFileName, bool fRemember);
+        void SaveCompleted([MarshalAs(UnmanagedType.LPWStr)] string pszFileName);
+        void GetCurFile([MarshalAs(UnmanagedType.LPWStr)] out string ppszFileName);
+    }
+
+    [ComImport, InterfaceType(ComInterfaceType.InterfaceIsIUnknown), Guid("46EB5926-582E-4017-9FDF-E8998DAA0950")]
+    private interface IImageList
+    {
+        [PreserveSig] int Add(IntPtr hbmImage, IntPtr hbmMask, ref int pi);
+        [PreserveSig] int ReplaceIcon(int i, IntPtr hicon, ref int pi);
+        [PreserveSig] int SetOverlayImage(int iImage, int iOverlay);
+        [PreserveSig] int Replace(int i, IntPtr hbmImage, IntPtr hbmMask);
+        [PreserveSig] int AddMasked(IntPtr hbmImage, int crMask, ref int pi);
+        [PreserveSig] int Draw(IntPtr pimldp);
+        [PreserveSig] int Remove(int i);
+        [PreserveSig] int GetIcon(int i, int flags, out IntPtr picon);
+    }
+
+    [DllImport("shell32.dll", CharSet = CharSet.Unicode)] private static extern IntPtr SHGetFileInfoW(string pszPath, uint dwFileAttributes, ref SHFILEINFOW psfi, uint cbFileInfo, uint uFlags);
+    [DllImport("shell32.dll", EntryPoint = "#727")] private static extern int SHGetImageList(int iImageList, ref Guid riid, [MarshalAs(UnmanagedType.Interface)] out IImageList ppv);
+    [DllImport("user32.dll")] private static extern bool DestroyIcon(IntPtr hIcon);
+    [DllImport("user32.dll")] private static extern bool EnumWindows(EnumWindowsProc lpEnumFunc, IntPtr lParam);
+    [DllImport("user32.dll")] private static extern bool EnumChildWindows(IntPtr hWndParent, EnumWindowsProc lpEnumFunc, IntPtr lParam);
+    [DllImport("user32.dll")] private static extern bool IsWindow(IntPtr hWnd);
+    [DllImport("user32.dll")] private static extern bool IsWindowVisible(IntPtr hWnd);
+    [DllImport("user32.dll")] private static extern bool IsIconic(IntPtr hWnd);
+    [DllImport("user32.dll")] private static extern IntPtr GetWindow(IntPtr hWnd, uint uCmd);
+    [DllImport("user32.dll")] private static extern IntPtr GetForegroundWindow();
+    [DllImport("user32.dll")] private static extern bool AllowSetForegroundWindow(uint dwProcessId);
+    [DllImport("user32.dll")] private static extern bool SetForegroundWindow(IntPtr hWnd);
+    [DllImport("user32.dll")] private static extern bool BringWindowToTop(IntPtr hWnd);
+    [DllImport("user32.dll")] private static extern void SwitchToThisWindow(IntPtr hWnd, bool fAltTab);
+    [DllImport("user32.dll")] private static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
+    [DllImport("user32.dll")] private static extern bool AttachThreadInput(uint idAttach, uint idAttachTo, bool fAttach);
+    [DllImport("user32.dll")] private static extern bool PostMessage(IntPtr hWnd, uint Msg, nint wParam, nint lParam);
+    [DllImport("user32.dll")] private static extern IntPtr SendMessageTimeout(IntPtr hWnd, uint Msg, IntPtr wParam, IntPtr lParam, uint fuFlags, uint uTimeout, out IntPtr lpdwResult);
+    [DllImport("user32.dll")] private static extern void keybd_event(byte bVk, byte bScan, uint dwFlags, UIntPtr dwExtraInfo);
+    [DllImport("user32.dll")] private static extern bool GetWindowRect(IntPtr hWnd, out RECT lpRect);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern IntPtr FindWindow(string? lpClassName, string? lpWindowName);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern IntPtr FindWindowEx(IntPtr hParent, IntPtr hAfter, string? lpszClass, string? lpszWindow);
+    [DllImport("user32.dll", EntryPoint = "GetWindowLongPtr")] private static extern IntPtr GetWindowLongPtr(IntPtr hWnd, int nIndex);
+    [DllImport("user32.dll", EntryPoint = "GetClassLongPtrW")] private static extern IntPtr GetClassLongPtr(IntPtr hWnd, int nIndex);
+    [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern int GetWindowTextW(IntPtr hWnd, StringBuilder lpString, int nMaxCount);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern int GetWindowTextLengthW(IntPtr hWnd);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern int GetClassNameW(IntPtr hWnd, StringBuilder lpClassName, int nMaxCount);
+    [DllImport("dwmapi.dll")] private static extern int DwmGetWindowAttribute(IntPtr hwnd, int dwAttribute, out int pvAttribute, int cbAttribute);
+    [DllImport("dwmapi.dll")] private static extern int DwmGetWindowAttribute(IntPtr hwnd, int dwAttribute, out RECT pvAttribute, int cbAttribute);
+    [DllImport("kernel32.dll")] private static extern uint GetCurrentThreadId();
+    [DllImport("kernel32.dll", SetLastError = true)] private static extern IntPtr OpenProcess(uint dwDesiredAccess, bool bInheritHandle, uint dwProcessId);
+    [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)] private static extern bool QueryFullProcessImageName(IntPtr hProcess, uint dwFlags, [Out] char[] lpExeName, ref uint lpdwSize);
+    [DllImport("kernel32.dll", SetLastError = true)] private static extern bool CloseHandle(IntPtr hObject);
+}
