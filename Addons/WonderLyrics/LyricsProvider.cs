@@ -25,7 +25,7 @@ public sealed class TrackLyrics
 
 /// <summary>
 /// Multi-provider synced lyrics engine prioritizing LyricsPlus (word-synced),
-/// then LRCLIB (exact + fuzzy search), then NetEase, with disk caching in Config\LyricsCache\.
+/// then LRCLIB (exact + fuzzy search), then NetEase and Lyrics.ovh, with disk caching in Config\LyricsCache\.
 /// </summary>
 internal sealed class LyricsProvider
 {
@@ -122,7 +122,7 @@ internal sealed class LyricsProvider
 
         TrackLyrics? fallbackPlain = null;
 
-        // Auto priority: 1. LyricsPlus (Word-Synced) -> 2. LRCLIB -> 3. NetEase -> plain fallback.
+        // Auto priority: LyricsPlus -> LRCLIB -> NetEase -> Lyrics.ovh -> plain fallback.
         // Run LyricsPlus and LRCLIB concurrently so an LRCLIB fallback is ready immediately if LyricsPlus misses or times out.
         if (mode == "Auto (Best Synced)")
         {
@@ -148,6 +148,10 @@ internal sealed class LyricsProvider
                 return await CacheAndReturnAsync(cacheFile, neRes, ct).ConfigureAwait(false);
             if (neRes != null) fallbackPlain ??= neRes;
 
+            var ovhRes = await TryFetchLyricsOvhAsync(title, cleanArtist, ct).ConfigureAwait(false);
+            if (ovhRes != null)
+                return await CacheAndReturnAsync(cacheFile, ovhRes, ct).ConfigureAwait(false);
+
             if (fallbackPlain != null && (fallbackPlain.Lines.Count > 0 || fallbackPlain.IsInstrumental))
                 return await CacheAndReturnAsync(cacheFile, fallbackPlain, ct).ConfigureAwait(false);
 
@@ -170,6 +174,14 @@ internal sealed class LyricsProvider
             if (neRes != null && neRes.Lines.Count > 0)
                 return await CacheAndReturnAsync(cacheFile, neRes, ct).ConfigureAwait(false);
             return new TrackLyrics { Title = title, Artist = artist, StatusNote = "No lyrics found (NetEase)" };
+        }
+
+        if (mode == "Lyrics.ovh")
+        {
+            var ovhRes = await TryFetchLyricsOvhAsync(title, cleanArtist, ct).ConfigureAwait(false);
+            if (ovhRes != null)
+                return await CacheAndReturnAsync(cacheFile, ovhRes, ct).ConfigureAwait(false);
+            return new TrackLyrics { Title = title, Artist = artist, StatusNote = "No lyrics found (Lyrics.ovh)" };
         }
 
         // Explicit provider: LRCLIB only
@@ -466,6 +478,47 @@ internal sealed class LyricsProvider
         }
         catch { }
         return null;
+    }
+
+    private static async Task<TrackLyrics?> TryFetchLyricsOvhAsync(string title, string artist, CancellationToken ct)
+    {
+        if (string.IsNullOrWhiteSpace(title) || string.IsNullOrWhiteSpace(artist))
+            return null;
+
+        try
+        {
+            string url = $"https://api.lyrics.ovh/v1/{Uri.EscapeDataString(artist)}/{Uri.EscapeDataString(title)}";
+            using var resp = await Http.GetAsync(url, ct).ConfigureAwait(false);
+            if (!resp.IsSuccessStatusCode) return null;
+
+            string json = await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
+            using var doc = JsonDocument.Parse(json);
+            if (!doc.RootElement.TryGetProperty("lyrics", out var lyricsEl)
+                || lyricsEl.ValueKind != JsonValueKind.String)
+                return null;
+
+            string lyricsText = lyricsEl.GetString() ?? "";
+            var lines = lyricsText.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries)
+                .Select(line => line.Trim())
+                .Where(line => line.Length > 0)
+                .Select((line, index) => new LyricLine(index * 3.0, line))
+                .ToList();
+            if (lines.Count == 0) return null;
+
+            return new TrackLyrics
+            {
+                Title = title,
+                Artist = artist,
+                IsSynced = false,
+                SourceName = "Lyrics.ovh",
+                StatusNote = $"Lyrics.ovh • Unsynced, {lines.Count} lines",
+                Lines = lines
+            };
+        }
+        catch
+        {
+            return null;
+        }
     }
 
     private static async Task<TrackLyrics> CacheAndReturnAsync(string cacheFile, TrackLyrics result, CancellationToken ct)

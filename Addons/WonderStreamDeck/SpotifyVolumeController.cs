@@ -23,6 +23,7 @@ internal sealed class SpotifyVolumeController : IDisposable
     private string _clientSecret = "";
     private string _refreshToken = "";
     private string _accessToken = "";
+    private bool _usePkce;
 
     private int _currentVol = -1;
     private int _lastNonZeroVol = 50;
@@ -41,15 +42,17 @@ internal sealed class SpotifyVolumeController : IDisposable
         };
     }
 
-    public void Configure(string mode, string clientId, string clientSecret, string refreshToken)
+    public void Configure(string mode, string clientId, string clientSecret, string refreshToken, bool usePkce = false)
     {
         bool credsChanged = !_clientId.Equals(clientId, StringComparison.Ordinal)
                          || !_clientSecret.Equals(clientSecret, StringComparison.Ordinal)
-                         || !_refreshToken.Equals(refreshToken, StringComparison.Ordinal);
+                         || !_refreshToken.Equals(refreshToken, StringComparison.Ordinal)
+                         || _usePkce != usePkce;
         _mode = string.IsNullOrWhiteSpace(mode) ? "Local App Mixer" : mode;
         _clientId = clientId.Trim();
         _clientSecret = clientSecret.Trim();
         _refreshToken = refreshToken.Trim();
+        _usePkce = usePkce;
         if (credsChanged)
         {
             _accessToken = "";
@@ -208,7 +211,7 @@ internal sealed class SpotifyVolumeController : IDisposable
 
     private bool HasApiCredentials =>
         !string.IsNullOrWhiteSpace(_clientId) &&
-        !string.IsNullOrWhiteSpace(_clientSecret) &&
+        (_usePkce || !string.IsNullOrWhiteSpace(_clientSecret)) &&
         !string.IsNullOrWhiteSpace(_refreshToken);
 
     private void QueueApiFlush()
@@ -282,10 +285,21 @@ internal sealed class SpotifyVolumeController : IDisposable
         try
         {
             using var req = new HttpRequestMessage(HttpMethod.Post, "https://accounts.spotify.com/api/token");
-            string basic = Convert.ToBase64String(Encoding.UTF8.GetBytes($"{_clientId}:{_clientSecret}"));
-            req.Headers.Authorization = new AuthenticationHeaderValue("Basic", basic);
-            req.Content = new StringContent($"grant_type=refresh_token&refresh_token={Uri.EscapeDataString(_refreshToken)}",
-                Encoding.UTF8, "application/x-www-form-urlencoded");
+            var form = new Dictionary<string, string>
+            {
+                ["grant_type"] = "refresh_token",
+                ["refresh_token"] = _refreshToken
+            };
+            if (_usePkce)
+            {
+                form["client_id"] = _clientId;
+            }
+            else
+            {
+                string basic = Convert.ToBase64String(Encoding.UTF8.GetBytes($"{_clientId}:{_clientSecret}"));
+                req.Headers.Authorization = new AuthenticationHeaderValue("Basic", basic);
+            }
+            req.Content = new FormUrlEncodedContent(form);
             using var resp = await Http.SendAsync(req).ConfigureAwait(false);
             if (!resp.IsSuccessStatusCode) return false;
             string json = await resp.Content.ReadAsStringAsync().ConfigureAwait(false);

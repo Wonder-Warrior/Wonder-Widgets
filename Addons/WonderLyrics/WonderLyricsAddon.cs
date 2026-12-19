@@ -41,11 +41,17 @@ public sealed class WonderLyricsConfig
     public string SkySpread { get; set; } = "Balanced";     // Compact | Balanced | Wide Sky
     public string SkyFlow { get; set; } = "Gentle Flow";    // Organic Scatter | Gentle Flow
     public string SkyTransition { get; set; } = "Drift & Dissolve"; // Drift & Dissolve | Constellation Trail | Clear Per Line
+    public string SkyEntryEffect { get; set; } = "Float Up"; // Float Up | Soft Fade | Pop
     public string SkyWordTiming { get; set; } = "Natural Syllables"; // Natural Syllables | Even Split
     public float SkyWordPace { get; set; } = 1.00f;         // 0.60..1.60 x
+    public float SkyEntryDuration { get; set; } = 0.30f;    // 0.10..0.80 s
+    public float SkyMotionAmount { get; set; } = 1.00f;     // 0..2 x
+    public float SkyMotionSpeed { get; set; } = 1.00f;      // 0.25..2 x
     public int SkySizeVariety { get; set; } = 16;           // 0..40 %
     public bool SkyFloatMotion { get; set; } = true;
     public bool SkyGuideLine { get; set; } = true;
+    public bool SkyWordBackdrop { get; set; }
+    public int SkyWordBackdropOpacity { get; set; } = 90;   // 0..180
     public string FocusMode { get; set; } = "AI + Local"; // AI + Local | Local Lyrics | Audio Drop | Off
     public string FocusEffect { get; set; } = "Halo Bloom"; // Ghost Pop | Halo Bloom | Echo Ripple | Starburst | Kinetic Pop | Neon Pulse
     public string GeminiApiKey { get; set; } = "";
@@ -56,7 +62,7 @@ public sealed class WonderLyricsConfig
 
     // Visibility & Behavior
     public string SourceMode { get; set; } = "All Players"; // All Players | Spotify Priority | Spotify Only
-    public string LyricsProvider { get; set; } = "Auto (Best Synced)"; // Auto (Best Synced) | LyricsPlus (Word-Synced) | LRCLIB | NetEase
+    public string LyricsProvider { get; set; } = "Auto (Best Synced)"; // Auto (Best Synced) | LyricsPlus | LRCLIB | NetEase | Lyrics.ovh
     public bool HideWhenIdle { get; set; } = true;
     public bool HideWhenPaused { get; set; } = false;
     public bool ShowTrackHeader { get; set; } = false;
@@ -737,8 +743,13 @@ public sealed class WonderLyricsAddon : IWidgetAddon
         }
 
         bool needsFast = isPlaying || visTransitioning || MathF.Abs(activeIdx - _smoothScrollIdx) > 0.005f || _previewMode;
-        bool isLargeSky = _cfg.DisplayMode == "Floating Lyrics" && (_cfg.SkyFullscreen || _lastWinW * _lastWinH > 800_000);
-        int targetInterval = visTransitioning ? 20 : (needsFast ? (isLargeSky ? 30 : 20) : 500);
+        bool isSkyMode = _cfg.DisplayMode == "Floating Lyrics";
+        bool isLargeSky = isSkyMode && (_cfg.SkyFullscreen || _lastWinW * _lastWinH > 800_000);
+        int targetInterval = visTransitioning
+            ? 16
+            : needsFast
+                ? (isLargeSky ? 25 : 16)
+                : 500;
         if (_uiTimer != null && _uiTimer.Interval != targetInterval)
             _uiTimer.Interval = targetInterval;
 
@@ -1613,6 +1624,29 @@ public sealed class WonderLyricsAddon : IWidgetAddon
                 layCtrls.AddRange([sPace, sVar, sOp]);
                 ly += 58;
 
+                layCtrls.Add(MakeFieldLabel("Word Entrance", padX, ly));
+                layCtrls.Add(MakeFieldLabel("Entrance Duration", padX + halfW + 12, ly));
+                ly += 18;
+
+                var pEntry = new WonderPillSelector(["Float Up", "Soft Fade", "Pop"], _cfg.SkyEntryEffect, halfW, 32) { Location = new Point(padX, ly) };
+                pEntry.SelectionChanged += v => { _cfg.SkyEntryEffect = v; SaveConfig(); RepositionAndRedraw(); };
+
+                var sEntryDuration = new WonderSlider("Duration", 0.10f, 0.80f, _cfg.SkyEntryDuration, " s", 2, halfW) { Location = new Point(padX + halfW + 12, ly) };
+                sEntryDuration.ValueChanged += v => { _cfg.SkyEntryDuration = v; RepositionAndRedraw(); };
+                sEntryDuration.ValueCommitted += _ => SaveConfig();
+                layCtrls.AddRange([pEntry, sEntryDuration]);
+                ly += 48;
+
+                var sMotionAmount = new WonderSlider("Motion Amount", 0f, 2f, _cfg.SkyMotionAmount, "x", 2, halfW) { Location = new Point(padX, ly) };
+                sMotionAmount.ValueChanged += v => { _cfg.SkyMotionAmount = v; RepositionAndRedraw(); };
+                sMotionAmount.ValueCommitted += _ => SaveConfig();
+
+                var sMotionSpeed = new WonderSlider("Motion Speed", 0.25f, 2f, _cfg.SkyMotionSpeed, "x", 2, halfW) { Location = new Point(padX + halfW + 12, ly) };
+                sMotionSpeed.ValueChanged += v => { _cfg.SkyMotionSpeed = v; RepositionAndRedraw(); };
+                sMotionSpeed.ValueCommitted += _ => SaveConfig();
+                layCtrls.AddRange([sMotionAmount, sMotionSpeed]);
+                ly += 54;
+
                 var tFull = new WonderToggle("Fullscreen Area", _cfg.SkyFullscreen, colW) { Location = new Point(padX, ly) };
                 tFull.Toggled += v =>
                 {
@@ -1860,6 +1894,18 @@ public sealed class WonderLyricsAddon : IWidgetAddon
             colCtrls.AddRange([sInOp, sGlowStr]);
             cy += 58;
 
+            if (_cfg.DisplayMode == "Floating Lyrics")
+            {
+                var tSkyBackdrop = new WonderToggle("Word Backdrop", _cfg.SkyWordBackdrop, colW) { Location = new Point(padX, cy) };
+                tSkyBackdrop.Toggled += v => { _cfg.SkyWordBackdrop = v; SaveConfig(); RepositionAndRedraw(); };
+
+                var sSkyBackdrop = new WonderSlider("Backdrop Opacity", 0, 180, _cfg.SkyWordBackdropOpacity, "", 0, halfW) { Location = new Point(padX + halfW + 12, cy) };
+                sSkyBackdrop.ValueChanged += v => { _cfg.SkyWordBackdropOpacity = (int)v; RepositionAndRedraw(); };
+                sSkyBackdrop.ValueCommitted += _ => SaveConfig();
+                colCtrls.AddRange([tSkyBackdrop, sSkyBackdrop]);
+                cy += 44;
+            }
+
             int chipW = (innerW - 12 * 3) / 4;
             int chipStep = chipW + 12;
             var chAct = new WonderColorChip("Active", _cfg.ActiveColor, chipW) { Location = new Point(padX, cy) };
@@ -2026,13 +2072,13 @@ public sealed class WonderLyricsAddon : IWidgetAddon
             syncCtrls.Add(pSrc);
             sy += 42;
 
-            syncCtrls.Add(MakeFieldLabel("Lyrics Provider  (Auto priority: LyricsPlus → LRCLIB → NetEase)", padX, sy));
+            syncCtrls.Add(MakeFieldLabel("Lyrics Provider  (Auto priority: LyricsPlus → LRCLIB → NetEase → Lyrics.ovh)", padX, sy));
             sy += 18;
-            string currentProv = _cfg.LyricsProvider is "LyricsPlus (Word-Synced)" or "LRCLIB" or "NetEase"
+            string currentProv = _cfg.LyricsProvider is "LyricsPlus (Word-Synced)" or "LRCLIB" or "NetEase" or "Lyrics.ovh"
                 ? _cfg.LyricsProvider
                 : "Auto (Best Synced)";
             var ddProv = new WonderDropdown(
-                ["Auto (Best Synced)", "LyricsPlus (Word-Synced)", "LRCLIB", "NetEase"],
+                ["Auto (Best Synced)", "LyricsPlus (Word-Synced)", "LRCLIB", "NetEase", "Lyrics.ovh"],
                 currentProv,
                 innerW)
             { Location = new Point(padX, sy) };

@@ -37,9 +37,14 @@ internal sealed class SkyLyricsEngine : IDisposable
     private readonly Dictionary<int, Bitmap> _glowSprites = new();
     private readonly ColorMatrix _glowMatrix = new();
     private readonly PointF[] _glowDestPts = new PointF[3];
+    private readonly PointF[] _guideArcPoints = new PointF[17];
+    private float _moteAnchorX, _moteAnchorY, _moteRadX, _moteRadY;
+    private double _moteLastPosSec;
+    private bool _moteInitialized;
     private ImageAttributes? _glowAttr;
     private SolidBrush? _tmpBrush;
     private Pen? _tmpRoundPen;
+    private GraphicsPath? _tmpBackdropPath;
 
     private SolidBrush GetScratchBrush(Color c)
     {
@@ -54,6 +59,26 @@ internal sealed class SkyLyricsEngine : IDisposable
         _tmpRoundPen.Color = c;
         _tmpRoundPen.Width = width;
         return _tmpRoundPen;
+    }
+
+    private GraphicsPath GetScratchBackdropPath(RectangleF rect)
+    {
+        _tmpBackdropPath ??= new GraphicsPath();
+        _tmpBackdropPath.Reset();
+        float radius = MathF.Min(7f, MathF.Min(rect.Width, rect.Height) * 0.28f);
+        if (radius < 0.8f)
+        {
+            _tmpBackdropPath.AddRectangle(rect);
+            return _tmpBackdropPath;
+        }
+
+        float diameter = radius * 2f;
+        _tmpBackdropPath.AddArc(rect.X, rect.Y, diameter, diameter, 180f, 90f);
+        _tmpBackdropPath.AddArc(rect.Right - diameter, rect.Y, diameter, diameter, 270f, 90f);
+        _tmpBackdropPath.AddArc(rect.Right - diameter, rect.Bottom - diameter, diameter, diameter, 0f, 90f);
+        _tmpBackdropPath.AddArc(rect.X, rect.Bottom - diameter, diameter, diameter, 90f, 90f);
+        _tmpBackdropPath.CloseFigure();
+        return _tmpBackdropPath;
     }
 
     private Bitmap GetGlowSprite(Color c)
@@ -143,6 +168,7 @@ internal sealed class SkyLyricsEngine : IDisposable
         _glowAttr?.Dispose(); _glowAttr = null;
         _tmpBrush?.Dispose(); _tmpBrush = null;
         _tmpRoundPen?.Dispose(); _tmpRoundPen = null;
+        _tmpBackdropPath?.Dispose(); _tmpBackdropPath = null;
     }
 
     public void InvalidateLayout()
@@ -151,6 +177,7 @@ internal sealed class SkyLyricsEngine : IDisposable
         _wordDropFocus.Clear();
         _lastRenderedState.Clear();
         _cachedLayoutHash = 0;
+        _moteInitialized = false;
     }
 
     public List<TimedSkyWord> GetOrBuildLineWords(
@@ -579,28 +606,21 @@ internal sealed class SkyLyricsEngine : IDisposable
         {
             var (curStart, nextStart) = GetEffectiveLineWindow(lyrics, activeIdx, durSec);
             var curLine = lyrics.Lines[activeIdx];
-            double vocalEnd;
-            if (curLine.Words is { Length: > 0 } wArr)
-            {
-                vocalEnd = wArr[^1].TimeSec + 1.2;
-            }
-            else
-            {
-                int wc = curLine.Text.Split(' ', StringSplitOptions.RemoveEmptyEntries).Length;
-                vocalEnd = curStart + Math.Min((nextStart - curStart) * 0.65, Math.Max(2.0, wc * 0.50));
-            }
+            double lastLyricSec = curLine.Words is { Length: > 0 } wArr
+                ? wArr[^1].TimeSec
+                : curStart;
 
             if (isLastLine)
             {
                 // Once the final line finishes, dissolve cleanly and never flash it back at song end
-                gapStartSec = vocalEnd + 1.0;
+                gapStartSec = lastLyricSec + 4.5;
                 gapEndSec = double.PositiveInfinity;
                 if (posSec >= gapStartSec)
                     inLongGap = true;
             }
-            else if (nextStart - vocalEnd >= 4.5)
+            else if (nextStart - lastLyricSec >= 4.5)
             {
-                gapStartSec = vocalEnd + 1.0;
+                gapStartSec = lastLyricSec + 4.5;
                 gapEndSec = nextStart;
                 if (posSec >= gapStartSec && posSec < gapEndSec)
                     inLongGap = true;
@@ -629,8 +649,7 @@ internal sealed class SkyLyricsEngine : IDisposable
             float symOut = isLastLine
                 ? (durSec > 1 ? Math.Clamp((float)((durSec - posSec) / 0.65), 0f, 1f) : 1f)
                 : Math.Clamp((float)((gapEndSec - posSec) / 0.45), 0f, 1f);
-            if (!isLastLine || (durSec > gapStartSec + 2.5))
-                ExpandDirty(ref dirty, RenderWaitingEmblem(g, posSec, symIn * symOut, skyRect, cfg, activeColor, gradColor, glowColor, fontFactory));
+            ExpandDirty(ref dirty, RenderWaitingEmblem(g, posSec, symIn * symOut, skyRect, cfg, activeColor, gradColor, glowColor, fontFactory));
 
             double sinceGap = posSec - gapStartSec;
             if (sinceGap >= 0.85)
@@ -688,7 +707,8 @@ internal sealed class SkyLyricsEngine : IDisposable
                         if (linkA > 0.03f)
                         {
                             DrawWordGuideArc(g, prevWords[i - 1], prevWords[i], posSec, 1f, linkA,
-                                isNewest: false, extraYPrev: -prevDrifts[i - 1], extraYCurr: -prevDrifts[i], cfg, activeColor, gradColor, glowColor);
+                                isNewest: false, extraYPrev: -prevDrifts[i - 1], extraYCurr: -prevDrifts[i],
+                                _guideArcPoints, cfg, activeColor, gradColor, glowColor);
                         }
                     }
                 }
@@ -759,7 +779,7 @@ internal sealed class SkyLyricsEngine : IDisposable
                 double age = posSec - curr.AppearSec;
                 if (age < 0) continue;
 
-                float tIn = Math.Clamp((float)(age / 0.30), 0f, 1f);
+                float tIn = Math.Clamp((float)(age / Math.Clamp(cfg.SkyEntryDuration, 0.10f, 0.80f)), 0f, 1f);
                 float ease = 1f - MathF.Pow(1f - tIn, 3f);
                 bool isNewestLink = i == newestIdx;
                 float parenMul = (prev.IsParenthetical || curr.IsParenthetical) ? 0.42f : 1.0f;
@@ -768,7 +788,8 @@ internal sealed class SkyLyricsEngine : IDisposable
                     linkAlpha *= 0.5f * (1f + MathF.Cos((float)(Math.PI * Math.Clamp((posSec - gapStartSec) / 0.85, 0.0, 1.0))));
 
                 DrawWordGuideArc(g, prev, curr, posSec, ease, linkAlpha, isNewestLink && !curr.IsParenthetical,
-                    extraYPrev: 0f, extraYCurr: (1f - ease) * 14f, cfg, activeColor, gradColor, glowColor);
+                    extraYPrev: 0f, extraYCurr: cfg.SkyEntryEffect == "Float Up" ? (1f - ease) * 14f : 0f,
+                    _guideArcPoints, cfg, activeColor, gradColor, glowColor);
             }
         }
 
@@ -779,15 +800,42 @@ internal sealed class SkyLyricsEngine : IDisposable
         if (cfg.SkyFloatMotion && newestIdx >= 0 && gapWordFade > 0.05f)
         {
             var anchorW = words[newestIdx];
+            float motionAmount = Math.Clamp(cfg.SkyMotionAmount, 0f, 2f);
+            float motionSpeed = Math.Clamp(cfg.SkyMotionSpeed, 0.25f, 2f);
+            float targetRadX = anchorW.BaseW * 0.55f + 38f;
+            float targetRadY = anchorW.BaseH * 0.55f + 22f;
+
+            if (!_moteInitialized || Math.Abs(posSec - _moteLastPosSec) > 1.5)
+            {
+                _moteAnchorX = anchorW.CenterX;
+                _moteAnchorY = anchorW.CenterY;
+                _moteRadX = targetRadX;
+                _moteRadY = targetRadY;
+                _moteInitialized = true;
+            }
+            else
+            {
+                float dt = (float)Math.Clamp(posSec - _moteLastPosSec, 0.0, 0.12);
+                if (dt > 0f)
+                {
+                    float follow = 1f - MathF.Exp(-dt * (4.2f * motionSpeed));
+                    _moteAnchorX += (anchorW.CenterX - _moteAnchorX) * follow;
+                    _moteAnchorY += (anchorW.CenterY - _moteAnchorY) * follow;
+                    _moteRadX += (targetRadX - _moteRadX) * follow;
+                    _moteRadY += (targetRadY - _moteRadY) * follow;
+                }
+            }
+            _moteLastPosSec = posSec;
+
             for (int m = 0; m < 4; m++)
             {
-                float seed = (activeIdx * 7 + m * 13) * 0.91f;
-                float ang = seed + (float)(posSec * (0.35 + m * 0.09)) * (m % 2 == 0 ? 1f : -1f);
-                float radX = (anchorW.BaseW * 0.55f + 38f) + m * 22f;
-                float radY = (anchorW.BaseH * 0.55f + 22f) + m * 14f;
-                float mx = anchorW.CenterX + MathF.Cos(ang) * radX;
-                float my = anchorW.CenterY + MathF.Sin(ang * 1.15f) * radY;
-                float tw = 0.35f + 0.65f * (0.5f + 0.5f * MathF.Sin((float)(posSec * 3.4) + seed));
+                float seed = (m * 13 + 5) * 0.91f;
+                float ang = seed + (float)(posSec * (0.35 + m * 0.09) * motionSpeed * motionAmount) * (m % 2 == 0 ? 1f : -1f);
+                float radX = _moteRadX + m * 22f;
+                float radY = _moteRadY + m * 14f;
+                float mx = _moteAnchorX + MathF.Cos(ang) * radX;
+                float my = _moteAnchorY + MathF.Sin(ang * 1.15f) * radY;
+                float tw = 0.35f + 0.65f * (0.5f + 0.5f * MathF.Sin((float)(posSec * 3.4 * motionSpeed * motionAmount) + seed));
                 int ma = Math.Clamp((int)(tw * gapWordFade * 115f), 0, 130);
                 if (ma > 8)
                 {
@@ -825,7 +873,7 @@ internal sealed class SkyLyricsEngine : IDisposable
             double age = posSec - w.AppearSec;
             if (age < 0) continue;
 
-            float tIn = Math.Clamp((float)(age / 0.30), 0f, 1f);
+            float tIn = Math.Clamp((float)(age / Math.Clamp(cfg.SkyEntryDuration, 0.10f, 0.80f)), 0f, 1f);
             float ease = 1f - MathF.Pow(1f - tIn, 3f);
             bool isNewest = i == newestIdx;
 
@@ -866,7 +914,16 @@ internal sealed class SkyLyricsEngine : IDisposable
                 float gentlePop = (isNewest && tIn < 1f) ? (1f + MathF.Sin(tIn * MathF.PI) * 0.055f) : 1f;
                 popScale = ((0.86f + 0.14f * ease) * gentlePop + dropScaleBonus * ease) * depthRecede;
             }
-            float riseY = (1f - ease) * 14f;
+            float riseY = cfg.SkyEntryEffect switch
+            {
+                "Soft Fade" => 0f,
+                "Pop" => (1f - ease) * 5f,
+                _ => (1f - ease) * 14f
+            };
+            if (cfg.SkyEntryEffect == "Soft Fade")
+                popScale = 1f;
+            else if (cfg.SkyEntryEffect == "Pop" && tIn < 1f)
+                popScale *= 1f + MathF.Sin(tIn * MathF.PI) * 0.16f;
 
             _lastRenderedState[(activeIdx, i)] = (finalOpacity, popScale, wordDrop, isNewest);
             ExpandDirty(ref dirty, ComputeWordDirtyBounds(w, riseY, popScale, isFocused));
@@ -884,10 +941,12 @@ internal sealed class SkyLyricsEngine : IDisposable
     private static void GetWordOffset(TimedSkyWord w, double posSec, WonderLyricsConfig cfg, out float dx, out float dy, out float dRot)
     {
         if (!cfg.SkyFloatMotion) { dx = 0f; dy = 0f; dRot = 0f; return; }
-        float ph = w.FloatPhase + (float)(posSec * 1.1);
-        dy = MathF.Sin(ph) * 3.0f;
-        dx = MathF.Cos(ph * 0.7f) * 1.5f;
-        dRot = MathF.Sin(ph * 0.55f) * 0.7f;
+        float amount = Math.Clamp(cfg.SkyMotionAmount, 0f, 2f);
+        float speed = Math.Clamp(cfg.SkyMotionSpeed, 0.25f, 2f);
+        float ph = w.FloatPhase + (float)(posSec * 1.1 * speed);
+        dy = MathF.Sin(ph) * 3.0f * amount;
+        dx = MathF.Cos(ph * 0.7f) * 1.5f * amount;
+        dRot = MathF.Sin(ph * 0.55f) * 0.7f * amount;
     }
 
     private static PointF EdgePoint(TimedSkyWord w, float cx, float cy, float targetX, float targetY)
@@ -916,6 +975,7 @@ internal sealed class SkyLyricsEngine : IDisposable
         bool isNewest,
         float extraYPrev,
         float extraYCurr,
+        PointF[] pts,
         WonderLyricsConfig cfg,
         Color activeColor,
         Color gradColor,
@@ -945,7 +1005,6 @@ internal sealed class SkyLyricsEngine : IDisposable
         var ctrl = new PointF(midX + nx * bow, midY + ny * bow);
 
         const int segs = 16;
-        var pts = new PointF[segs + 1];
         for (int i = 0; i <= segs; i++)
         {
             float t = progress * (i / (float)segs);
@@ -1037,9 +1096,11 @@ internal sealed class SkyLyricsEngine : IDisposable
         var font = GetCachedFont(fam, cfg.ActiveFontSize * w.ScaleFactor, fStyle, fontFactory);
 
         var st = g.Save();
-        float entryT = Math.Clamp((float)(wordAge / 0.30), 0f, 1f);
+        float entryT = Math.Clamp((float)(wordAge / Math.Clamp(cfg.SkyEntryDuration, 0.10f, 0.80f)), 0f, 1f);
         float entryEase = 1f - MathF.Pow(1f - entryT, 3f);
-        float entryTilt = (1f - entryEase) * (w.WordIndex % 2 == 0 ? -2.4f : 2.4f);
+        float entryTilt = cfg.SkyEntryEffect == "Float Up"
+            ? (1f - entryEase) * (w.WordIndex % 2 == 0 ? -2.4f : 2.4f)
+            : 0f;
 
         g.TranslateTransform(w.CenterX + floatX, w.CenterY + floatY + extraY);
         g.RotateTransform(w.AngleDeg + floatRot + entryTilt);
@@ -1052,8 +1113,15 @@ internal sealed class SkyLyricsEngine : IDisposable
 
         int alpha255 = Math.Clamp((int)MathF.Round(opacity * 255f), 0, 255);
 
+        int backdropAlpha = Math.Clamp((int)MathF.Round(cfg.SkyWordBackdropOpacity * opacity), 0, 220);
+        if (cfg.SkyWordBackdrop && backdropAlpha > 0)
+        {
+            var backdropRect = RectangleF.Inflate(drawRect, 7f, 3f);
+            g.FillPath(GetScratchBrush(Color.FromArgb(backdropAlpha, 5, 8, 7)), GetScratchBackdropPath(backdropRect));
+        }
+
         // Silky kinetic motion-blur trail while the word glides into place
-        if (wordAge is >= 0 and < 0.24 && !w.IsParenthetical)
+        if (cfg.SkyEntryEffect != "Soft Fade" && wordAge is >= 0 and < 0.24 && !w.IsParenthetical)
         {
             float trailStrength = (1f - (float)(wordAge / 0.24)) * opacity;
             int trA = Math.Clamp((int)(trailStrength * 52f), 0, 60);

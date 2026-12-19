@@ -37,6 +37,8 @@ public sealed class StreamDeckConfig
     public string SpotifyClientId { get; set; } = "";
     public string SpotifyClientSecret { get; set; } = "";
     public string SpotifyRefreshToken { get; set; } = "";
+    public string SpotifyRedirectUri { get; set; } = SpotifyOAuthFlow.DefaultRedirectUri;
+    public bool SpotifyUsePkce { get; set; }
 
     // Flyout Settings (Default preset: Wonder Neon; Seelen UI + others available as one-click presets)
     public bool ShowFlyouts { get; set; } = true;
@@ -222,7 +224,7 @@ public sealed class WonderStreamDeckAddon : IWidgetAddon
 
     private void SyncSpotifyOptions()
     {
-        _spotifyVol?.Configure(_cfg.VolumeMode, _cfg.SpotifyClientId, _cfg.SpotifyClientSecret, _cfg.SpotifyRefreshToken);
+        _spotifyVol?.Configure(_cfg.VolumeMode, _cfg.SpotifyClientId, _cfg.SpotifyClientSecret, _cfg.SpotifyRefreshToken, _cfg.SpotifyUsePkce);
     }
 
     private static FlyoutOverride BuildOverride(DeckKeyBinding b) => new()
@@ -926,7 +928,7 @@ public sealed class WonderStreamDeckAddon : IWidgetAddon
             if (_cfg.VolumeMode == "Spotify API")
             {
                 behCtrls.Add(MakeFieldLabel("Spotify Client ID", padX, by));
-                behCtrls.Add(MakeFieldLabel("Spotify Client Secret", padX + halfW + 12, by));
+                behCtrls.Add(MakeFieldLabel("Spotify Client Secret (legacy)", padX + halfW + 12, by));
                 by += 18;
 
                 var tbCid = MakeDarkTextBox(_cfg.SpotifyClientId, halfW, v => { _cfg.SpotifyClientId = v; SyncSpotifyOptions(); SaveConfig(); });
@@ -942,6 +944,62 @@ public sealed class WonderStreamDeckAddon : IWidgetAddon
                 tbRef.Location = new Point(padX, by);
                 behCtrls.Add(tbRef);
                 by += 44;
+
+                behCtrls.Add(MakeFieldLabel("Spotify Redirect URI (must match Spotify Developer Dashboard)", padX, by));
+                by += 18;
+                var tbRedirect = MakeDarkTextBox(
+                    string.IsNullOrWhiteSpace(_cfg.SpotifyRedirectUri) ? SpotifyOAuthFlow.DefaultRedirectUri : _cfg.SpotifyRedirectUri,
+                    innerW,
+                    v => { _cfg.SpotifyRedirectUri = string.IsNullOrWhiteSpace(v) ? SpotifyOAuthFlow.DefaultRedirectUri : v.Trim(); SaveConfig(); });
+                tbRedirect.Location = new Point(padX, by);
+                behCtrls.Add(tbRedirect);
+                by += 44;
+
+                var btnGetToken = new WonderButton("Get Refresh Token", 168, 30, primary: true) { Location = new Point(padX, by) };
+                btnGetToken.Click += async (_, _) =>
+                {
+                    if (string.IsNullOrWhiteSpace(_cfg.SpotifyClientId))
+                    {
+                        MessageBox.Show("Enter your Spotify Client ID first.", "Spotify Setup", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                        return;
+                    }
+
+                    string activeRedirectUri = string.IsNullOrWhiteSpace(_cfg.SpotifyRedirectUri)
+                        ? SpotifyOAuthFlow.DefaultRedirectUri
+                        : _cfg.SpotifyRedirectUri.Trim();
+
+                    MessageBox.Show(
+                        $"In the Spotify Developer Dashboard, add this exact Redirect URI to your app and save it:\n\n{activeRedirectUri}\n\nThen approve Wonder Widgets in the browser that opens. A Client Secret is not needed for this PKCE flow.",
+                        "Spotify Setup",
+                        MessageBoxButtons.OK,
+                        MessageBoxIcon.Information);
+
+                    btnGetToken.Enabled = false;
+                    try
+                    {
+                        using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(3));
+                        _cfg.SpotifyRefreshToken = await SpotifyOAuthFlow.GetRefreshTokenAsync(_cfg.SpotifyClientId, activeRedirectUri, timeout.Token);
+                        _cfg.SpotifyUsePkce = true;
+                        SaveConfig();
+                        SyncSpotifyOptions();
+                        MessageBox.Show("Spotify is connected. Your refresh token has been saved in the local Wonder Widgets configuration.", "Spotify Setup", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                        RebuildCards(preserveScroll: true);
+                    }
+                    catch (OperationCanceledException)
+                    {
+                        MessageBox.Show("Spotify authorization timed out. Please try again.", "Spotify Setup", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                    }
+                    catch (Exception ex)
+                    {
+                        MessageBox.Show($"Could not get a Spotify refresh token:\n\n{ex.Message}", "Spotify Setup", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                    }
+                    finally
+                    {
+                        if (!btnGetToken.IsDisposed) btnGetToken.Enabled = true;
+                    }
+                };
+                behCtrls.Add(btnGetToken);
+                by += 38;
             }
 
             var cBehavior = new WonderCard("Behavior & Volume Control", cw, by + 8);
