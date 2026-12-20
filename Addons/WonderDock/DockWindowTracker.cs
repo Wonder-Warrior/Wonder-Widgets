@@ -978,19 +978,8 @@ internal sealed class DockWindowTracker : IDisposable
     public void SetWindowsTaskbarHidden(bool hide)
     {
         if (hide == _taskbarHiddenByUs) return;
-        try
-        {
-            int cmd = hide ? SW_HIDE : SW_SHOW;
-            IntPtr primary = FindWindow("Shell_TrayWnd", null);
-            if (primary != IntPtr.Zero) ShowWindow(primary, cmd);
-
-            IntPtr secondary = IntPtr.Zero;
-            while ((secondary = FindWindowEx(IntPtr.Zero, secondary, "Shell_SecondaryTrayWnd", null)) != IntPtr.Zero)
-                ShowWindow(secondary, cmd);
-
-            _taskbarHiddenByUs = hide;
-        }
-        catch { }
+        WonderWidgets.SDK.TaskbarController.SetHidden("wonder-dock", hide);
+        _taskbarHiddenByUs = hide;
     }
 
     public static void EndProcessTask(IntPtr hwnd)

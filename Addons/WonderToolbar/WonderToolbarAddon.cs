@@ -414,19 +414,8 @@ public sealed class WonderToolbarAddon : IWidgetAddon
     private void SetWindowsTaskbarHidden(bool hide)
     {
         if (hide == _taskbarHiddenByUs) return;
-        try
-        {
-            int cmd = hide ? 0 /* SW_HIDE */ : 5 /* SW_SHOW */;
-            IntPtr primary = FindWindow("Shell_TrayWnd", null);
-            if (primary != IntPtr.Zero) ShowWindow(primary, cmd);
-
-            IntPtr secondary = IntPtr.Zero;
-            while ((secondary = FindWindowEx(IntPtr.Zero, secondary, "Shell_SecondaryTrayWnd", null)) != IntPtr.Zero)
-                ShowWindow(secondary, cmd);
-
-            _taskbarHiddenByUs = hide;
-        }
-        catch { }
+        TaskbarController.SetHidden("wonder-toolbar", hide);
+        _taskbarHiddenByUs = hide;
     }
 
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern IntPtr FindWindow(string? cls, string? title);
