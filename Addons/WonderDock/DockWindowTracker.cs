@@ -427,36 +427,79 @@ internal sealed class DockWindowTracker : IDisposable
 
     private static Bitmap? BitmapFromHBitmapWithAlpha(IntPtr hBitmap)
     {
+        if (hBitmap == IntPtr.Zero) return null;
         try
         {
-            using var tmp = Image.FromHbitmap(hBitmap);
-            var rect = new Rectangle(0, 0, tmp.Width, tmp.Height);
-            var srcData = tmp.LockBits(rect, ImageLockMode.ReadOnly, PixelFormat.Format32bppArgb);
+            if (GetObjectBitmap(hBitmap, Marshal.SizeOf<BITMAP_STRUCT>(), out var bm) == 0 ||
+                bm.bmWidth <= 0 || bm.bmHeight <= 0)
+                return null;
+
+            int w = bm.bmWidth;
+            int h = bm.bmHeight;
+            var bmi = new BITMAPINFOHEADER_DIB
+            {
+                biSize = (uint)Marshal.SizeOf<BITMAPINFOHEADER_DIB>(),
+                biWidth = w,
+                biHeight = -h, // top-down
+                biPlanes = 1,
+                biBitCount = 32,
+                biCompression = 0 // BI_RGB
+            };
+
+            byte[] buf = new byte[w * h * 4];
+            IntPtr screenDc = GetDC(IntPtr.Zero);
             try
             {
-                var dst = new Bitmap(tmp.Width, tmp.Height, PixelFormat.Format32bppPArgb);
-                var dstData = dst.LockBits(rect, ImageLockMode.WriteOnly, PixelFormat.Format32bppPArgb);
-                try
-                {
-                    int bytes = Math.Abs(srcData.Stride) * tmp.Height;
-                    var buf = new byte[bytes];
-                    Marshal.Copy(srcData.Scan0, buf, 0, bytes);
-                    for (int i = 0; i + 3 < bytes; i += 4)
-                    {
-                        byte a = buf[i + 3];
-                        if (a < 255)
-                        {
-                            buf[i]     = (byte)((buf[i] * a) / 255);
-                            buf[i + 1] = (byte)((buf[i + 1] * a) / 255);
-                            buf[i + 2] = (byte)((buf[i + 2] * a) / 255);
-                        }
-                    }
-                    Marshal.Copy(buf, 0, dstData.Scan0, bytes);
-                }
-                finally { dst.UnlockBits(dstData); }
-                return dst;
+                if (GetDIBits(screenDc, hBitmap, 0, (uint)h, buf, ref bmi, 0) == 0)
+                    return null;
             }
-            finally { tmp.UnlockBits(srcData); }
+            finally
+            {
+                ReleaseDC(IntPtr.Zero, screenDc);
+            }
+
+            // Verify real alpha exists; some legacy icons return 0 alpha for every pixel
+            bool hasAlpha = false;
+            bool hasNonOpaque = false;
+            for (int i = 3; i < buf.Length; i += 4)
+            {
+                byte a = buf[i];
+                if (a > 0) hasAlpha = true;
+                if (a < 255) hasNonOpaque = true;
+                if (hasAlpha && hasNonOpaque) break;
+            }
+
+            if (!hasAlpha)
+                return null; // Let SHGetImageList / Icon.FromHandle extract with mask instead of solid black!
+
+            // Premultiply RGB by Alpha for Format32bppPArgb (exact layered window composition)
+            for (int i = 0; i + 3 < buf.Length; i += 4)
+            {
+                byte a = buf[i + 3];
+                if (a == 0)
+                {
+                    buf[i] = buf[i + 1] = buf[i + 2] = 0;
+                }
+                else if (a < 255)
+                {
+                    buf[i]     = (byte)((buf[i] * a + 127) / 255);
+                    buf[i + 1] = (byte)((buf[i + 1] * a + 127) / 255);
+                    buf[i + 2] = (byte)((buf[i + 2] * a + 127) / 255);
+                }
+            }
+
+            var dst = new Bitmap(w, h, PixelFormat.Format32bppPArgb);
+            var rect = new Rectangle(0, 0, w, h);
+            var dstData = dst.LockBits(rect, ImageLockMode.WriteOnly, PixelFormat.Format32bppPArgb);
+            try
+            {
+                Marshal.Copy(buf, 0, dstData.Scan0, buf.Length);
+            }
+            finally
+            {
+                dst.UnlockBits(dstData);
+            }
+            return dst;
         }
         catch { return null; }
     }
@@ -656,6 +699,94 @@ internal sealed class DockWindowTracker : IDisposable
         catch { }
     }
 
+    public static void EndProcessTask(IntPtr hwnd)
+    {
+        if (hwnd == IntPtr.Zero) return;
+        try
+        {
+            GetWindowThreadProcessId(hwnd, out uint pid);
+            if (pid != 0)
+            {
+                using var p = Process.GetProcessById((int)pid);
+                p.Kill(entireProcessTree: false);
+            }
+        }
+        catch { }
+    }
+
+    public static void CloseAllWindows(List<IntPtr> hwnds)
+    {
+        foreach (var h in hwnds)
+            CloseWindow(h);
+    }
+
+    public static long QueryRecycleBinCount()
+    {
+        try
+        {
+            var info = new SHQUERYRBINFO { cbSize = (uint)Marshal.SizeOf<SHQUERYRBINFO>() };
+            if (SHQueryRecycleBinW(null, ref info) == 0)
+                return info.i64NumItems;
+        }
+        catch { }
+        return 0;
+    }
+
+    public static void OpenRecycleBin()
+    {
+        try { Process.Start(new ProcessStartInfo("explorer.exe", "shell:RecycleBinFolder") { UseShellExecute = true }); }
+        catch { }
+    }
+
+    public static void EmptyRecycleBin(IntPtr ownerHwnd)
+    {
+        ThreadPool.QueueUserWorkItem(_ =>
+        {
+            try { SHEmptyRecycleBinW(ownerHwnd, null, 0x00000002 /* SHERB_NOPROGRESSUI */); }
+            catch { }
+        });
+    }
+
+    public static void SendMediaKey(byte vk)
+    {
+        keybd_event(vk, 0, 0, UIntPtr.Zero);
+        keybd_event(vk, 0, 0x0002, UIntPtr.Zero);
+    }
+
+    public static void ToggleTaskView()
+    {
+        keybd_event(0x5B, 0, 0, UIntPtr.Zero);
+        keybd_event(0x09, 0, 0, UIntPtr.Zero);
+        keybd_event(0x09, 0, 0x0002, UIntPtr.Zero);
+        keybd_event(0x5B, 0, 0x0002, UIntPtr.Zero);
+    }
+
+    public static void CreateNewDesktop()
+    {
+        keybd_event(0x5B, 0, 0, UIntPtr.Zero);
+        keybd_event(0x11, 0, 0, UIntPtr.Zero);
+        keybd_event(0x44, 0, 0, UIntPtr.Zero);
+        keybd_event(0x44, 0, 0x0002, UIntPtr.Zero);
+        keybd_event(0x11, 0, 0x0002, UIntPtr.Zero);
+        keybd_event(0x5B, 0, 0x0002, UIntPtr.Zero);
+    }
+
+    public static void ToggleShowDesktop()
+    {
+        keybd_event(0x5B, 0, 0, UIntPtr.Zero);
+        keybd_event(0x44, 0, 0, UIntPtr.Zero);
+        keybd_event(0x44, 0, 0x0002, UIntPtr.Zero);
+        keybd_event(0x5B, 0, 0x0002, UIntPtr.Zero);
+    }
+
+    public static void OpenWindowsSearch()
+    {
+        keybd_event(0x5B, 0, 0, UIntPtr.Zero);
+        keybd_event(0x53, 0, 0, UIntPtr.Zero);
+        keybd_event(0x53, 0, 0x0002, UIntPtr.Zero);
+        keybd_event(0x5B, 0, 0x0002, UIntPtr.Zero);
+    }
+
     public string QueryProcessPathCached(uint pid)
     {
         if (_pidPathCache.TryGetValue(pid, out var p)) return p;
@@ -835,5 +966,38 @@ internal sealed class DockWindowTracker : IDisposable
     [DllImport("kernel32.dll")] private static extern uint GetCurrentThreadId();
     [DllImport("kernel32.dll", SetLastError = true)] private static extern IntPtr OpenProcess(uint dwDesiredAccess, bool bInheritHandle, uint dwProcessId);
     [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)] private static extern bool QueryFullProcessImageName(IntPtr hProcess, uint dwFlags, [Out] char[] lpExeName, ref uint lpdwSize);
+    [StructLayout(LayoutKind.Sequential)]
+    private struct BITMAP_STRUCT
+    {
+        public int bmType, bmWidth, bmHeight, bmWidthBytes;
+        public ushort bmPlanes, bmBitsPixel;
+        public IntPtr bmBits;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct BITMAPINFOHEADER_DIB
+    {
+        public uint biSize;
+        public int biWidth, biHeight;
+        public ushort biPlanes, biBitCount;
+        public uint biCompression, biSizeImage;
+        public int biXPelsPerMeter, biYPelsPerMeter;
+        public uint biClrUsed, biClrImportant;
+    }
+
+    [StructLayout(LayoutKind.Sequential, Pack = 4)]
+    private struct SHQUERYRBINFO
+    {
+        public uint cbSize;
+        public long i64Size;
+        public long i64NumItems;
+    }
+
+    [DllImport("shell32.dll", CharSet = CharSet.Unicode)] private static extern int SHQueryRecycleBinW(string? pszRootPath, ref SHQUERYRBINFO pSHQueryRBInfo);
+    [DllImport("shell32.dll", CharSet = CharSet.Unicode)] private static extern int SHEmptyRecycleBinW(IntPtr hwnd, string? pszRootPath, uint dwFlags);
+    [DllImport("gdi32.dll", EntryPoint = "GetObjectW")] private static extern int GetObjectBitmap(IntPtr hObj, int cbBuffer, out BITMAP_STRUCT lpvObject);
+    [DllImport("gdi32.dll")] private static extern int GetDIBits(IntPtr hdc, IntPtr hbm, uint start, uint cLines, [Out] byte[] lpvBits, ref BITMAPINFOHEADER_DIB lpbmi, uint usage);
+    [DllImport("user32.dll")] private static extern IntPtr GetDC(IntPtr hWnd);
+    [DllImport("user32.dll")] private static extern int ReleaseDC(IntPtr hWnd, IntPtr hDC);
     [DllImport("kernel32.dll", SetLastError = true)] private static extern bool CloseHandle(IntPtr hObject);
 }

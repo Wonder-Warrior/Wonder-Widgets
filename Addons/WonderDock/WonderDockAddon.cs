@@ -203,7 +203,19 @@ public sealed class WonderDockAddon : IWidgetAddon
                 new ToggleItem("Remove Windows Taskbar", _cfg.HideWindowsTaskbar,
                     v => { _cfg.HideWindowsTaskbar = v; SaveAndApply(); }, Span: SettingSpan.Half),
                 new ToggleItem("Show Running Apps", _cfg.ShowRunningApps,
-                    v => { _cfg.ShowRunningApps = v; SaveAndApply(); }, Span: SettingSpan.Half)
+                    v => { _cfg.ShowRunningApps = v; SaveAndApply(); }, Span: SettingSpan.Half),
+                new ToggleItem("Search Module", _cfg.ShowSearchButton,
+                    v => { _cfg.ShowSearchButton = v; SaveAndApply(); }, Span: SettingSpan.Third),
+                new ToggleItem("Task View", _cfg.ShowTaskViewButton,
+                    v => { _cfg.ShowTaskViewButton = v; SaveAndApply(); }, Span: SettingSpan.Third),
+                new ToggleItem("Media Controls", _cfg.ShowMediaModule,
+                    v => { _cfg.ShowMediaModule = v; SaveAndApply(); }, Span: SettingSpan.Third),
+                new ToggleItem("Recycle Bin", _cfg.ShowRecycleBin,
+                    v => { _cfg.ShowRecycleBin = v; SaveAndApply(); }, Span: SettingSpan.Third),
+                new ToggleItem("Show Desktop", _cfg.ShowDesktopButton,
+                    v => { _cfg.ShowDesktopButton = v; SaveAndApply(); }, Span: SettingSpan.Third),
+                new ToggleItem("End Task Menu", _cfg.ShowEndTask,
+                    v => { _cfg.ShowEndTask = v; SaveAndApply(); }, Span: SettingSpan.Third)
             ],
 
             DataSource =

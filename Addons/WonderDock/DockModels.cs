@@ -13,7 +13,7 @@ public sealed class DockPinnedApp
 
 public sealed class WonderDockConfig
 {
-    public string PresetName { get; set; } = "Wonder Emerald";
+    public string PresetName { get; set; } = "Seelen UI";
 
     // Layout & Placement
     public string Position { get; set; } = "Bottom";       // Bottom | Top | Left | Right
@@ -24,20 +24,26 @@ public sealed class WonderDockConfig
     public bool HideWindowsTaskbar { get; set; } = false;
     public bool PauseInGameMode { get; set; } = true;
 
-    // Sizing & macOS/Seelen Wave Animation
-    public int IconSize { get; set; } = 50;                // 28..68 px
-    public int ZoomSize { get; set; } = 70;                // 44..108 px (pop-up peak size)
+    // Sizing & Seelen Weg / macOS Wave Animation
+    public int IconSize { get; set; } = 44;                // 28..68 px
+    public int ZoomSize { get; set; } = 64;                // 44..108 px (pop-up peak size)
     public float WaveRadius { get; set; } = 2.4f;          // 1.2..4.0 wave spread
-    public int PopLiftPx { get; set; } = 12;               // 0..32 px upward pop-up lift
+    public int PopLiftPx { get; set; } = 10;               // 0..32 px upward pop-up lift
     public bool EnableMagnification { get; set; } = true;
     public bool EnableLaunchBounce { get; set; } = true;
-    public int ItemSpacing { get; set; } = 8;              // 2..20 px
-    public int Padding { get; set; } = 8;                  // 4..20 px
+    public int ItemSpacing { get; set; } = 6;              // 2..20 px
+    public int Padding { get; set; } = 7;                  // 4..20 px
     public int EdgeMargin { get; set; } = 8;               // 0..32 px
-    public int CornerRadius { get; set; } = 14;            // 0..36 px
+    public int CornerRadius { get; set; } = 12;            // 0..36 px
 
-    // Features & Indicators
+    // Seelen UI Weg Dock Modules & Features
     public bool ShowStartButton { get; set; } = true;
+    public bool ShowSearchButton { get; set; } = true;
+    public bool ShowTaskViewButton { get; set; } = true;
+    public bool ShowMediaModule { get; set; } = true;
+    public bool ShowRecycleBin { get; set; } = true;
+    public bool ShowDesktopButton { get; set; } = true;
+    public bool ShowEndTask { get; set; } = true;
     public bool UseCustomStartMenu { get; set; } = true;
     public bool ShowRunningApps { get; set; } = true;
     public bool ShowTooltips { get; set; } = true;
@@ -46,13 +52,13 @@ public sealed class WonderDockConfig
     public bool SeparateRunningApps { get; set; } = true;
     public bool MiddleClickNewInstance { get; set; } = true;
 
-    // Appearance & Icon Filter (Wonder Emerald default)
-    public string BgColor { get; set; } = "090E0B";
-    public int BgOpacity { get; set; } = 0;                // 0..250 (0 = transparent, no background bar)
-    public string BorderColor { get; set; } = "3BFF53";
-    public int BorderOpacity { get; set; } = 105;
-    public string AccentColor { get; set; } = "3BFF53";
-    public string IndicatorColor { get; set; } = "3BFF53";
+    // Appearance & Icon Filter (Seelen UI / Precision Matte default)
+    public string BgColor { get; set; } = "131513";
+    public int BgOpacity { get; set; } = 228;              // 0..250 (0 = transparent floating icons)
+    public string BorderColor { get; set; } = "FFFFFF";
+    public int BorderOpacity { get; set; } = 28;
+    public string AccentColor { get; set; } = "B4F030";
+    public string IndicatorColor { get; set; } = "B4F030";
     public string IconFilter { get; set; } = "Normal";     // Normal | Monochrome | Accent Tint
     public int IconBrightness { get; set; } = 100;         // 60..130 %
 
@@ -64,7 +70,20 @@ public sealed class WonderDockConfig
         JsonSerializer.Deserialize<WonderDockConfig>(JsonSerializer.Serialize(this))!;
 }
 
-internal enum DockEntryKind { StartButton, Separator, PinnedApp, RunningApp }
+internal enum DockEntryKind
+{
+    StartButton,
+    SearchButton,
+    TaskViewButton,
+    Separator,
+    PinnedApp,
+    RunningApp,
+    MediaPrev,
+    MediaPlayPause,
+    MediaNext,
+    RecycleBin,
+    ShowDesktop
+}
 
 internal sealed class DockItemModel
 {
@@ -96,6 +115,18 @@ internal static class DockPresets
 {
     public static readonly Dictionary<string, Func<WonderDockConfig>> All = new(StringComparer.OrdinalIgnoreCase)
     {
+        ["Seelen UI"] = () => new WonderDockConfig
+        {
+            PresetName = "Seelen UI",
+            Position = "Bottom", DockMode = "Floating Pill", HideMode = "OnOverlap",
+            IconSize = 44, ZoomSize = 64, WaveRadius = 2.4f, PopLiftPx = 10,
+            EnableMagnification = true, EnableLaunchBounce = true, UseCustomStartMenu = true,
+            ShowStartButton = true, ShowSearchButton = true, ShowTaskViewButton = true,
+            ShowMediaModule = true, ShowRecycleBin = true, ShowDesktopButton = true, ShowEndTask = true,
+            ItemSpacing = 6, Padding = 7, EdgeMargin = 8, CornerRadius = 12,
+            BgColor = "131513", BgOpacity = 228, BorderColor = "FFFFFF", BorderOpacity = 28,
+            AccentColor = "B4F030", IndicatorColor = "B4F030", IconFilter = "Normal", IconBrightness = 100
+        },
         ["Wonder Emerald"] = () => new WonderDockConfig
         {
             PresetName = "Wonder Emerald",

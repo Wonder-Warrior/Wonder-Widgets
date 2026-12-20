@@ -47,6 +47,8 @@ internal sealed unsafe class DockOverlayForm : Form
     private long _lastFrameTs = Stopwatch.GetTimestamp();
     private long _lastWindowPollTick;
     private long _lastOverlapPollTick;
+    private long _lastRecyclePollTick;
+    private long _recycleBinCount;
     private long _edgeEnterTick;
     private long _hoverLeaveTick;
 
@@ -272,11 +274,13 @@ internal sealed unsafe class DockOverlayForm : Form
     {
         bool needWins = nowTick - _lastWindowPollTick >= 650;
         bool needOverlap = _cfg.HideMode == "OnOverlap" && nowTick - _lastOverlapPollTick >= 550;
-        if (!needWins && !needOverlap) return;
+        bool needRecycle = _cfg.ShowRecycleBin && nowTick - _lastRecyclePollTick >= 4000;
+        if (!needWins && !needOverlap && !needRecycle) return;
         if (Interlocked.CompareExchange(ref _pollBusy, 1, 0) != 0) return;
 
         if (needWins) _lastWindowPollTick = nowTick;
         if (needOverlap) _lastOverlapPollTick = nowTick;
+        if (needRecycle) _lastRecyclePollTick = nowTick;
         IntPtr selfHwnd = IsHandleCreated ? Handle : IntPtr.Zero;
         Rectangle overlapBand = needOverlap ? GetOverlapCheckBand() : Rectangle.Empty;
 
@@ -286,6 +290,7 @@ internal sealed unsafe class DockOverlayForm : Form
             {
                 List<DockWindowTracker.RunningWindowInfo>? wins = needWins ? _tracker.SnapshotRunningWindows(selfHwnd) : null;
                 bool? overlap = needOverlap ? _tracker.IsAnyWindowOverlappingEdge(selfHwnd, overlapBand) : null;
+                long? binCount = needRecycle ? DockWindowTracker.QueryRecycleBinCount() : null;
 
                 if (!IsDisposed && IsHandleCreated)
                 {
@@ -293,6 +298,7 @@ internal sealed unsafe class DockOverlayForm : Form
                     {
                         if (IsDisposed) return;
                         if (overlap.HasValue) _overlappedByWindow = overlap.Value;
+                        if (binCount.HasValue) _recycleBinCount = binCount.Value;
                         if (wins != null) ApplyWindowSnapshot(wins);
                         if (!_animWake.IsSet)
                             RenderAndCommit(forceFull: false);
@@ -347,6 +353,31 @@ internal sealed unsafe class DockOverlayForm : Form
             start.WindowCount = 0;
             nextItems.Add(start);
         }
+
+        if (_cfg.ShowSearchButton)
+        {
+            var search = ReuseOrCreate("__search__", DockEntryKind.SearchButton);
+            search.DisplayName = "Search";
+            search.IsPinned = true;
+            search.IsRunning = false;
+            search.IsFocused = false;
+            search.WindowCount = 0;
+            nextItems.Add(search);
+        }
+
+        if (_cfg.ShowTaskViewButton)
+        {
+            var tv = ReuseOrCreate("__taskview__", DockEntryKind.TaskViewButton);
+            tv.DisplayName = "Task View";
+            tv.IsPinned = true;
+            tv.IsRunning = false;
+            tv.IsFocused = false;
+            tv.WindowCount = 0;
+            nextItems.Add(tv);
+        }
+
+        if (nextItems.Count > 0 && (_cfg.PinnedApps.Count > 0 || _cfg.ShowRunningApps))
+            nextItems.Add(new DockItemModel { Key = "__sep_sys__", Kind = DockEntryKind.Separator });
 
         foreach (var pin in _cfg.PinnedApps)
         {
@@ -409,9 +440,55 @@ internal sealed unsafe class DockOverlayForm : Form
 
             if (tempApps.Count > 0)
             {
-                if (_cfg.SeparateRunningApps && nextItems.Count > 0)
+                if (_cfg.SeparateRunningApps && nextItems.Count > 0 && nextItems[^1].Kind != DockEntryKind.Separator)
                     nextItems.Add(new DockItemModel { Key = "__sep__", Kind = DockEntryKind.Separator });
                 nextItems.AddRange(tempApps);
+            }
+        }
+
+        // Seelen UI Weg right-side utility modules: Media Controls, Recycle Bin, Show Desktop
+        if (_cfg.ShowMediaModule)
+        {
+            if (nextItems.Count > 0 && nextItems[^1].Kind != DockEntryKind.Separator)
+                nextItems.Add(new DockItemModel { Key = "__sep_media__", Kind = DockEntryKind.Separator });
+
+            var prev = ReuseOrCreate("__media_prev__", DockEntryKind.MediaPrev);
+            prev.DisplayName = "Previous Track"; prev.IsPinned = true; prev.IsRunning = false; prev.IsFocused = false; prev.WindowCount = 0;
+            var play = ReuseOrCreate("__media_play__", DockEntryKind.MediaPlayPause);
+            play.DisplayName = "Play / Pause"; play.IsPinned = true; play.IsRunning = false; play.IsFocused = false; play.WindowCount = 0;
+            var next = ReuseOrCreate("__media_next__", DockEntryKind.MediaNext);
+            next.DisplayName = "Next Track"; next.IsPinned = true; next.IsRunning = false; next.IsFocused = false; next.WindowCount = 0;
+
+            nextItems.Add(prev);
+            nextItems.Add(play);
+            nextItems.Add(next);
+        }
+
+        if (_cfg.ShowRecycleBin || _cfg.ShowDesktopButton)
+        {
+            if (nextItems.Count > 0 && nextItems[^1].Kind != DockEntryKind.Separator)
+                nextItems.Add(new DockItemModel { Key = "__sep_util__", Kind = DockEntryKind.Separator });
+
+            if (_cfg.ShowRecycleBin)
+            {
+                var bin = ReuseOrCreate("__recycle_bin__", DockEntryKind.RecycleBin);
+                bin.DisplayName = _recycleBinCount > 0 ? $"Recycle Bin ({_recycleBinCount})" : "Recycle Bin";
+                bin.IsPinned = true;
+                bin.IsRunning = false;
+                bin.IsFocused = false;
+                bin.WindowCount = (int)Math.Min(99, _recycleBinCount);
+                nextItems.Add(bin);
+            }
+
+            if (_cfg.ShowDesktopButton)
+            {
+                var desk = ReuseOrCreate("__show_desktop__", DockEntryKind.ShowDesktop);
+                desk.DisplayName = "Show Desktop";
+                desk.IsPinned = true;
+                desk.IsRunning = false;
+                desk.IsFocused = false;
+                desk.WindowCount = 0;
+                nextItems.Add(desk);
             }
         }
 
@@ -702,8 +779,19 @@ internal sealed unsafe class DockOverlayForm : Form
         }
 
         _hoveredIndex = newHovered;
-        _tooltipAlpha = 0f;
-        _hasTooltipPos = false;
+
+        // Floating text tooltip for non-running items / Seelen Weg utility modules
+        bool showTextTip = _cfg.ShowTooltips && hovering && !_menuOpen && newHovered >= 0 && newHovered < _items.Count &&
+                           !(_items[newHovered].IsRunning && _items[newHovered].Windows.Count > 0);
+        float tipTarget = showTextTip ? 1f : 0f;
+        if (showTextTip)
+            _tooltipText = _items[newHovered].DisplayName;
+        _tooltipAlpha += (tipTarget - _tooltipAlpha) * (1f - MathF.Exp(-20f * dt));
+        if (MathF.Abs(tipTarget - _tooltipAlpha) < 0.01f)
+            _tooltipAlpha = tipTarget;
+        else
+            anyMoving = true;
+        if (_tooltipAlpha <= 0.005f) _hasTooltipPos = false;
 
         // Live DWM window preview popup (dwell-gated + anchored to stable dock edge so it never spams SetWindowPos or jitters)
         long nowMs = Environment.TickCount64;
@@ -1064,6 +1152,26 @@ internal sealed unsafe class DockOverlayForm : Form
             {
                 DrawStartButtonIcon(g, tileRect, accentCol, item.HoverGlow);
             }
+            else if (item.Kind == DockEntryKind.SearchButton)
+            {
+                DrawSearchIcon(g, tileRect, accentCol, item.HoverGlow);
+            }
+            else if (item.Kind == DockEntryKind.TaskViewButton)
+            {
+                DrawTaskViewIcon(g, tileRect, accentCol, item.HoverGlow);
+            }
+            else if (item.Kind is DockEntryKind.MediaPrev or DockEntryKind.MediaPlayPause or DockEntryKind.MediaNext)
+            {
+                DrawMediaIcon(g, tileRect, item.Kind, accentCol, item.HoverGlow);
+            }
+            else if (item.Kind == DockEntryKind.RecycleBin)
+            {
+                DrawRecycleBinIcon(g, tileRect, _recycleBinCount > 0, accentCol, item.HoverGlow);
+            }
+            else if (item.Kind == DockEntryKind.ShowDesktop)
+            {
+                DrawShowDesktopIcon(g, tileRect, accentCol, item.HoverGlow);
+            }
             else
             {
                 var bmp = _tracker.GetOrExtractIcon(item.Key, item.IconPath, item.PrimaryHwnd, item.DisplayName);
@@ -1100,10 +1208,11 @@ internal sealed unsafe class DockOverlayForm : Form
                 g.FillPath(dbr, dp);
             }
 
-            // Instance counter badge
-            if (_cfg.ShowInstanceCounter && item.WindowCount > 1)
+            // Instance counter badge (multi-window apps + non-empty Recycle Bin)
+            if (_cfg.ShowInstanceCounter && (item.WindowCount > 1 || (item.Kind == DockEntryKind.RecycleBin && _recycleBinCount > 0)))
             {
-                string cntText = item.WindowCount > 9 ? "9+" : item.WindowCount.ToString();
+                long countVal = item.Kind == DockEntryKind.RecycleBin ? _recycleBinCount : item.WindowCount;
+                string cntText = countVal > 9 ? "9+" : countVal.ToString();
                 float bSz = 16f;
                 var bRect = new RectangleF(tileRect.Right - bSz + 1f, tileRect.Top - 1f, bSz, bSz);
                 using var bp = WonderTheme.RoundRect(bRect, bSz * 0.5f);
@@ -1166,6 +1275,104 @@ internal sealed unsafe class DockOverlayForm : Form
                 g.FillPath(br, tp);
             }
         }
+    }
+
+    private static void DrawSearchIcon(Graphics g, RectangleF r, Color accent, float hover)
+    {
+        Color col = Blend(Color.FromArgb(255, 226, 230, 224), accent, hover * 0.75f);
+        float cx = r.X + r.Width * 0.45f;
+        float cy = r.Y + r.Height * 0.45f;
+        float rad = r.Width * 0.22f;
+        using var pen = new Pen(col, MathF.Max(1.8f, r.Width * 0.055f)) { StartCap = LineCap.Round, EndCap = LineCap.Round };
+        g.DrawEllipse(pen, cx - rad, cy - rad, rad * 2f, rad * 2f);
+        float hOff = rad * 0.72f;
+        g.DrawLine(pen, cx + hOff, cy + hOff, r.X + r.Width * 0.78f, r.Y + r.Height * 0.78f);
+    }
+
+    private static void DrawTaskViewIcon(Graphics g, RectangleF r, Color accent, float hover)
+    {
+        Color fg = Blend(Color.FromArgb(255, 226, 230, 224), accent, hover * 0.7f);
+        Color bg = Color.FromArgb(140, fg);
+        float pad = r.Width * 0.20f;
+        float w = r.Width * 0.42f;
+        float h = r.Height * 0.34f;
+        using var backPen = new Pen(bg, MathF.Max(1.6f, r.Width * 0.045f));
+        using var frontPen = new Pen(fg, MathF.Max(1.7f, r.Width * 0.05f));
+        using var backP = WonderTheme.RoundRect(new RectangleF(r.X + pad + r.Width * 0.16f, r.Y + pad, w, h), 3f);
+        using var frontP = WonderTheme.RoundRect(new RectangleF(r.X + pad, r.Y + pad + r.Height * 0.22f, w, h), 3f);
+        g.DrawPath(backPen, backP);
+        using var fill = new SolidBrush(Color.FromArgb(95, fg));
+        g.FillPath(fill, frontP);
+        g.DrawPath(frontPen, frontP);
+    }
+
+    private static void DrawMediaIcon(Graphics g, RectangleF r, DockEntryKind kind, Color accent, float hover)
+    {
+        Color col = Blend(Color.FromArgb(255, 226, 230, 224), accent, hover * 0.85f);
+        using var br = new SolidBrush(col);
+        float cx = r.X + r.Width * 0.5f;
+        float cy = r.Y + r.Height * 0.5f;
+        float s = r.Width * 0.20f;
+
+        if (kind == DockEntryKind.MediaPlayPause)
+        {
+            g.FillPolygon(br, [new PointF(cx - s * 0.7f, cy - s), new PointF(cx + s * 1.0f, cy), new PointF(cx - s * 0.7f, cy + s)]);
+        }
+        else if (kind == DockEntryKind.MediaPrev)
+        {
+            g.FillRectangle(br, cx - s * 1.05f, cy - s * 0.85f, MathF.Max(2f, s * 0.28f), s * 1.7f);
+            g.FillPolygon(br, [new PointF(cx + s * 0.95f, cy - s * 0.85f), new PointF(cx - s * 0.55f, cy), new PointF(cx + s * 0.95f, cy + s * 0.85f)]);
+        }
+        else
+        {
+            g.FillPolygon(br, [new PointF(cx - s * 0.95f, cy - s * 0.85f), new PointF(cx + s * 0.55f, cy), new PointF(cx - s * 0.95f, cy + s * 0.85f)]);
+            g.FillRectangle(br, cx + s * 0.72f, cy - s * 0.85f, MathF.Max(2f, s * 0.28f), s * 1.7f);
+        }
+    }
+
+    private static void DrawRecycleBinIcon(Graphics g, RectangleF r, bool hasItems, Color accent, float hover)
+    {
+        Color col = Blend(hasItems ? Color.FromArgb(255, 240, 244, 238) : Color.FromArgb(255, 196, 202, 194), accent, hover * 0.75f);
+        float stroke = MathF.Max(1.6f, r.Width * 0.048f);
+        using var pen = new Pen(col, stroke) { StartCap = LineCap.Round, EndCap = LineCap.Round, LineJoin = LineJoin.Round };
+
+        float left = r.X + r.Width * 0.28f;
+        float right = r.X + r.Width * 0.72f;
+        float top = r.Y + r.Height * 0.32f;
+        float bottom = r.Y + r.Height * 0.78f;
+
+        g.DrawLine(pen, left - r.Width * 0.05f, top, right + r.Width * 0.05f, top);
+        g.DrawLine(pen, r.X + r.Width * 0.41f, top - r.Height * 0.09f, r.X + r.Width * 0.59f, top - r.Height * 0.09f);
+
+        var pts = new[]
+        {
+            new PointF(left, top),
+            new PointF(left + r.Width * 0.05f, bottom),
+            new PointF(right - r.Width * 0.05f, bottom),
+            new PointF(right, top)
+        };
+        if (hasItems)
+        {
+            using var fill = new SolidBrush(Color.FromArgb(55, accent));
+            g.FillPolygon(fill, pts);
+        }
+        g.DrawLines(pen, pts);
+
+        float ribTop = top + r.Height * 0.12f;
+        float ribBot = bottom - r.Height * 0.10f;
+        g.DrawLine(pen, r.X + r.Width * 0.43f, ribTop, r.X + r.Width * 0.44f, ribBot);
+        g.DrawLine(pen, r.X + r.Width * 0.57f, ribTop, r.X + r.Width * 0.56f, ribBot);
+    }
+
+    private static void DrawShowDesktopIcon(Graphics g, RectangleF r, Color accent, float hover)
+    {
+        Color col = Blend(Color.FromArgb(255, 210, 216, 208), accent, hover * 0.85f);
+        float stroke = MathF.Max(1.6f, r.Width * 0.048f);
+        using var pen = new Pen(col, stroke) { StartCap = LineCap.Round, EndCap = LineCap.Round };
+        var box = new RectangleF(r.X + r.Width * 0.22f, r.Y + r.Height * 0.26f, r.Width * 0.56f, r.Height * 0.48f);
+        using var bp = WonderTheme.RoundRect(box, 3f);
+        g.DrawPath(pen, bp);
+        g.DrawLine(pen, box.X + 3f, box.Bottom - box.Height * 0.28f, box.Right - 3f, box.Bottom - box.Height * 0.28f);
     }
 
     private void DrawFloatingTooltip(Graphics g, string text, float anchorX, float anchorY, float alpha, Color accent)
@@ -1326,6 +1533,24 @@ internal sealed unsafe class DockOverlayForm : Form
         }
     }
 
+    protected override void OnMouseWheel(MouseEventArgs e)
+    {
+        base.OnMouseWheel(e);
+        var hit = HitTestItem(e.Location);
+        if (hit != null && hit.IsRunning && hit.Windows.Count > 1)
+        {
+            int curIdx = 0;
+            for (int i = 0; i < hit.Windows.Count; i++)
+            {
+                if (hit.Windows[i] == hit.PrimaryHwnd) { curIdx = i; break; }
+            }
+            int nextIdx = (curIdx + (e.Delta > 0 ? 1 : -1) + hit.Windows.Count) % hit.Windows.Count;
+            DockWindowTracker.ActivateWindow(hit.Windows[nextIdx]);
+            _lastWindowPollTick = 0;
+            WakeAnimator();
+        }
+    }
+
     protected override void OnMouseUp(MouseEventArgs e)
     {
         base.OnMouseUp(e);
@@ -1337,12 +1562,37 @@ internal sealed unsafe class DockOverlayForm : Form
         var hit = HitTestItem(e.Location);
         if (hit == null) return;
 
-        if (hit.Kind == DockEntryKind.StartButton && _cfg.UseCustomStartMenu)
+        switch (hit.Kind)
         {
-            ToggleCustomStartMenu(hit);
-            return;
+            case DockEntryKind.StartButton:
+                if (_cfg.UseCustomStartMenu) ToggleCustomStartMenu(hit);
+                else _tracker.HandleItemClick(hit);
+                return;
+            case DockEntryKind.SearchButton:
+                if (_cfg.UseCustomStartMenu) ToggleCustomStartMenu(hit);
+                else DockWindowTracker.OpenWindowsSearch();
+                return;
+            case DockEntryKind.TaskViewButton:
+                DockWindowTracker.ToggleTaskView();
+                return;
+            case DockEntryKind.MediaPrev:
+                DockWindowTracker.SendMediaKey(0xB1 /* VK_MEDIA_PREV_TRACK */);
+                return;
+            case DockEntryKind.MediaPlayPause:
+                DockWindowTracker.SendMediaKey(0xB3 /* VK_MEDIA_PLAY_PAUSE */);
+                return;
+            case DockEntryKind.MediaNext:
+                DockWindowTracker.SendMediaKey(0xB0 /* VK_MEDIA_NEXT_TRACK */);
+                return;
+            case DockEntryKind.RecycleBin:
+                DockWindowTracker.OpenRecycleBin();
+                return;
+            case DockEntryKind.ShowDesktop:
+                DockWindowTracker.ToggleShowDesktop();
+                return;
         }
-        if (!hit.IsRunning && hit.Kind != DockEntryKind.StartButton)
+
+        if (!hit.IsRunning)
             hit.BouncePhase = 1f;
         _tracker.HandleItemClick(hit);
         _lastWindowPollTick = 0;
@@ -1364,7 +1614,7 @@ internal sealed unsafe class DockOverlayForm : Form
     {
         var entries = new List<WonderMenuEntry>();
 
-        if (item != null && item.Kind != DockEntryKind.StartButton)
+        if (item != null && item.Kind is DockEntryKind.PinnedApp or DockEntryKind.RunningApp)
         {
             entries.Add(new WonderMenuEntry(item.DisplayName, IsHeader: true));
             entries.Add(new WonderMenuEntry("", IsSeparator: true));
@@ -1388,20 +1638,69 @@ internal sealed unsafe class DockOverlayForm : Form
                 })));
             }
 
+            if (!string.IsNullOrWhiteSpace(item.LaunchPath) && File.Exists(item.LaunchPath))
+                entries.Add(new WonderMenuEntry("Open File Location", () =>
+                {
+                    try { Process.Start(new ProcessStartInfo("explorer.exe", $"/select,\"{item.LaunchPath}\"") { UseShellExecute = true }); } catch { }
+                }));
+
             if (item.IsRunning && item.PrimaryHwnd != IntPtr.Zero)
             {
                 entries.Add(new WonderMenuEntry("", IsSeparator: true));
-                entries.Add(new WonderMenuEntry("Close Window", () =>
+                if (item.Windows.Count > 1)
                 {
-                    DockWindowTracker.CloseWindow(item.PrimaryHwnd);
-                    _lastWindowPollTick = 0;
-                }, IsDanger: true));
+                    var allHwnds = new List<IntPtr>(item.Windows);
+                    entries.Add(new WonderMenuEntry($"Close All ({allHwnds.Count})", () =>
+                    {
+                        DockWindowTracker.CloseAllWindows(allHwnds);
+                        _lastWindowPollTick = 0;
+                    }, IsDanger: true));
+                }
+                else
+                {
+                    entries.Add(new WonderMenuEntry("Close Window", () =>
+                    {
+                        DockWindowTracker.CloseWindow(item.PrimaryHwnd);
+                        _lastWindowPollTick = 0;
+                    }, IsDanger: true));
+                }
+
+                if (_cfg.ShowEndTask)
+                {
+                    entries.Add(new WonderMenuEntry("End Task", () =>
+                    {
+                        DockWindowTracker.EndProcessTask(item.PrimaryHwnd);
+                        _lastWindowPollTick = 0;
+                    }, IsDanger: true));
+                }
             }
+            entries.Add(new WonderMenuEntry("", IsSeparator: true));
+        }
+        else if (item?.Kind == DockEntryKind.RecycleBin)
+        {
+            entries.Add(new WonderMenuEntry("Recycle Bin", IsHeader: true));
+            entries.Add(new WonderMenuEntry("", IsSeparator: true));
+            entries.Add(new WonderMenuEntry("Open Recycle Bin", DockWindowTracker.OpenRecycleBin));
+            entries.Add(new WonderMenuEntry("Empty Recycle Bin", () =>
+            {
+                DockWindowTracker.EmptyRecycleBin(Handle);
+                _lastRecyclePollTick = 0;
+            }, IsDanger: true));
+            entries.Add(new WonderMenuEntry("", IsSeparator: true));
+        }
+        else if (item?.Kind == DockEntryKind.TaskViewButton)
+        {
+            entries.Add(new WonderMenuEntry("Workspaces", IsHeader: true));
+            entries.Add(new WonderMenuEntry("", IsSeparator: true));
+            entries.Add(new WonderMenuEntry("Open Task View", DockWindowTracker.ToggleTaskView, Shortcut: "Win+Tab"));
+            entries.Add(new WonderMenuEntry("New Virtual Desktop", DockWindowTracker.CreateNewDesktop, Shortcut: "Win+Ctrl+D"));
             entries.Add(new WonderMenuEntry("", IsSeparator: true));
         }
         else
         {
             entries.Add(new WonderMenuEntry("Wonder Dock", IsHeader: true));
+            entries.Add(new WonderMenuEntry("", IsSeparator: true));
+            entries.Add(new WonderMenuEntry("Show Desktop", DockWindowTracker.ToggleShowDesktop, Shortcut: "Win+D"));
             entries.Add(new WonderMenuEntry("", IsSeparator: true));
         }
 
