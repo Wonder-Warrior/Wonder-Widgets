@@ -15,7 +15,8 @@ internal sealed record ImportedRainmeterClock(
     string SourceRelativePath,
     string Summary,
     WonderClockConfig Config,
-    HashSet<string> RequestedFontFaces);
+    HashSet<string> RequestedFontFaces,
+    List<(string SourceRelativePath, string DestFileName)> RequestedImages);
 
 internal sealed record RainmeterImportOutcome(
     ImportedRainmeterClock? Selected,
@@ -24,20 +25,22 @@ internal sealed record RainmeterImportOutcome(
 
 /// <summary>
 /// Parses Rainmeter skin packages (.rmskin ZIP archives) and standalone .ini skins,
-/// extracting ONLY the clock portion (Time / Date / Day meters + matching clock fonts)
-/// while leaving every other skin, image, plugin, script, and non-clock asset untouched.
+/// extracting ONLY the clock skin into a verbatim RainmeterClockSpec (+ matching clock fonts &amp; clock images)
+/// while leaving every other widget, skin, plugin, script, and non-clock asset in the package untouched.
 /// </summary>
 internal static class RainmeterClockImporter
 {
     private static readonly Regex VarRefRx = new(@"#([^#\r\n]+)#", RegexOptions.Compiled);
     private static readonly Regex SectionRefRx = new(@"\[([^\[\]\r\n]+)\]", RegexOptions.Compiled);
     private static readonly Regex SafeMathRx = new(@"^[0-9\.\+\-\*/\(\)\s]+$", RegexOptions.Compiled);
+    private static readonly Regex SubPairRx = new(@"""((?:""""|[^""])*)""\s*:\s*""((?:""""|[^""])*)""", RegexOptions.Compiled);
 
     private interface IRmSource : IDisposable
     {
         string PackageBaseName { get; }
         IEnumerable<string> EnumerateIniEntries();
         string? ReadText(string normalizedPath);
+        byte[]? ReadBytes(string normalizedPath);
         IEnumerable<(string FileName, Func<byte[]> ReadBytes)> EnumerateFontEntries();
     }
 
@@ -55,8 +58,7 @@ internal static class RainmeterClockImporter
             foreach (var e in _zip.Entries)
             {
                 if (string.IsNullOrEmpty(e.Name)) continue;
-                string norm = NormalizePath(e.FullName);
-                _entries.TryAdd(norm, e);
+                _entries.TryAdd(NormalizePath(e.FullName), e);
             }
         }
 
@@ -79,6 +81,15 @@ internal static class RainmeterClockImporter
             using var s = entry.Open();
             using var sr = new StreamReader(s, Encoding.UTF8, detectEncodingFromByteOrderMarks: true);
             return sr.ReadToEnd();
+        }
+
+        public byte[]? ReadBytes(string normalizedPath)
+        {
+            if (!_entries.TryGetValue(NormalizePath(normalizedPath), out var entry)) return null;
+            using var s = entry.Open();
+            using var ms = new MemoryStream();
+            s.CopyTo(ms);
+            return ms.ToArray();
         }
 
         public IEnumerable<(string FileName, Func<byte[]> ReadBytes)> EnumerateFontEntries()
@@ -137,8 +148,13 @@ internal static class RainmeterClockImporter
         public string? ReadText(string normalizedPath)
         {
             string full = Path.Combine(_rootDir, normalizedPath.Replace('/', Path.DirectorySeparatorChar));
-            if (!File.Exists(full)) return null;
-            return File.ReadAllText(full);
+            return File.Exists(full) ? File.ReadAllText(full) : null;
+        }
+
+        public byte[]? ReadBytes(string normalizedPath)
+        {
+            string full = Path.Combine(_rootDir, normalizedPath.Replace('/', Path.DirectorySeparatorChar));
+            return File.Exists(full) ? File.ReadAllBytes(full) : null;
         }
 
         public IEnumerable<(string FileName, Func<byte[]> ReadBytes)> EnumerateFontEntries()
@@ -175,41 +191,7 @@ internal static class RainmeterClockImporter
         }
     }
 
-    private sealed record TimeMeasureInfo(
-        string Name,
-        string Format,
-        bool HasTime,
-        bool HasSeconds,
-        bool HasAmPm,
-        bool Is24h,
-        bool HasDay,
-        bool HasDate,
-        bool HasCharacterSpacingSubstitute);
-
-    private sealed class ParsedClockMeter
-    {
-        public string Role = ""; // "Time" | "Date" | "Day"
-        public string SectionName = "";
-        public float ResolvedY;
-        public string FontFace = "";
-        public int FontSize;
-        public bool Bold;
-        public string ColorHex = "FFFFFF";
-        public int Alpha = 255;
-        public string Alignment = "Center";
-        public bool Uppercase;
-        public bool HasEffect;
-        public string EffectColorHex = "000000";
-        public int CharSpacing;
-        public string TimeStyle = "Plain";
-        public string? DateFormat;
-        public bool Is24h;
-        public bool ShowSeconds;
-        public bool ShowAmPm;
-        public string RawFormat = "";
-    }
-
-    public static RainmeterImportOutcome ImportInteractive(string filePath, FontLibrary? fonts, IWin32Window? owner)
+    public static RainmeterImportOutcome ImportInteractive(string filePath, FontLibrary? fonts, string presetsDir, IWin32Window? owner)
     {
         if (string.IsNullOrWhiteSpace(filePath) || !File.Exists(filePath))
             return new(null, 0, "Selected file does not exist.");
@@ -222,9 +204,7 @@ internal static class RainmeterClockImporter
             using IRmSource source = isZip ? new ZipRmSource(filePath) : new DiskIniSource(filePath);
             var candidates = DiscoverClockSkins(source);
             if (candidates.Count == 0)
-            {
                 return new(null, 0, "No Rainmeter clock skin (Measure=Time + String meters) was found in this package.");
-            }
 
             ImportedRainmeterClock chosen;
             if (candidates.Count == 1)
@@ -235,16 +215,35 @@ internal static class RainmeterClockImporter
             {
                 using var picker = new RainmeterClockPickerDialog(source.PackageBaseName, candidates);
                 if (picker.ShowDialog(owner) != DialogResult.OK || picker.SelectedClock == null)
-                    return new(null, 0, null); // User cancelled
+                    return new(null, 0, null);
                 chosen = picker.SelectedClock;
             }
 
+            // Extract ONLY fonts actually used by this clock skin
             int extractedFonts = 0;
             if (fonts != null && chosen.RequestedFontFaces.Count > 0)
             {
                 extractedFonts = ExtractMatchingClockFonts(source, chosen.RequestedFontFaces, fonts);
                 if (extractedFonts > 0)
                     fonts.ReloadLocalFonts();
+            }
+
+            // Extract ONLY image files directly referenced by this clock skin (if any)
+            if (chosen.RequestedImages.Count > 0 && chosen.Config.RainmeterSkin != null)
+            {
+                string assetFolder = chosen.Config.RainmeterSkin.AssetFolder;
+                string assetDir = Path.Combine(presetsDir, "RainmeterAssets", assetFolder);
+                Directory.CreateDirectory(assetDir);
+                foreach (var (srcPath, destName) in chosen.RequestedImages)
+                {
+                    try
+                    {
+                        byte[]? bytes = source.ReadBytes(srcPath);
+                        if (bytes is { Length: > 0 })
+                            File.WriteAllBytes(Path.Combine(assetDir, destName), bytes);
+                    }
+                    catch { }
+                }
             }
 
             return new(chosen, extractedFonts, null);
@@ -264,7 +263,7 @@ internal static class RainmeterClockImporter
             var doc = LoadIniWithIncludes(source, iniPath);
             if (doc == null) continue;
 
-            var parsed = TryExtractClockFromIni(doc, iniPath, source.PackageBaseName, out int score);
+            var parsed = TryExtractClockFromIni(source, doc, iniPath, source.PackageBaseName, out int score);
             if (parsed != null)
                 results.Add((parsed, score));
         }
@@ -331,26 +330,19 @@ internal static class RainmeterClockImporter
             string val = trimmed[(eq + 1)..].Trim();
 
             if (key.StartsWith("@Include", StringComparison.OrdinalIgnoreCase))
-            {
                 pendingIncludes.Add(val);
-            }
             else
-            {
                 target.GetOrCreate(currentSection)[key] = val;
-            }
         }
 
-        // Resolve @Include directives (relative to current file, #@#, or root config)
         var varsSnapshot = BuildVariablesMap(target, curDir, rootConfig, resourcesPath);
         foreach (var rawInc in pendingIncludes)
         {
             string expanded = ExpandVariables(rawInc, varsSnapshot).Replace('\\', '/').Trim();
             if (string.IsNullOrEmpty(expanded)) continue;
 
-            string candidate = expanded.Contains('/')
-                ? (expanded.StartsWith("Skins/", StringComparison.OrdinalIgnoreCase) || source.ReadText(expanded) != null
-                    ? expanded
-                    : CombineNormalized(curDir, expanded))
+            string candidate = expanded.StartsWith("Skins/", StringComparison.OrdinalIgnoreCase) || source.ReadText(expanded) != null
+                ? expanded
                 : CombineNormalized(curDir, expanded);
 
             if (source.ReadText(candidate) != null)
@@ -361,6 +353,7 @@ internal static class RainmeterClockImporter
     }
 
     private static ImportedRainmeterClock? TryExtractClockFromIni(
+        IRmSource source,
         IniDoc doc,
         string iniPath,
         string packageBaseName,
@@ -372,27 +365,72 @@ internal static class RainmeterClockImporter
         string resourcesPath = string.IsNullOrEmpty(rootConfig) ? "@Resources/" : $"{rootConfig}/@Resources/";
         var vars = BuildVariablesMap(doc, curDir, rootConfig, resourcesPath);
 
-        // 1. Find ONLY Measure=Time sections
-        var timeMeasures = new Dictionary<string, TimeMeasureInfo>(StringComparer.OrdinalIgnoreCase);
+        // 1. Classify ALL Measure sections: keep Time measures & String measures, track non-clock measures to exclude
+        var validMeasures = new Dictionary<string, RmMeasureSpec>(StringComparer.OrdinalIgnoreCase);
+        var timeMeasureNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var nonClockMeasureNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        bool hasSeconds = false;
+        bool hasClockTimeToken = false;
+
         foreach (var secName in doc.SectionOrder)
         {
             var sec = doc.Sections[secName];
-            if (!sec.TryGetValue("Measure", out var mType)) continue;
-            if (!ExpandVariables(mType, vars).Equals("Time", StringComparison.OrdinalIgnoreCase)) continue;
+            if (!sec.TryGetValue("Measure", out var mTypeRaw)) continue;
+            string mType = ExpandVariables(mTypeRaw, vars).Trim();
 
-            string fmt = sec.TryGetValue("Format", out var rawFmt) ? ExpandVariables(rawFmt, vars) : "%H:%M:%S";
-            bool hasSpaceSub = sec.TryGetValue("Substitute", out var subVal)
-                && subVal.Contains("\" \"", StringComparison.Ordinal)
-                || (subVal != null && Regex.IsMatch(subVal, @"""[A-Za-z]"":""[A-Za-z]\s+"""));
-            timeMeasures[secName] = AnalyzeTimeFormat(secName, fmt, hasSpaceSub);
+            if (mType.Equals("Time", StringComparison.OrdinalIgnoreCase))
+            {
+                string fmt = sec.TryGetValue("Format", out var rawFmt) ? ExpandVariables(rawFmt, vars) : "%H:%M:%S";
+                if (fmt.Contains("%S", StringComparison.Ordinal) || fmt.Contains("%#S", StringComparison.Ordinal)
+                    || fmt.Contains("%T", StringComparison.Ordinal) || fmt.Contains("%r", StringComparison.Ordinal)
+                    || fmt.Contains("%X", StringComparison.Ordinal))
+                    hasSeconds = true;
+
+                if (fmt.Contains("%H", StringComparison.Ordinal) || fmt.Contains("%I", StringComparison.Ordinal)
+                    || fmt.Contains("%#I", StringComparison.Ordinal) || fmt.Contains("%#H", StringComparison.Ordinal)
+                    || fmt.Contains("%M", StringComparison.Ordinal) || fmt.Contains("%R", StringComparison.Ordinal)
+                    || fmt.Contains("%T", StringComparison.Ordinal) || fmt.Contains("%r", StringComparison.Ordinal)
+                    || fmt.Contains("%X", StringComparison.Ordinal))
+                    hasClockTimeToken = true;
+
+                var spec = new RmMeasureSpec
+                {
+                    Name = secName,
+                    Kind = "Time",
+                    Format = fmt,
+                    RegExpSubstitute = sec.TryGetValue("RegExpSubstitute", out var rxSub) && TryEvalDoublePublic(ExpandVariables(rxSub, vars), 0) >= 0.5,
+                    Substitutes = sec.TryGetValue("Substitute", out var subRaw) ? ParseSubstitutes(ExpandVariables(subRaw, vars)) : []
+                };
+                validMeasures[secName] = spec;
+                timeMeasureNames.Add(secName);
+            }
+            else if (mType.Equals("String", StringComparison.OrdinalIgnoreCase))
+            {
+                string st = sec.TryGetValue("String", out var rawSt) ? ExpandVariables(rawSt, vars) : "";
+                validMeasures[secName] = new RmMeasureSpec
+                {
+                    Name = secName,
+                    Kind = "String",
+                    StaticText = st,
+                    RegExpSubstitute = sec.TryGetValue("RegExpSubstitute", out var rxSub) && TryEvalDoublePublic(ExpandVariables(rxSub, vars), 0) >= 0.5,
+                    Substitutes = sec.TryGetValue("Substitute", out var subRaw) ? ParseSubstitutes(ExpandVariables(subRaw, vars)) : []
+                };
+            }
+            else
+            {
+                nonClockMeasureNames.Add(secName);
+            }
         }
 
-        if (timeMeasures.Count == 0) return null;
+        if (timeMeasureNames.Count == 0) return null;
 
-        // 2. Walk String meters in section order (so Rainmeter relative Y=r / R resolves accurately)
-        var clockMeters = new List<ParsedClockMeter>();
-        float lastY = 0f;
-        float lastH = 24f;
+        // 2. Collect ALL clock meters in exact .ini Z-order (excluding hidden meters & meters bound to non-clock measures)
+        var displayName = BuildClockDisplayName(iniPath, packageBaseName);
+        string assetFolder = SanitizeFolderName(displayName);
+        var meters = new List<RmMeterSpec>();
+        var usedFonts = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var requestedImages = new List<(string SourcePath, string DestFileName)>();
+        int boundTimeMeterCount = 0;
 
         foreach (var secName in doc.SectionOrder)
         {
@@ -402,408 +440,387 @@ internal static class RainmeterClockImporter
                 continue;
 
             var merged = ResolveMeterWithStyles(doc, secName, vars);
-            if (!merged.TryGetValue("Meter", out var meterType)
-                || !meterType.Equals("String", StringComparison.OrdinalIgnoreCase))
+            if (!merged.TryGetValue("Meter", out var meterTypeRaw)) continue;
+            string meterType = meterTypeRaw.Trim();
+
+            if (merged.TryGetValue("Hidden", out var hid) && TryEvalDoublePublic(hid, 0) >= 0.5)
                 continue;
 
-            // Update Rainmeter relative Y cursor even for skipped non-clock meters
-            float y = ResolvePositionY(merged.GetValueOrDefault("Y"), lastY, lastH);
-            int fontSize = Math.Clamp((int)Math.Round(TryEvalDouble(merged.GetValueOrDefault("FontSize"), 18)), 8, 160);
-            float estH = Math.Max(fontSize * 1.35f, (float)TryEvalDouble(merged.GetValueOrDefault("H"), fontSize * 1.35f));
-            lastY = y;
-            lastH = estH;
-
-            if (merged.TryGetValue("Hidden", out var hid) && TryEvalDouble(hid, 0) >= 0.5)
+            // Skip any meter referencing a non-clock measure (CPU, RAM, Weather, Media, Plugin, etc.)
+            var referencedMeasures = ExtractReferencedMeasures(merged);
+            if (referencedMeasures.Any(rm => nonClockMeasureNames.Contains(rm)))
                 continue;
 
-            // Collect all Time measures referenced by this String meter
-            var boundTimes = FindBoundTimeMeasures(merged, timeMeasures);
-            if (boundTimes.Count == 0) continue;
+            if (meterType.Equals("String", StringComparison.OrdinalIgnoreCase))
+            {
+                bool bindsTime = referencedMeasures.Any(rm => timeMeasureNames.Contains(rm));
+                string rawText = merged.GetValueOrDefault("Text") ?? "";
+                bool hasStaticText = !string.IsNullOrWhiteSpace(rawText) && !SectionRefRx.IsMatch(rawText);
 
-            var parsed = ParseClockMeter(secName, merged, boundTimes, y, fontSize);
-            if (parsed != null)
-                clockMeters.Add(parsed);
+                // Keep clock-bound strings AND short decorative static separators/labels inside clock skins
+                if (!bindsTime && !(hasStaticText && rawText.Length <= 24))
+                    continue;
+
+                if (bindsTime) boundTimeMeterCount++;
+
+                var mSpec = BuildStringMeterSpec(secName, merged);
+                meters.Add(mSpec);
+                if (!string.IsNullOrWhiteSpace(mSpec.FontFace))
+                    usedFonts.Add(mSpec.FontFace);
+                foreach (var ins in mSpec.InlineSettings)
+                {
+                    if (ins.Setting.StartsWith("Face", StringComparison.OrdinalIgnoreCase))
+                    {
+                        var p = ins.Setting.Split('|', StringSplitOptions.TrimEntries);
+                        if (p.Length >= 2 && !string.IsNullOrWhiteSpace(p[1]))
+                            usedFonts.Add(p[1].Trim('"', '\''));
+                    }
+                }
+            }
+            else if (meterType.Equals("Shape", StringComparison.OrdinalIgnoreCase))
+            {
+                var shSpec = BuildShapeMeterSpec(secName, merged);
+                if (shSpec != null) meters.Add(shSpec);
+            }
+            else if (meterType.Equals("Image", StringComparison.OrdinalIgnoreCase))
+            {
+                var imgSpec = BuildImageMeterSpec(secName, merged, curDir, source, requestedImages);
+                if (imgSpec != null) meters.Add(imgSpec);
+            }
         }
 
-        if (clockMeters.Count == 0) return null;
-
-        var timeMeters = clockMeters.Where(m => m.Role == "Time").ToList();
-        var dateMeters = clockMeters.Where(m => m.Role == "Date").ToList();
-        var dayMeters = clockMeters.Where(m => m.Role == "Day").ToList();
+        if (boundTimeMeterCount == 0) return null;
 
         bool pathMentionsClock = iniPath.Contains("clock", StringComparison.OrdinalIgnoreCase)
                               || iniPath.Contains("time", StringComparison.OrdinalIgnoreCase)
                               || iniPath.Contains("date", StringComparison.OrdinalIgnoreCase);
 
-        // Require an actual Time meter (or a dedicated clock/date skin with Day+Date)
-        if (timeMeters.Count == 0 && !(dayMeters.Count > 0 && dateMeters.Count > 0 && pathMentionsClock))
+        if (!hasClockTimeToken && !pathMentionsClock)
             return null;
 
-        // 3. Synthesize WonderClockConfig from ONLY the clock meters
-        var cfg = new WonderClockConfig
+        // 3. Build verbatim RainmeterClockSpec
+        var rmSpec = new RainmeterClockSpec
         {
-            PresetPlacement = "Center",
-            LayerMode = "Desktop Wallpaper",
-            LockPosition = true,
-            ShowTime = timeMeters.Count > 0,
-            ShowDate = dateMeters.Count > 0,
-            ShowDay = dayMeters.Count > 0,
-            TextGlow = false,
-            BackdropStyle = "None"
+            SkinName = displayName,
+            SourceIni = iniPath,
+            AssetFolder = requestedImages.Count > 0 ? assetFolder : "",
+            HasSeconds = hasSeconds,
+            Measures = [.. validMeasures.Values],
+            Meters = meters
         };
 
-        var primaryTime = PickDominantMeter(timeMeters);
-        var primaryDate = PickDominantMeter(dateMeters);
-        var primaryDay = PickDominantMeter(dayMeters);
-
-        // Merge split Hour / Minute / AM-PM meters cleanly
-        if (timeMeters.Count > 0)
-        {
-            cfg.TimeFormat = timeMeters.Any(m => m.Is24h) ? "24h" : "12h";
-            cfg.ShowSeconds = timeMeters.Any(m => m.ShowSeconds);
-            cfg.ShowAmPm = timeMeters.Any(m => m.ShowAmPm);
-            cfg.TimeStyle = timeMeters.Select(m => m.TimeStyle).FirstOrDefault(s => s != "Plain") ?? "Plain";
-        }
-
-        if (primaryTime != null)
-        {
-            if (!string.IsNullOrWhiteSpace(primaryTime.FontFace)) cfg.FontTime = primaryTime.FontFace;
-            cfg.SizeTime = Math.Clamp(primaryTime.FontSize, 10, 96);
-            cfg.BoldTime = primaryTime.Bold;
-            cfg.ColorTime = primaryTime.ColorHex;
-        }
-        if (primaryDate != null)
-        {
-            if (!string.IsNullOrWhiteSpace(primaryDate.FontFace)) cfg.FontDate = primaryDate.FontFace;
-            cfg.SizeDate = Math.Clamp(primaryDate.FontSize, 10, 44);
-            cfg.BoldDate = primaryDate.Bold;
-            cfg.ColorDate = primaryDate.ColorHex;
-            if (!string.IsNullOrWhiteSpace(primaryDate.DateFormat))
-                cfg.DateFormat = primaryDate.DateFormat;
-        }
-        if (primaryDay != null)
-        {
-            if (!string.IsNullOrWhiteSpace(primaryDay.FontFace)) cfg.FontDay = primaryDay.FontFace;
-            cfg.SizeDay = Math.Clamp(primaryDay.FontSize, 12, 72);
-            cfg.BoldDay = primaryDay.Bold;
-            cfg.ColorDay = primaryDay.ColorHex;
-            cfg.DaySpacing = Math.Clamp(primaryDay.CharSpacing, 0, 6);
-        }
-
-        // Fallback shared font/color for hidden lines so toggling them later matches the skin aesthetic
-        var fallback = primaryTime ?? primaryDay ?? primaryDate!;
-        if (primaryTime == null) { cfg.FontTime = fallback.FontFace is "" ? cfg.FontTime : fallback.FontFace; cfg.ColorTime = fallback.ColorHex; }
-        if (primaryDate == null) { cfg.FontDate = fallback.FontFace is "" ? cfg.FontDate : fallback.FontFace; cfg.ColorDate = fallback.ColorHex; }
-        if (primaryDay == null) { cfg.FontDay = fallback.FontFace is "" ? cfg.FontDay : fallback.FontFace; cfg.ColorDay = fallback.ColorHex; }
-
-        cfg.Alignment = fallback.Alignment;
-        cfg.Uppercase = clockMeters.Any(m => m.Uppercase);
-        cfg.Opacity = Math.Clamp((int)Math.Round(clockMeters.Average(m => m.Alpha)), 40, 255);
-
-        // Text shadow / glow
-        var effMeter = clockMeters.FirstOrDefault(m => m.HasEffect);
-        if (effMeter != null)
-        {
-            cfg.TextGlow = true;
-            cfg.GlowColor = effMeter.EffectColorHex;
-        }
-        else
-        {
-            // Keep subtle shadow for readability if colors are bright
-            cfg.TextGlow = true;
-            cfg.GlowColor = "000000";
-        }
-
-        // LineOrder strictly from resolved vertical Y positions!
-        var orderedRoles = new List<(string Role, float Y)>();
-        if (primaryTime != null) orderedRoles.Add(("Time", primaryTime.ResolvedY));
-        if (primaryDate != null) orderedRoles.Add(("Date", primaryDate.ResolvedY));
-        if (primaryDay != null) orderedRoles.Add(("Day", primaryDay.ResolvedY));
-        orderedRoles.Sort((a, b) => a.Y.CompareTo(b.Y));
-
-        var lineOrder = orderedRoles.Select(r => r.Role).ToList();
-        foreach (var r in new[] { "Time", "Date", "Day" })
-            if (!lineOrder.Contains(r)) lineOrder.Add(r);
-        cfg.LineOrder = [.. lineOrder];
-
-        // Estimate clean line spacing from adjacent vertical gaps
-        if (orderedRoles.Count >= 2)
-        {
-            float firstFontH = (orderedRoles[0].Role == "Time" ? cfg.SizeTime : orderedRoles[0].Role == "Day" ? cfg.SizeDay : cfg.SizeDate) * 1.35f;
-            float dy = orderedRoles[1].Y - orderedRoles[0].Y - firstFontH;
-            cfg.LineSpacing = Math.Clamp((int)Math.Round(dy), 0, 20);
-        }
-
-        // Optional visible SolidColor card background from [Rainmeter]
         if (doc.Sections.TryGetValue("Rainmeter", out var rmSec)
             && rmSec.TryGetValue("BackgroundMode", out var bgMode)
             && ExpandVariables(bgMode, vars).Trim() == "2"
             && rmSec.TryGetValue("SolidColor", out var solidRaw))
         {
-            var (hex, alpha) = ParseRainmeterColor(ExpandVariables(solidRaw, vars));
-            if (alpha >= 20)
+            var (hex, alpha) = ParseColorPublic(ExpandVariables(solidRaw, vars));
+            if (alpha > 1)
             {
-                cfg.BackdropStyle = "Dark Card";
-                cfg.BackdropColor = hex;
-                cfg.BackdropOpacity = Math.Clamp(alpha, 30, 235);
+                rmSpec.BackgroundColorHex = hex;
+                rmSpec.BackgroundAlpha = alpha;
             }
         }
 
-        string displayName = BuildClockDisplayName(iniPath, packageBaseName);
-        cfg.PresetName = displayName;
+        var cfg = new WonderClockConfig
+        {
+            PresetName = displayName,
+            PresetPlacement = "Center",
+            LayerMode = "Desktop Wallpaper",
+            LockPosition = true,
+            Scale = 1.00f,
+            Opacity = 255,
+            ShowSeconds = hasSeconds,
+            RainmeterSkin = rmSpec
+        };
 
-        var usedFonts = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        foreach (var m in clockMeters)
-            if (!string.IsNullOrWhiteSpace(m.FontFace))
-                usedFonts.Add(m.FontFace);
-
-        // Score clock completeness so the main clock floats to the top
-        score = 10;
-        if (cfg.ShowTime) score += 25;
-        if (cfg.ShowDate) score += 10;
-        if (cfg.ShowDay) score += 10;
+        score = 10 + boundTimeMeterCount * 12;
+        if (hasClockTimeToken) score += 25;
         if (pathMentionsClock) score += 20;
-        if (iniPath.Contains("variant", StringComparison.OrdinalIgnoreCase)
-            || iniPath.Contains("alt", StringComparison.OrdinalIgnoreCase)) score -= 3;
         if (iniPath.Contains("setting", StringComparison.OrdinalIgnoreCase)
             || iniPath.Contains("config", StringComparison.OrdinalIgnoreCase)
-            || iniPath.Contains("welcome", StringComparison.OrdinalIgnoreCase)) score -= 40;
+            || iniPath.Contains("welcome", StringComparison.OrdinalIgnoreCase))
+            score -= 50;
 
-        string activeParts = string.Join(" · ", orderedRoles.Select(r => r.Role.ToUpperInvariant()));
-        string fontList = usedFonts.Count > 0 ? string.Join(", ", usedFonts.Take(2)) : "Segoe UI";
-        string summary = $"{activeParts}  —  {fontList} ({cfg.TimeFormat})";
-
-        return new ImportedRainmeterClock(displayName, iniPath, summary, cfg, usedFonts);
+        string fontSummary = usedFonts.Count > 0 ? string.Join(", ", usedFonts.Take(3)) : "Segoe UI";
+        string summary = $"{meters.Count} meter{(meters.Count == 1 ? "" : "s")}  —  {fontSummary}";
+        return new ImportedRainmeterClock(displayName, iniPath, summary, cfg, usedFonts, requestedImages);
     }
 
-    private static ParsedClockMeter? PickDominantMeter(List<ParsedClockMeter> meters)
+    private static RmMeterSpec BuildStringMeterSpec(string name, Dictionary<string, string> p)
     {
-        if (meters.Count == 0) return null;
-        return meters.OrderByDescending(m => m.FontSize).ThenBy(m => m.ResolvedY).First();
-    }
+        var (fgHex, fgAlpha) = p.TryGetValue("FontColor", out var fc) ? ParseColorPublic(fc) : ("FFFFFF", 255);
+        var (effHex, effAlpha) = p.TryGetValue("FontEffectColor", out var fec) ? ParseColorPublic(fec) : ("000000", 180);
+        var (solHex, solAlpha) = p.TryGetValue("SolidColor", out var sc) ? ParseColorPublic(sc) : ("000000", 0);
+        var (padL, padT, padR, padB) = ParsePadding(p.GetValueOrDefault("Padding"));
 
-    private static List<TimeMeasureInfo> FindBoundTimeMeasures(
-        Dictionary<string, string> meter,
-        Dictionary<string, TimeMeasureInfo> timeMeasures)
-    {
-        var list = new List<TimeMeasureInfo>();
-        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-
-        void TryAdd(string? name)
+        // Collect MeasureName, MeasureName2, MeasureName3... in exact Rainmeter index order!
+        var mNames = new List<(int Idx, string Val)>();
+        foreach (var kv in p)
         {
-            if (string.IsNullOrWhiteSpace(name)) return;
-            string clean = name.Trim();
-            if (timeMeasures.TryGetValue(clean, out var tm) && seen.Add(clean))
-                list.Add(tm);
+            if (kv.Key.Equals("MeasureName", StringComparison.OrdinalIgnoreCase))
+                mNames.Add((1, kv.Value.Trim()));
+            else if (kv.Key.StartsWith("MeasureName", StringComparison.OrdinalIgnoreCase)
+                     && int.TryParse(kv.Key["MeasureName".Length..], out int mIdx))
+                mNames.Add((mIdx, kv.Value.Trim()));
         }
+        mNames.Sort((a, b) => a.Idx.CompareTo(b.Idx));
 
-        // MeasureName, MeasureName2, MeasureName3...
-        foreach (var kv in meter)
-        {
-            if (kv.Key.StartsWith("MeasureName", StringComparison.OrdinalIgnoreCase))
-                TryAdd(kv.Value);
-        }
-
-        // Dynamic section variables inside Text=[MeasureTime]
-        if (meter.TryGetValue("Text", out var text))
-        {
-            foreach (Match m in SectionRefRx.Matches(text))
-            {
-                string sec = m.Groups[1].Value.Split(':')[0].Trim();
-                TryAdd(sec);
-            }
-        }
-
-        return list;
-    }
-
-    private static ParsedClockMeter? ParseClockMeter(
-        string sectionName,
-        Dictionary<string, string> props,
-        List<TimeMeasureInfo> boundTimes,
-        float y,
-        int fontSize)
-    {
-        bool anyTime = boundTimes.Any(t => t.HasTime);
-        bool anyDate = boundTimes.Any(t => t.HasDate);
-        bool anyDay = boundTimes.Any(t => t.HasDay);
-
-        string role;
-        if (anyTime) role = "Time";
-        else if (anyDate) role = "Date";
-        else if (anyDay) role = "Day";
-        else return null;
-
-        string fontFace = CleanFontFace(props.GetValueOrDefault("FontFace") ?? "");
-        string strStyle = props.GetValueOrDefault("StringStyle") ?? "";
-        int weight = (int)Math.Round(TryEvalDouble(props.GetValueOrDefault("FontWeight"), 400));
-        bool bold = strStyle.Contains("Bold", StringComparison.OrdinalIgnoreCase) || weight >= 600;
-
-        int charSpacing = boundTimes.Any(t => t.HasCharacterSpacingSubstitute) ? 2 : 0;
-
-        // Inspect Rainmeter InlineSetting keys (Weight, CharacterSpacing, Case, Color, Size, Face)
-        foreach (var kv in props)
+        // Collect InlineSetting / InlineSettingN paired with InlinePattern / InlinePatternN!
+        var inlineSettings = new List<(int Idx, RmInlineSetting Item)>();
+        foreach (var kv in p)
         {
             if (!kv.Key.StartsWith("InlineSetting", StringComparison.OrdinalIgnoreCase)) continue;
-            string v = kv.Value;
-            if (v.StartsWith("Weight", StringComparison.OrdinalIgnoreCase))
-            {
-                var parts = v.Split('|');
-                if (parts.Length >= 2 && TryEvalDouble(parts[1], 400) >= 600) bold = true;
-            }
-            else if (v.StartsWith("CharacterSpacing", StringComparison.OrdinalIgnoreCase))
-            {
-                var parts = v.Split('|');
-                if (parts.Length >= 2)
-                {
-                    double sp = TryEvalDouble(parts[1], 0);
-                    if (sp >= 4) charSpacing = Math.Clamp((int)Math.Round(sp / 4.0), 1, 5);
-                }
-            }
-            else if (v.StartsWith("Face", StringComparison.OrdinalIgnoreCase) && string.IsNullOrEmpty(fontFace))
-            {
-                var parts = v.Split('|');
-                if (parts.Length >= 2) fontFace = CleanFontFace(parts[1]);
-            }
+            string suffix = kv.Key["InlineSetting".Length..];
+            int idx = string.IsNullOrEmpty(suffix) ? 1 : (int.TryParse(suffix, out int n) ? n : 99);
+            string patternKey = "InlinePattern" + suffix;
+            string pattern = p.GetValueOrDefault(patternKey) ?? "";
+            inlineSettings.Add((idx, new RmInlineSetting { Setting = kv.Value.Trim(), Pattern = pattern.Trim() }));
         }
+        inlineSettings.Sort((a, b) => a.Idx.CompareTo(b.Idx));
 
-        // Anurati (iconic Mond Rainmeter font) conventionally uses spaced letters on Day
-        if (role == "Day" && charSpacing == 0 && fontFace.Equals("Anurati", StringComparison.OrdinalIgnoreCase))
-            charSpacing = 2;
-
-        var (colorHex, alpha) = props.TryGetValue("FontColor", out var rawCol)
-            ? ParseRainmeterColor(rawCol)
-            : ("FFFFFF", 255);
-
-        string rawAlign = props.GetValueOrDefault("StringAlign") ?? "Left";
-        string align = rawAlign.StartsWith("Center", StringComparison.OrdinalIgnoreCase) ? "Center"
-            : (rawAlign.StartsWith("Right", StringComparison.OrdinalIgnoreCase) ? "Right" : "Left");
-
-        bool upper = (props.GetValueOrDefault("StringCase") ?? "").Equals("Upper", StringComparison.OrdinalIgnoreCase);
-
-        string effect = props.GetValueOrDefault("StringEffect") ?? "None";
-        bool hasEffect = !effect.Equals("None", StringComparison.OrdinalIgnoreCase) && !string.IsNullOrWhiteSpace(effect);
-        var (effHex, _) = props.TryGetValue("FontEffectColor", out var rawEffCol)
-            ? ParseRainmeterColor(rawEffCol)
-            : ("000000", 255);
-
-        string rawText = props.GetValueOrDefault("Text") ?? "";
-        string combinedFmt = string.Join(" ", boundTimes.Select(t => t.Format));
-        string timeStyle = role == "Time" ? DetectTimeStyle(rawText, combinedFmt) : "Plain";
-        string? dateFmt = role == "Date" ? MapDateFormat(combinedFmt, rawText) : null;
-
-        return new ParsedClockMeter
+        return new RmMeterSpec
         {
-            Role = role,
-            SectionName = sectionName,
-            ResolvedY = y,
-            FontFace = fontFace,
-            FontSize = fontSize,
-            Bold = bold,
-            ColorHex = colorHex,
-            Alpha = alpha,
-            Alignment = align,
-            Uppercase = upper,
-            HasEffect = hasEffect,
-            EffectColorHex = effHex,
-            CharSpacing = charSpacing,
-            TimeStyle = timeStyle,
-            DateFormat = dateFmt,
-            Is24h = boundTimes.Any(t => t.Is24h),
-            ShowSeconds = boundTimes.Any(t => t.HasSeconds),
-            ShowAmPm = boundTimes.Any(t => t.HasAmPm),
-            RawFormat = combinedFmt
+            Name = name,
+            Kind = "String",
+            RawX = p.GetValueOrDefault("X") ?? "0",
+            RawY = p.GetValueOrDefault("Y") ?? "0",
+            W = (float)TryEvalDoublePublic(p.GetValueOrDefault("W"), 0),
+            H = (float)TryEvalDoublePublic(p.GetValueOrDefault("H"), 0),
+            PaddingL = padL, PaddingT = padT, PaddingR = padR, PaddingB = padB,
+            SolidColorHex = solHex, SolidColorAlpha = solAlpha,
+            AngleRad = (float)TryEvalDoublePublic(p.GetValueOrDefault("Angle"), 0),
+            MeasureNames = [.. mNames.Select(x => x.Val)],
+            Text = p.GetValueOrDefault("Text") ?? "",
+            Prefix = p.GetValueOrDefault("Prefix") ?? "",
+            Postfix = p.GetValueOrDefault("Postfix") ?? "",
+            FontFace = CleanFontFace(p.GetValueOrDefault("FontFace") ?? "Segoe UI"),
+            FontSize = Math.Clamp((float)TryEvalDoublePublic(p.GetValueOrDefault("FontSize"), 16), 6f, 240f),
+            FontWeight = (int)Math.Round(TryEvalDoublePublic(p.GetValueOrDefault("FontWeight"), 400)),
+            StringStyle = p.GetValueOrDefault("StringStyle") ?? "Normal",
+            StringAlign = p.GetValueOrDefault("StringAlign") ?? "LeftTop",
+            StringCase = p.GetValueOrDefault("StringCase") ?? "None",
+            FontColorHex = fgHex, FontColorAlpha = fgAlpha,
+            StringEffect = p.GetValueOrDefault("StringEffect") ?? "None",
+            EffectColorHex = effHex, EffectColorAlpha = effAlpha,
+            InlineSettings = [.. inlineSettings.Select(x => x.Item)]
         };
     }
 
-    private static TimeMeasureInfo AnalyzeTimeFormat(string name, string fmt, bool hasSpaceSub)
+    private static RmMeterSpec? BuildShapeMeterSpec(string name, Dictionary<string, string> p)
     {
-        bool has24 = fmt.Contains("%H", StringComparison.Ordinal)
-                  || fmt.Contains("%#H", StringComparison.Ordinal)
-                  || fmt.Contains("%k", StringComparison.Ordinal)
-                  || fmt.Contains("%R", StringComparison.Ordinal)
-                  || fmt.Contains("%T", StringComparison.Ordinal);
-        bool has12 = fmt.Contains("%I", StringComparison.Ordinal)
-                  || fmt.Contains("%#I", StringComparison.Ordinal)
-                  || fmt.Contains("%l", StringComparison.Ordinal)
-                  || fmt.Contains("%r", StringComparison.Ordinal);
-        bool hasMin = fmt.Contains("%M", StringComparison.Ordinal) || fmt.Contains("%#M", StringComparison.Ordinal);
-        bool hasSec = fmt.Contains("%S", StringComparison.Ordinal) || fmt.Contains("%#S", StringComparison.Ordinal)
-                   || fmt.Contains("%T", StringComparison.Ordinal) || fmt.Contains("%r", StringComparison.Ordinal)
-                   || fmt.Contains("%X", StringComparison.Ordinal);
-        bool hasAmPm = fmt.Contains("%p", StringComparison.OrdinalIgnoreCase) || fmt.Contains("%r", StringComparison.Ordinal);
-
-        bool hasTime = has24 || has12 || hasMin || hasSec || hasAmPm || fmt.Contains("%X", StringComparison.Ordinal);
-        bool hasDay = fmt.Contains("%A", StringComparison.Ordinal) || fmt.Contains("%a", StringComparison.Ordinal);
-        bool hasDate = fmt.Contains("%d", StringComparison.Ordinal) || fmt.Contains("%#d", StringComparison.Ordinal)
-                    || fmt.Contains("%e", StringComparison.Ordinal) || fmt.Contains("%m", StringComparison.Ordinal)
-                    || fmt.Contains("%#m", StringComparison.Ordinal) || fmt.Contains("%B", StringComparison.Ordinal)
-                    || fmt.Contains("%b", StringComparison.Ordinal) || fmt.Contains("%Y", StringComparison.Ordinal)
-                    || fmt.Contains("%y", StringComparison.Ordinal) || fmt.Contains("%x", StringComparison.Ordinal)
-                    || fmt.Contains("%D", StringComparison.Ordinal) || fmt.Contains("%F", StringComparison.Ordinal);
-
-        return new TimeMeasureInfo(name, fmt, hasTime, hasSec, hasAmPm, has24 && !has12, hasDay, hasDate, hasSpaceSub);
-    }
-
-    private static string DetectTimeStyle(string text, string fmt)
-    {
-        string probe = !string.IsNullOrWhiteSpace(text) ? text.Trim() : fmt.Trim();
-        if (probe.StartsWith("- ") && probe.EndsWith(" -")) return "- Time -";
-        if (probe.StartsWith("—") && probe.EndsWith("—")) return "— Time —";
-        if (probe.StartsWith('[') && probe.EndsWith(']')) return "[ Time ]";
-        if (probe.StartsWith('•') && probe.EndsWith('•')) return "• Time •";
-        if (probe.StartsWith('|') && probe.EndsWith('|')) return "| Time |";
-        if (probe.StartsWith('<') && probe.EndsWith('>')) return "< Time >";
-        if (probe.StartsWith('«') && probe.EndsWith('»')) return "« Time »";
-        if (probe.StartsWith("//") && probe.EndsWith("//")) return "// Time //";
-        if (probe.StartsWith("::") && probe.EndsWith("::")) return ":: Time ::";
-        return "Plain";
-    }
-
-    private static string MapDateFormat(string fmt, string text)
-    {
-        string combined = $"{fmt} {text}";
-        bool hasFullDay = combined.Contains("%A", StringComparison.Ordinal);
-        bool hasShortDay = combined.Contains("%a", StringComparison.Ordinal);
-        bool hasFullMonth = combined.Contains("%B", StringComparison.Ordinal);
-        bool hasShortMonth = combined.Contains("%b", StringComparison.Ordinal);
-        bool hasNumMonth = combined.Contains("%m", StringComparison.Ordinal) || combined.Contains("%#m", StringComparison.Ordinal);
-        bool hasYear = combined.Contains("%Y", StringComparison.Ordinal) || combined.Contains("%y", StringComparison.Ordinal);
-
-        if (hasFullDay && hasFullMonth) return "Wednesday, November 25";
-        if (hasFullDay && hasShortMonth) return "Tuesday, Nov 24";
-        if (hasShortDay && (hasShortMonth || hasFullMonth)) return "Tue, Nov 24";
-
-        int idxDay = FindFirst(combined, "%d", "%#d", "%e");
-        int idxMonth = FindFirst(combined, "%B", "%b", "%m", "%#m");
-        int idxYear = FindFirst(combined, "%Y", "%y");
-
-        if (hasFullMonth)
-            return (idxDay >= 0 && idxMonth >= 0 && idxDay < idxMonth) ? "24 November, 2026" : "November 24, 2026";
-        if (hasShortMonth)
-            return (idxDay >= 0 && idxMonth >= 0 && idxDay < idxMonth) ? "24 Nov 2026" : "Nov 24, 2026";
-
-        if (hasNumMonth)
+        var shapes = new List<(int Idx, RmShapeSpec Spec)>();
+        foreach (var kv in p)
         {
-            if (combined.Contains('-')) return "2026-11-24";
-            if (combined.Contains('.')) return "24.11.2026";
-            if (idxYear >= 0 && idxMonth >= 0 && idxYear < idxMonth) return "2026-11-24";
-            if (idxMonth >= 0 && idxDay >= 0 && idxMonth < idxDay) return "11 / 24 / 2026";
-            return "24 / 11 / 2026";
+            if (!kv.Key.StartsWith("Shape", StringComparison.OrdinalIgnoreCase)) continue;
+            string suffix = kv.Key["Shape".Length..];
+            if (suffix.Length > 0 && !int.TryParse(suffix, out _)) continue;
+            int idx = string.IsNullOrEmpty(suffix) ? 1 : int.Parse(suffix);
+
+            var parsed = ParseShapeDefinition(kv.Value, p);
+            if (parsed != null) shapes.Add((idx, parsed));
         }
 
-        return hasYear ? "November 24, 2026" : "Wednesday, November 25";
+        if (shapes.Count == 0) return null;
+        shapes.Sort((a, b) => a.Idx.CompareTo(b.Idx));
+        var (solHex, solAlpha) = p.TryGetValue("SolidColor", out var sc) ? ParseColorPublic(sc) : ("000000", 0);
+
+        return new RmMeterSpec
+        {
+            Name = name,
+            Kind = "Shape",
+            RawX = p.GetValueOrDefault("X") ?? "0",
+            RawY = p.GetValueOrDefault("Y") ?? "0",
+            W = (float)TryEvalDoublePublic(p.GetValueOrDefault("W"), 0),
+            H = (float)TryEvalDoublePublic(p.GetValueOrDefault("H"), 0),
+            SolidColorHex = solHex, SolidColorAlpha = solAlpha,
+            Shapes = [.. shapes.Select(s => s.Spec)]
+        };
     }
 
-    private static int FindFirst(string text, params string[] needles)
+    private static RmShapeSpec? ParseShapeDefinition(string raw, Dictionary<string, string> meterProps)
     {
-        int best = -1;
-        foreach (var n in needles)
+        var tokens = new List<string>(raw.Split('|', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries));
+        if (tokens.Count == 0) return null;
+
+        // Expand any "Extend ModName" references
+        for (int i = 1; i < tokens.Count; i++)
         {
-            int idx = text.IndexOf(n, StringComparison.Ordinal);
-            if (idx >= 0 && (best < 0 || idx < best)) best = idx;
+            if (tokens[i].StartsWith("Extend ", StringComparison.OrdinalIgnoreCase))
+            {
+                string extKey = tokens[i][7..].Trim();
+                if (meterProps.TryGetValue(extKey, out var extVal))
+                    tokens.AddRange(extVal.Split('|', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries));
+            }
         }
-        return best;
+
+        string geom = tokens[0];
+        int spIdx = geom.IndexOf(' ');
+        if (spIdx <= 0) return null;
+        string shapeType = geom[..spIdx].Trim();
+        var args = geom[(spIdx + 1)..].Split(',', StringSplitOptions.TrimEntries);
+
+        var spec = new RmShapeSpec
+        {
+            FillColorHex = "FFFFFF",
+            FillAlpha = 255,
+            StrokeColorHex = "000000",
+            StrokeAlpha = 255,
+            StrokeWidth = 1f
+        };
+
+        if (shapeType.Equals("Rectangle", StringComparison.OrdinalIgnoreCase) && args.Length >= 4)
+        {
+            spec.Kind = "Rectangle";
+            spec.P1 = (float)TryEvalDoublePublic(args[0], 0);
+            spec.P2 = (float)TryEvalDoublePublic(args[1], 0);
+            spec.P3 = (float)TryEvalDoublePublic(args[2], 0);
+            spec.P4 = (float)TryEvalDoublePublic(args[3], 0);
+            if (args.Length >= 5) spec.RadiusX = (float)TryEvalDoublePublic(args[4], 0);
+            if (args.Length >= 6) spec.RadiusY = (float)TryEvalDoublePublic(args[5], spec.RadiusX);
+        }
+        else if (shapeType.Equals("Ellipse", StringComparison.OrdinalIgnoreCase) && args.Length >= 3)
+        {
+            spec.Kind = "Ellipse";
+            spec.P1 = (float)TryEvalDoublePublic(args[0], 0);
+            spec.P2 = (float)TryEvalDoublePublic(args[1], 0);
+            spec.P3 = (float)TryEvalDoublePublic(args[2], 0);
+            spec.P4 = args.Length >= 4 ? (float)TryEvalDoublePublic(args[3], spec.P3) : spec.P3;
+        }
+        else if (shapeType.Equals("Line", StringComparison.OrdinalIgnoreCase) && args.Length >= 4)
+        {
+            spec.Kind = "Line";
+            spec.FillAlpha = 0;
+            spec.P1 = (float)TryEvalDoublePublic(args[0], 0);
+            spec.P2 = (float)TryEvalDoublePublic(args[1], 0);
+            spec.P3 = (float)TryEvalDoublePublic(args[2], 0);
+            spec.P4 = (float)TryEvalDoublePublic(args[3], 0);
+        }
+        else
+        {
+            return null;
+        }
+
+        for (int i = 1; i < tokens.Count; i++)
+        {
+            string mod = tokens[i];
+            if (mod.StartsWith("Fill Color ", StringComparison.OrdinalIgnoreCase))
+            {
+                var (hx, al) = ParseColorPublic(mod[11..]);
+                spec.FillColorHex = hx;
+                spec.FillAlpha = al;
+            }
+            else if (mod.StartsWith("Stroke Color ", StringComparison.OrdinalIgnoreCase))
+            {
+                var (hx, al) = ParseColorPublic(mod[13..]);
+                spec.StrokeColorHex = hx;
+                spec.StrokeAlpha = al;
+            }
+            else if (mod.StartsWith("StrokeWidth ", StringComparison.OrdinalIgnoreCase))
+            {
+                spec.StrokeWidth = MathF.Max(0f, (float)TryEvalDoublePublic(mod[12..], 0));
+            }
+        }
+
+        return spec;
+    }
+
+    private static RmMeterSpec? BuildImageMeterSpec(
+        string name,
+        Dictionary<string, string> p,
+        string curDir,
+        IRmSource source,
+        List<(string SourcePath, string DestFileName)> requestedImages)
+    {
+        var (solHex, solAlpha) = p.TryGetValue("SolidColor", out var sc) ? ParseColorPublic(sc) : ("000000", 0);
+        float w = (float)TryEvalDoublePublic(p.GetValueOrDefault("W"), 0);
+        float h = (float)TryEvalDoublePublic(p.GetValueOrDefault("H"), 0);
+        string rawImg = (p.GetValueOrDefault("ImageName") ?? "").Replace('\\', '/').Trim();
+        string destImgName = "";
+
+        if (!string.IsNullOrWhiteSpace(rawImg))
+        {
+            string resolved = rawImg.StartsWith("Skins/", StringComparison.OrdinalIgnoreCase) || source.ReadBytes(rawImg) != null
+                ? NormalizePath(rawImg)
+                : CombineNormalized(curDir, rawImg);
+
+            if (source.ReadBytes(resolved) != null)
+            {
+                destImgName = Path.GetFileName(resolved);
+                if (!requestedImages.Any(x => x.DestFileName.Equals(destImgName, StringComparison.OrdinalIgnoreCase)))
+                    requestedImages.Add((resolved, destImgName));
+            }
+        }
+
+        // Ignore invisible 0-alpha transparent hit-box images (common Rainmeter drag helpers!)
+        if (string.IsNullOrEmpty(destImgName) && (solAlpha <= 2 || w <= 0.5f || h <= 0.5f))
+            return null;
+
+        string tintHex = "";
+        int imgAlpha = (int)Math.Clamp(TryEvalDoublePublic(p.GetValueOrDefault("ImageAlpha"), 255), 0, 255);
+        if (p.TryGetValue("ImageTint", out var tintRaw) && !string.IsNullOrWhiteSpace(tintRaw))
+        {
+            var (tx, ta) = ParseColorPublic(tintRaw);
+            tintHex = tx;
+            if (ta < 255) imgAlpha = Math.Min(imgAlpha, ta);
+        }
+
+        return new RmMeterSpec
+        {
+            Name = name,
+            Kind = "Image",
+            RawX = p.GetValueOrDefault("X") ?? "0",
+            RawY = p.GetValueOrDefault("Y") ?? "0",
+            W = w,
+            H = h,
+            SolidColorHex = solHex,
+            SolidColorAlpha = solAlpha,
+            ImageFileName = destImgName,
+            ImageTintHex = tintHex,
+            ImageAlpha = imgAlpha
+        };
+    }
+
+    private static List<string> ExtractReferencedMeasures(Dictionary<string, string> meter)
+    {
+        var list = new List<string>();
+        foreach (var kv in meter)
+        {
+            if (kv.Key.StartsWith("MeasureName", StringComparison.OrdinalIgnoreCase) && !string.IsNullOrWhiteSpace(kv.Value))
+                list.Add(kv.Value.Trim());
+        }
+        if (meter.TryGetValue("Text", out var text))
+        {
+            foreach (Match m in SectionRefRx.Matches(text))
+                list.Add(m.Groups[1].Value.Split(':')[0].Trim());
+        }
+        return list;
+    }
+
+    private static List<RmSubstituteRule> ParseSubstitutes(string raw)
+    {
+        var list = new List<RmSubstituteRule>();
+        if (string.IsNullOrWhiteSpace(raw)) return list;
+        foreach (Match m in SubPairRx.Matches(raw))
+        {
+            list.Add(new RmSubstituteRule
+            {
+                Pattern = m.Groups[1].Value.Replace("\"\"", "\""),
+                Replacement = m.Groups[2].Value.Replace("\"\"", "\"")
+            });
+        }
+        return list;
+    }
+
+    private static (float L, float T, float R, float B) ParsePadding(string? raw)
+    {
+        if (string.IsNullOrWhiteSpace(raw)) return (0, 0, 0, 0);
+        var parts = raw.Split(',', StringSplitOptions.TrimEntries);
+        float l = parts.Length >= 1 ? (float)TryEvalDoublePublic(parts[0], 0) : 0;
+        float t = parts.Length >= 2 ? (float)TryEvalDoublePublic(parts[1], 0) : 0;
+        float r = parts.Length >= 3 ? (float)TryEvalDoublePublic(parts[2], 0) : 0;
+        float b = parts.Length >= 4 ? (float)TryEvalDoublePublic(parts[3], 0) : 0;
+        return (MathF.Max(0, l), MathF.Max(0, t), MathF.Max(0, r), MathF.Max(0, b));
     }
 
     private static Dictionary<string, string> ResolveMeterWithStyles(
@@ -844,6 +861,7 @@ internal static class RainmeterClockImporter
             ["@"] = resourcesPath,
             ["CURRENTPATH"] = string.IsNullOrEmpty(currentDir) ? "" : currentDir + "/",
             ["ROOTCONFIGPATH"] = string.IsNullOrEmpty(rootConfig) ? "" : rootConfig + "/",
+            ["CRLF"] = "\n",
             ["WORKAREAWIDTH"] = (Screen.PrimaryScreen?.WorkingArea.Width ?? 1920).ToString(CultureInfo.InvariantCulture),
             ["WORKAREAHEIGHT"] = (Screen.PrimaryScreen?.WorkingArea.Height ?? 1080).ToString(CultureInfo.InvariantCulture),
             ["SCREENAREAWIDTH"] = (Screen.PrimaryScreen?.Bounds.Width ?? 1920).ToString(CultureInfo.InvariantCulture),
@@ -881,24 +899,12 @@ internal static class RainmeterClockImporter
         return current;
     }
 
-    private static float ResolvePositionY(string? rawY, float lastY, float lastH)
-    {
-        if (string.IsNullOrWhiteSpace(rawY)) return lastY;
-        string s = rawY.Trim();
-        if (s.EndsWith('R'))
-            return lastY + lastH + (float)TryEvalDouble(s[..^1], 0);
-        if (s.EndsWith('r'))
-            return lastY + (float)TryEvalDouble(s[..^1], 0);
-        return (float)TryEvalDouble(s, lastY);
-    }
-
-    private static double TryEvalDouble(string? raw, double fallback)
+    internal static double TryEvalDoublePublic(string? raw, double fallback)
     {
         if (string.IsNullOrWhiteSpace(raw)) return fallback;
         string s = raw.Trim();
         if (double.TryParse(s, NumberStyles.Float, CultureInfo.InvariantCulture, out double direct))
             return direct;
-
         if (!SafeMathRx.IsMatch(s)) return fallback;
         try
         {
@@ -971,7 +977,7 @@ internal static class RainmeterClockImporter
         while (pos < s.Length && char.IsWhiteSpace(s[pos])) pos++;
     }
 
-    private static (string Hex, int Alpha) ParseRainmeterColor(string raw)
+    internal static (string Hex, int Alpha) ParseColorPublic(string raw)
     {
         if (string.IsNullOrWhiteSpace(raw)) return ("FFFFFF", 255);
         string s = raw.Trim();
@@ -981,10 +987,10 @@ internal static class RainmeterClockImporter
             var parts = s.Split(',', StringSplitOptions.TrimEntries);
             if (parts.Length >= 3)
             {
-                int r = Math.Clamp((int)Math.Round(TryEvalDouble(parts[0], 255)), 0, 255);
-                int g = Math.Clamp((int)Math.Round(TryEvalDouble(parts[1], 255)), 0, 255);
-                int b = Math.Clamp((int)Math.Round(TryEvalDouble(parts[2], 255)), 0, 255);
-                int a = parts.Length >= 4 ? Math.Clamp((int)Math.Round(TryEvalDouble(parts[3], 255)), 0, 255) : 255;
+                int r = Math.Clamp((int)Math.Round(TryEvalDoublePublic(parts[0], 255)), 0, 255);
+                int g = Math.Clamp((int)Math.Round(TryEvalDoublePublic(parts[1], 255)), 0, 255);
+                int b = Math.Clamp((int)Math.Round(TryEvalDoublePublic(parts[2], 255)), 0, 255);
+                int a = parts.Length >= 4 ? Math.Clamp((int)Math.Round(TryEvalDoublePublic(parts[3], 255)), 0, 255) : 255;
                 return ($"{r:X2}{g:X2}{b:X2}", a);
             }
         }
@@ -995,16 +1001,13 @@ internal static class RainmeterClockImporter
             && byte.TryParse(hex[2..4], NumberStyles.HexNumber, null, out byte hg)
             && byte.TryParse(hex[4..6], NumberStyles.HexNumber, null, out byte hb)
             && byte.TryParse(hex[6..8], NumberStyles.HexNumber, null, out byte ha))
-        {
             return ($"{hr:X2}{hg:X2}{hb:X2}", ha);
-        }
+
         if (hex.Length == 6
             && byte.TryParse(hex[..2], NumberStyles.HexNumber, null, out hr)
             && byte.TryParse(hex[2..4], NumberStyles.HexNumber, null, out hg)
             && byte.TryParse(hex[4..6], NumberStyles.HexNumber, null, out hb))
-        {
             return ($"{hr:X2}{hg:X2}{hb:X2}", 255);
-        }
 
         return ("FFFFFF", 255);
     }
@@ -1012,14 +1015,9 @@ internal static class RainmeterClockImporter
     private static string CleanFontFace(string raw)
     {
         string s = raw.Trim().Trim('"', '\'');
-        if (s.Contains('#')) return "";
-        return s;
+        return s.Contains('#') ? "Segoe UI" : (string.IsNullOrWhiteSpace(s) ? "Segoe UI" : s);
     }
 
-    /// <summary>
-    /// Extracts ONLY font files from the Rainmeter package whose family name matches one of
-    /// the clock's FontFaces (leaving every other package asset and unused font untouched).
-    /// </summary>
     private static int ExtractMatchingClockFonts(IRmSource source, HashSet<string> requestedFaces, FontLibrary fonts)
     {
         int copied = 0;
@@ -1054,9 +1052,7 @@ internal static class RainmeterClockImporter
                 }
 
                 if (!matches) continue;
-
-                string dest = Path.Combine(fonts.FontsDirectory, Path.GetFileName(fileName));
-                File.WriteAllBytes(dest, data);
+                File.WriteAllBytes(Path.Combine(fonts.FontsDirectory, Path.GetFileName(fileName)), data);
                 copied++;
             }
             catch { }
@@ -1082,8 +1078,13 @@ internal static class RainmeterClockImporter
         }
     }
 
-    private static string NormalizeFontKey(string s) =>
-        string.Concat(s.Where(char.IsLetterOrDigit));
+    private static string NormalizeFontKey(string s) => string.Concat(s.Where(char.IsLetterOrDigit));
+
+    private static string SanitizeFolderName(string s)
+    {
+        string clean = string.Concat(s.Where(c => char.IsLetterOrDigit(c) || c is '-' or '_'));
+        return string.IsNullOrWhiteSpace(clean) ? "rm_clock" : clean;
+    }
 
     private static string BuildClockDisplayName(string iniPath, string packageBaseName)
     {

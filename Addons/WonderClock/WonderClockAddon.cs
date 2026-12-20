@@ -67,6 +67,9 @@ public sealed class WonderClockConfig
     public int BackdropPadding { get; set; } = 24;
     public int BackdropBorderWidth { get; set; } = 1;
 
+    // Optional verbatim Rainmeter clock specification (locks customizer UI and renders identically to Rainmeter)
+    public RainmeterClockSpec? RainmeterSkin { get; set; }
+
     public WonderClockConfig Clone() => JsonSerializer.Deserialize<WonderClockConfig>(JsonSerializer.Serialize(this))!;
 }
 
@@ -196,6 +199,7 @@ public sealed class WonderClockAddon : IWidgetAddon
 
     private IWidgetHost? _host;
     private FontLibrary? _fonts;
+    private RainmeterClockRenderer? _rmRenderer;
     private string _cfgPath = "";
     private string _presetsDir = "";
     private WonderClockConfig _cfg = new();
@@ -221,6 +225,7 @@ public sealed class WonderClockAddon : IWidgetAddon
         _presetsDir = Path.Combine(host.ConfigDirectory, "ClockPresets");
         Directory.CreateDirectory(_presetsDir);
         _fonts = new FontLibrary(host.ConfigDirectory);
+        _rmRenderer = new RainmeterClockRenderer(_fonts, _presetsDir);
         LoadConfig();
     }
 
@@ -274,7 +279,29 @@ public sealed class WonderClockAddon : IWidgetAddon
     private async Task EnsureConfigFontsAsync(WonderClockConfig cfg)
     {
         if (_fonts == null) return;
-        foreach (var f in new[] { cfg.FontDay, cfg.FontDate, cfg.FontTime }.Distinct(StringComparer.OrdinalIgnoreCase))
+        var needed = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        if (cfg.RainmeterSkin != null)
+        {
+            foreach (var m in cfg.RainmeterSkin.Meters)
+            {
+                if (!string.IsNullOrWhiteSpace(m.FontFace)) needed.Add(m.FontFace);
+                foreach (var ins in m.InlineSettings)
+                {
+                    if (ins.Setting.StartsWith("Face", StringComparison.OrdinalIgnoreCase))
+                    {
+                        var p = ins.Setting.Split('|', StringSplitOptions.TrimEntries);
+                        if (p.Length >= 2 && !string.IsNullOrWhiteSpace(p[1])) needed.Add(p[1].Trim('"', '\''));
+                    }
+                }
+            }
+        }
+        else
+        {
+            needed.Add(cfg.FontDay);
+            needed.Add(cfg.FontDate);
+            needed.Add(cfg.FontTime);
+        }
+        foreach (var f in needed)
             await _fonts.EnsureFontDownloadedAsync(f);
     }
 
@@ -429,6 +456,22 @@ public sealed class WonderClockAddon : IWidgetAddon
 
     public void ResetDefaults()
     {
+        if (_cfg.RainmeterSkin != null)
+        {
+            _cfg.Scale = 1.00f;
+            _cfg.Opacity = 255;
+            _cfg.LayerMode = "Desktop Wallpaper";
+            _cfg.LockPosition = true;
+            _cfg.HasSavedPosition = false;
+            _cfg.HasSavedAnchor = false;
+            RebuildFontsAndMeasure();
+            ApplyPresetPlacement("Center");
+            CaptureAnchorFromPos();
+            SaveConfig();
+            ApplyLive(save: false, keepAnchor: false);
+            return;
+        }
+
         _cfg = BuiltInPresets["Windows Lockscreen"]();
         _cfg.LockPosition = true;
         _cfg.HasSavedPosition = false;
@@ -439,9 +482,11 @@ public sealed class WonderClockAddon : IWidgetAddon
         ApplyLive(save: false, keepAnchor: false);
     }
 
+    private bool EffectiveShowSeconds => _cfg.RainmeterSkin != null ? _cfg.RainmeterSkin.HasSeconds : _cfg.ShowSeconds;
+
     private int ComputeNextTickIntervalMs()
     {
-        if (_cfg.ShowSeconds) return 1000;
+        if (EffectiveShowSeconds) return 1000;
         var now = DateTime.Now;
         int msToNextMinute = (60 - now.Second) * 1000 - now.Millisecond + 120;
         return Math.Clamp(msToNextMinute, 1000, 60120);
@@ -456,11 +501,11 @@ public sealed class WonderClockAddon : IWidgetAddon
         if (occluded)
         {
             _wasOccluded = true;
-            if (_timer != null) _timer.Interval = _cfg.ShowSeconds ? 1500 : 3000;
+            if (_timer != null) _timer.Interval = EffectiveShowSeconds ? 1500 : 3000;
             return;
         }
 
-        string key = _cfg.ShowSeconds ? DateTime.Now.ToString("yyyyMMddHHmmss") : DateTime.Now.ToString("yyyyMMddHHmm");
+        string key = EffectiveShowSeconds ? DateTime.Now.ToString("yyyyMMddHHmmss") : DateTime.Now.ToString("yyyyMMddHHmm");
         if (_wasOccluded || key != _lastKey)
         {
             _wasOccluded = false;
@@ -544,6 +589,17 @@ public sealed class WonderClockAddon : IWidgetAddon
 
     private void RebuildFontsAndMeasure(bool rebuildFonts = true)
     {
+        if (_cfg.RainmeterSkin != null && _rmRenderer != null)
+        {
+            if (rebuildFonts) _rmRenderer.ClearCaches();
+            using var gRm = Graphics.FromImage(_measureBmp);
+            gRm.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
+            var (rw, rh) = _rmRenderer.MeasureSkin(_cfg.RainmeterSkin, DateTime.Now, _cfg.Scale, gRm);
+            _calcW = rw;
+            _calcH = rh;
+            return;
+        }
+
         if (rebuildFonts && _fonts != null)
         {
             DisposeFonts();
@@ -585,6 +641,12 @@ public sealed class WonderClockAddon : IWidgetAddon
 
     private void OnRender(Graphics g, int w, int h)
     {
+        if (_cfg.RainmeterSkin != null && _rmRenderer != null)
+        {
+            _rmRenderer.Render(g, w, h, _cfg.RainmeterSkin, DateTime.Now, _cfg.Scale);
+            return;
+        }
+
         var lines = BuildActiveLines();
         if (lines.Count == 0) return;
 
@@ -820,6 +882,20 @@ public sealed class WonderClockAddon : IWidgetAddon
     {
         string p1 = Path.Combine(_presetsDir, name + ".wwc");
         string p2 = Path.Combine(_presetsDir, name + ".wwclock.json");
+        try
+        {
+            if (File.Exists(p1))
+            {
+                var delCfg = JsonSerializer.Deserialize<WonderClockConfig>(File.ReadAllText(p1));
+                string? assetFolder = delCfg?.RainmeterSkin?.AssetFolder;
+                if (!string.IsNullOrWhiteSpace(assetFolder))
+                {
+                    string assetDir = Path.Combine(_presetsDir, "RainmeterAssets", assetFolder);
+                    if (Directory.Exists(assetDir)) Directory.Delete(assetDir, recursive: true);
+                }
+            }
+        }
+        catch { }
         try { if (File.Exists(p1)) File.Delete(p1); } catch { }
         try { if (File.Exists(p2)) File.Delete(p2); } catch { }
 
@@ -924,7 +1000,7 @@ public sealed class WonderClockAddon : IWidgetAddon
             || ext.Equals(".ini", StringComparison.OrdinalIgnoreCase)
             || ext.Equals(".zip", StringComparison.OrdinalIgnoreCase))
         {
-            var outcome = RainmeterClockImporter.ImportInteractive(dlg.FileName, _fonts, Form.ActiveForm);
+            var outcome = RainmeterClockImporter.ImportInteractive(dlg.FileName, _fonts, _presetsDir, Form.ActiveForm);
             if (!string.IsNullOrEmpty(outcome.ErrorMessage))
             {
                 MessageBox.Show(outcome.ErrorMessage, "Rainmeter Clock Import", MessageBoxButtons.OK, MessageBoxIcon.Information);
@@ -971,6 +1047,85 @@ public sealed class WonderClockAddon : IWidgetAddon
 
     private WidgetSettingsSchema BuildSettingsSchema()
     {
+        bool isRainmeter = _cfg.RainmeterSkin != null;
+
+        Control BuildPositionRow(int w)
+        {
+            var row = new Panel { Size = new Size(w, 34), BackColor = Color.Transparent };
+            int xyW = (w - 204) / 2;
+            _posXInput = new WonderPixelInput("X", -3840, 7680, _cfg.PosX, 10, xyW) { Location = new Point(0, 0) };
+            _posXInput.ValueChanged += v => { _cfg.PosX = v; _cfg.HasSavedPosition = true; ApplyLive(save: true, keepAnchor: false); };
+            _posYInput = new WonderPixelInput("Y", -2160, 4320, _cfg.PosY, 10, xyW) { Location = new Point(xyW + 8, 0) };
+            _posYInput.ValueChanged += v => { _cfg.PosY = v; _cfg.HasSavedPosition = true; ApplyLive(save: true, keepAnchor: false); };
+            var btnCX = new WonderButton("Center X", 92, 34, primary: true) { Location = new Point(xyW * 2 + 16, 0) };
+            btnCX.Click += (_, _) => CenterX(save: true);
+            var btnCY = new WonderButton("Center Y", Math.Max(84, w - (xyW * 2 + 116)), 34, primary: true) { Location = new Point(xyW * 2 + 116, 0) };
+            btnCY.Click += (_, _) => CenterY(save: true);
+            row.Controls.AddRange([_posXInput, _posYInput, btnCX, btnCY]);
+            return row;
+        }
+
+        // Locked read-only appearance mode for imported Rainmeter clocks (only Position / Layer / Scale / Opacity / Lock!)
+        if (isRainmeter)
+        {
+            return new WidgetSettingsSchema
+            {
+                Title = Name,
+                Version = Version,
+                Description = "Rainmeter clock skin rendered natively with exact Rainmeter layout, fonts, and effects.",
+                OnResetDefaults = ResetDefaults,
+
+                Appearance =
+                [
+                    new DropdownItem("Clock Preset", GetAllPresetNames(), _cfg.PresetName,
+                        LoadPresetAndRefresh,
+                        Span: SettingSpan.Full),
+                    new ActionRowItem(null,
+                    [
+                        new SettingAction("+ Add Rainmeter Clock", () => ImportClockFile(rainmeterFirst: true), Primary: true),
+                        new SettingAction("Rename", () =>
+                        {
+                            string oldName = _cfg.PresetName;
+                            using var dlg = new PresetNameDialog("Rename Preset", oldName);
+                            if (dlg.ShowDialog() == DialogResult.OK && !string.IsNullOrWhiteSpace(dlg.EnteredName))
+                            {
+                                string newName = SanitizePresetName(dlg.EnteredName);
+                                if (!string.IsNullOrWhiteSpace(newName) && !newName.Equals(oldName, StringComparison.OrdinalIgnoreCase))
+                                {
+                                    SaveCurrentPresetAs(newName);
+                                    DeletePreset(oldName);
+                                }
+                            }
+                        }, RebuildOnClick: true),
+                        new SettingAction("Delete", () =>
+                        {
+                            string toDelete = _cfg.PresetName;
+                            DeletePreset(toDelete);
+                            var remaining = GetAllPresetNames();
+                            string nextName = remaining.FirstOrDefault(x => !x.Equals(toDelete, StringComparison.OrdinalIgnoreCase)) ?? "Windows Lockscreen";
+                            LoadPresetAndRefresh(nextName);
+                        }, Danger: true),
+                        new SettingAction("Import .wwc", () => ImportClockFile(rainmeterFirst: false))
+                    ]),
+                    new InfoNoteItem($"Rainmeter clock preset ({_cfg.RainmeterSkin!.SkinName}) — native Rainmeter styling is locked so it stays identical to Rainmeter.", Accent: true),
+                    new SliderItem("Scale", 0.50f, 2.20f, _cfg.Scale, "x", 2,
+                        v => { _cfg.Scale = v; ApplyLive(save: false); }, _ => SaveConfig(), Span: SettingSpan.Half),
+                    new SliderItem("Opacity", 30, 255, _cfg.Opacity, "", 0,
+                        v => { _cfg.Opacity = (int)v; ApplyLive(save: false); }, _ => SaveConfig(), Span: SettingSpan.Half)
+                ],
+
+                Behavior =
+                [
+                    new SegmentedItem("Desktop Layer", ["Desktop Wallpaper", "Normal Window", "Always on Top"], _cfg.LayerMode,
+                        v => { _cfg.LayerMode = v; ApplyLive(save: true); }, Span: SettingSpan.Full),
+                    new CustomSlotItem("Position (X / Y)", BuildPositionRow),
+                    new ToggleItem("Lock Position", _cfg.LockPosition, v => { _cfg.LockPosition = v; ApplyLive(save: true); }, Span: SettingSpan.Full)
+                ],
+
+                DataSource = []
+            };
+        }
+
         string[] fonts = _fonts?.GetSelectableFonts() ?? ["Anurati", "Quicksand", "Segoe UI Light", "Segoe UI", "Consolas", "Arial"];
         string[] allLines = ["Time", "Date", "Day"];
         string[] order = _cfg.LineOrder is { Length: 3 } ? _cfg.LineOrder : allLines;
@@ -1105,21 +1260,7 @@ public sealed class WonderClockAddon : IWidgetAddon
             [
                 new SegmentedItem("Desktop Layer", ["Desktop Wallpaper", "Normal Window", "Always on Top"], _cfg.LayerMode,
                     v => { _cfg.LayerMode = v; ApplyLive(save: true); }, Span: SettingSpan.Full),
-                new CustomSlotItem("Position (X / Y)", w =>
-                {
-                    var row = new Panel { Size = new Size(w, 34), BackColor = Color.Transparent };
-                    int xyW = (w - 204) / 2;
-                    _posXInput = new WonderPixelInput("X", -3840, 7680, _cfg.PosX, 10, xyW) { Location = new Point(0, 0) };
-                    _posXInput.ValueChanged += v => { _cfg.PosX = v; _cfg.HasSavedPosition = true; ApplyLive(save: true, keepAnchor: false); };
-                    _posYInput = new WonderPixelInput("Y", -2160, 4320, _cfg.PosY, 10, xyW) { Location = new Point(xyW + 8, 0) };
-                    _posYInput.ValueChanged += v => { _cfg.PosY = v; _cfg.HasSavedPosition = true; ApplyLive(save: true, keepAnchor: false); };
-                    var btnCX = new WonderButton("Center X", 92, 34, primary: true) { Location = new Point(xyW * 2 + 16, 0) };
-                    btnCX.Click += (_, _) => CenterX(save: true);
-                    var btnCY = new WonderButton("Center Y", Math.Max(84, w - (xyW * 2 + 116)), 34, primary: true) { Location = new Point(xyW * 2 + 116, 0) };
-                    btnCY.Click += (_, _) => CenterY(save: true);
-                    row.Controls.AddRange([_posXInput, _posYInput, btnCX, btnCY]);
-                    return row;
-                }),
+                new CustomSlotItem("Position (X / Y)", BuildPositionRow),
                 new ToggleItem("Show Seconds", _cfg.ShowSeconds, v => { _cfg.ShowSeconds = v; ApplyLive(save: true); }, Span: SettingSpan.Half),
                 new ToggleItem("Lock Position", _cfg.LockPosition, v => { _cfg.LockPosition = v; ApplyLive(save: true); }, Span: SettingSpan.Half)
             ],
@@ -1170,6 +1311,7 @@ public sealed class WonderClockAddon : IWidgetAddon
     public void Dispose()
     {
         Stop();
+        _rmRenderer?.Dispose();
         _fonts?.Dispose();
         _measureBmp.Dispose();
     }

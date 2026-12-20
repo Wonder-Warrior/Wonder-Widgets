@@ -46,6 +46,33 @@ public sealed class FontLibrary : IDisposable
     private readonly PrivateFontCollection _pfc = new();
     private readonly HashSet<string> _loadedFontFiles = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, FontFamily> _customFamilies = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, (string FamilyName, FontStyle InferredStyle)> _fontAliases = new(StringComparer.OrdinalIgnoreCase);
+
+    private static readonly (string Suffix, FontStyle Style)[] WeightSuffixes =
+    [
+        (" Bold Italic", FontStyle.Bold | FontStyle.Italic),
+        (" BoldItalic",  FontStyle.Bold | FontStyle.Italic),
+        ("-BoldItalic",  FontStyle.Bold | FontStyle.Italic),
+        (" SemiBold",    FontStyle.Bold),
+        (" Semibold",    FontStyle.Bold),
+        (" DemiBold",    FontStyle.Bold),
+        (" ExtraBold",   FontStyle.Bold),
+        (" UltraBold",   FontStyle.Bold),
+        (" Heavy",       FontStyle.Bold),
+        (" Black",       FontStyle.Bold),
+        (" Bold",        FontStyle.Bold),
+        ("-Bold",        FontStyle.Bold),
+        (" Italic",      FontStyle.Italic),
+        ("-Italic",      FontStyle.Italic),
+        (" Oblique",     FontStyle.Italic),
+        (" Regular",     FontStyle.Regular),
+        ("-Regular",     FontStyle.Regular),
+        (" Medium",      FontStyle.Regular),
+        (" Light",       FontStyle.Regular),
+        (" ExtraLight",  FontStyle.Regular),
+        (" Thin",        FontStyle.Regular),
+        (" Hairline",    FontStyle.Regular)
+    ];
 
     public string FontsDirectory => _fontsDir;
 
@@ -63,7 +90,26 @@ public sealed class FontLibrary : IDisposable
             foreach (var file in Directory.GetFiles(_fontsDir, "*.ttf").Concat(Directory.GetFiles(_fontsDir, "*.otf")))
             {
                 if (!_loadedFontFiles.Add(file)) continue;
-                try { _pfc.AddFontFile(file); } catch { }
+                try
+                {
+                    _pfc.AddFontFile(file);
+                    // Probe single file so filename stems like "Hero Bold" map directly to the true GDI+ family name
+                    using var probe = new PrivateFontCollection();
+                    probe.AddFontFile(file);
+                    if (probe.Families.Length > 0)
+                    {
+                        string realName = probe.Families[0].Name;
+                        string stem = Path.GetFileNameWithoutExtension(file).Trim();
+                        FontStyle inferred = InferStyleFromName(stem);
+                        _fontAliases[stem] = (realName, inferred);
+                        _fontAliases[stem.Replace('-', ' ').Replace('_', ' ')] = (realName, inferred);
+                        string normStem = NormalizeKey(stem);
+                        if (normStem.Length >= 2) _fontAliases[normStem] = (realName, inferred);
+                        string normReal = NormalizeKey(realName);
+                        if (normReal.Length >= 2) _fontAliases.TryAdd(normReal, (realName, FontStyle.Regular));
+                    }
+                }
+                catch { }
             }
         }
         _customFamilies.Clear();
@@ -71,9 +117,58 @@ public sealed class FontLibrary : IDisposable
             _customFamilies[fam.Name] = fam;
     }
 
+    private static string NormalizeKey(string s) =>
+        string.Concat(s.Where(char.IsLetterOrDigit));
+
+    private static FontStyle InferStyleFromName(string name)
+    {
+        FontStyle st = FontStyle.Regular;
+        if (name.Contains("Bold", StringComparison.OrdinalIgnoreCase)
+            || name.Contains("Black", StringComparison.OrdinalIgnoreCase)
+            || name.Contains("Heavy", StringComparison.OrdinalIgnoreCase))
+            st |= FontStyle.Bold;
+        if (name.Contains("Italic", StringComparison.OrdinalIgnoreCase)
+            || name.Contains("Oblique", StringComparison.OrdinalIgnoreCase))
+            st |= FontStyle.Italic;
+        return st;
+    }
+
+    private (FontFamily? Family, FontStyle EffectiveStyle) TryResolveCustom(string familyName, FontStyle requested)
+    {
+        if (string.IsNullOrWhiteSpace(familyName)) return (null, requested);
+        string clean = familyName.Trim();
+
+        if (_customFamilies.TryGetValue(clean, out var exact))
+            return (exact, requested);
+
+        if (_fontAliases.TryGetValue(clean, out var alias) && _customFamilies.TryGetValue(alias.FamilyName, out var aliasedFam))
+            return (aliasedFam, requested | alias.InferredStyle);
+
+        string norm = NormalizeKey(clean);
+        if (norm.Length >= 2 && _fontAliases.TryGetValue(norm, out var normAlias) && _customFamilies.TryGetValue(normAlias.FamilyName, out var normFam))
+            return (normFam, requested | normAlias.InferredStyle);
+
+        // Strip Rainmeter weight/style suffixes (e.g. "Hero Bold" -> "Hero" + Bold, "Montserrat Light" -> "Montserrat")
+        foreach (var (suffix, sufStyle) in WeightSuffixes)
+        {
+            if (clean.EndsWith(suffix, StringComparison.OrdinalIgnoreCase) && clean.Length > suffix.Length)
+            {
+                string baseName = clean[..^suffix.Length].Trim();
+                if (_customFamilies.TryGetValue(baseName, out var strippedFam))
+                    return (strippedFam, requested | sufStyle);
+                string baseNorm = NormalizeKey(baseName);
+                if (baseNorm.Length >= 2 && _fontAliases.TryGetValue(baseNorm, out var bAlias) && _customFamilies.TryGetValue(bAlias.FamilyName, out var bFam))
+                    return (bFam, requested | sufStyle);
+            }
+        }
+
+        return (null, requested);
+    }
+
     public bool HasNativeBold(string familyName)
     {
-        if (_customFamilies.TryGetValue(familyName, out var customFam))
+        var (customFam, _) = TryResolveCustom(familyName, FontStyle.Bold);
+        if (customFam != null)
             return customFam.IsStyleAvailable(FontStyle.Bold) && customFam.IsStyleAvailable(FontStyle.Regular);
         foreach (var fam in FontFamily.Families)
             if (fam.Name.Equals(familyName, StringComparison.OrdinalIgnoreCase))
@@ -83,7 +178,7 @@ public sealed class FontLibrary : IDisposable
 
     public bool IsFontAvailable(string name)
     {
-        if (_customFamilies.ContainsKey(name)) return true;
+        if (TryResolveCustom(name, FontStyle.Regular).Family != null) return true;
         foreach (var fam in FontFamily.Families)
             if (fam.Name.Equals(name, StringComparison.OrdinalIgnoreCase)) return true;
         return false;
@@ -107,22 +202,63 @@ public sealed class FontLibrary : IDisposable
 
     public Font CreateFont(string familyName, float size, FontStyle style)
     {
+        float safeSize = MathF.Max(6f, size);
         try
         {
-            if (_customFamilies.TryGetValue(familyName, out var customFam))
+            var (customFam, effStyle) = TryResolveCustom(familyName, style);
+            if (customFam != null)
             {
-                if (!customFam.IsStyleAvailable(style))
-                    style = customFam.IsStyleAvailable(FontStyle.Regular) ? FontStyle.Regular : FontStyle.Bold;
-                return new Font(customFam, size, style, GraphicsUnit.Point);
+                if (!customFam.IsStyleAvailable(effStyle))
+                {
+                    if (customFam.IsStyleAvailable(effStyle & ~FontStyle.Italic))
+                        effStyle &= ~FontStyle.Italic;
+                    else if (customFam.IsStyleAvailable(FontStyle.Regular))
+                        effStyle = FontStyle.Regular;
+                    else if (customFam.IsStyleAvailable(FontStyle.Bold))
+                        effStyle = FontStyle.Bold;
+                    else if (customFam.IsStyleAvailable(FontStyle.Italic))
+                        effStyle = FontStyle.Italic;
+                    else
+                        effStyle = FontStyle.Bold | FontStyle.Italic;
+                }
+                return new Font(customFam, safeSize, effStyle, GraphicsUnit.Point);
             }
-            if (familyName.StartsWith("Segoe UI Variable", StringComparison.OrdinalIgnoreCase) && !IsFontAvailable(familyName))
-                familyName = "Segoe UI Semibold";
-            return new Font(familyName, size, style, GraphicsUnit.Point);
+
+            string sysName = familyName;
+            FontStyle sysStyle = style;
+            if (!IsSystemFontInstalled(sysName))
+            {
+                foreach (var (suffix, sufStyle) in WeightSuffixes)
+                {
+                    if (sysName.EndsWith(suffix, StringComparison.OrdinalIgnoreCase) && sysName.Length > suffix.Length)
+                    {
+                        string stripped = sysName[..^suffix.Length].Trim();
+                        if (IsSystemFontInstalled(stripped))
+                        {
+                            sysName = stripped;
+                            sysStyle |= sufStyle;
+                            break;
+                        }
+                    }
+                }
+            }
+
+            if (sysName.StartsWith("Segoe UI Variable", StringComparison.OrdinalIgnoreCase) && !IsSystemFontInstalled(sysName))
+                sysName = "Segoe UI Semibold";
+
+            return new Font(sysName, safeSize, sysStyle, GraphicsUnit.Point);
         }
         catch
         {
-            return new Font("Segoe UI", size, FontStyle.Regular, GraphicsUnit.Point);
+            return new Font("Segoe UI", safeSize, FontStyle.Regular, GraphicsUnit.Point);
         }
+    }
+
+    private static bool IsSystemFontInstalled(string name)
+    {
+        foreach (var fam in FontFamily.Families)
+            if (fam.Name.Equals(name, StringComparison.OrdinalIgnoreCase)) return true;
+        return false;
     }
 
     public async Task<bool> EnsureFontDownloadedAsync(string fontName)
