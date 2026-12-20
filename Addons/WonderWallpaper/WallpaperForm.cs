@@ -40,6 +40,15 @@ public sealed class WallpaperForm : Form
     private static extern IntPtr SetParent(IntPtr hWndChild, IntPtr hWndNewParent);
 
     [DllImport("user32.dll")]
+    private static extern IntPtr GetParent(IntPtr hWnd);
+
+    [DllImport("user32.dll")]
+    private static extern bool IsWindow(IntPtr hWnd);
+
+    [DllImport("user32.dll")]
+    private static extern bool IsWindowVisible(IntPtr hWnd);
+
+    [DllImport("user32.dll")]
     private static extern IntPtr SendMessageTimeout(IntPtr hWnd, uint Msg, IntPtr wParam, IntPtr lParam, uint fuFlags, uint uTimeout, out IntPtr lpdwResult);
 
     private delegate bool EnumWindowsProc(IntPtr hwnd, IntPtr lParam);
@@ -173,10 +182,18 @@ public sealed class WallpaperForm : Form
             }
             else if (evt == MFP_EVENT_TYPE_ERROR)
             {
+                int hrErr = pEventHeader.hrEvent;
                 try
                 {
                     if (!owner.IsDisposed && owner.IsHandleCreated)
-                        owner.BeginInvoke(() => { if (!owner.IsDisposed && owner.IsHandleCreated) ShowWindow(owner.Handle, SW_HIDE); });
+                        owner.BeginInvoke(() =>
+                        {
+                            if (!owner.IsDisposed && owner.IsHandleCreated)
+                            {
+                                ShowWindow(owner.Handle, SW_HIDE);
+                                owner.ReportStatus($"Playback error (0x{hrErr:X8})");
+                            }
+                        });
                 }
                 catch { }
             }
@@ -190,6 +207,9 @@ public sealed class WallpaperForm : Form
     private bool _pausedByFullscreen;
     private bool _lastSpanAllMonitors;
     private bool _attachedToDesktop;
+    private IntPtr _attachedParent;
+    private IntPtr _defViewSibling;
+    private bool _syncingHomeWallpaper;
 
     private IMFPMediaPlayer? _player;
     private PlayerCallback? _callback;
@@ -318,7 +338,11 @@ public sealed class WallpaperForm : Form
         {
             if (_pausedByFullscreen) _player.Pause();
             else _player.Play();
-            if (IsHandleCreated) ShowWindow(Handle, SW_SHOWNOACTIVATE);
+            if (IsHandleCreated)
+            {
+                ShowWindow(Handle, SW_SHOWNOACTIVATE);
+                PinToBottom();
+            }
             _player.UpdateVideo();
             _postPlayTrimTimer.Stop();
             _postPlayTrimTimer.Start();
@@ -349,8 +373,29 @@ public sealed class WallpaperForm : Form
 
     private void PinToBottom()
     {
-        if (!_attachedToDesktop && IsHandleCreated)
+        if (!IsHandleCreated) return;
+        if (_attachedToDesktop && _defViewSibling != IntPtr.Zero && IsWindow(_defViewSibling))
+        {
+            // Windows 11 24H2+ Raised Desktop: keep WallpaperForm directly below SHELLDLL_DefView (icons) and above WorkerW
+            SetWindowPos(Handle, _defViewSibling, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+        }
+        else if (!_attachedToDesktop)
+        {
             SetWindowPos(Handle, HWND_BOTTOM, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+        }
+    }
+
+    private void DetachFromDesktop()
+    {
+        if (!IsHandleCreated) return;
+        try { ShowWindow(Handle, SW_HIDE); } catch { }
+        if (_attachedToDesktop)
+        {
+            try { SetParent(Handle, IntPtr.Zero); } catch { }
+            _attachedToDesktop = false;
+            _attachedParent = IntPtr.Zero;
+            _defViewSibling = IntPtr.Zero;
+        }
     }
 
     private void AttachBelowEverything()
@@ -360,34 +405,49 @@ public sealed class WallpaperForm : Form
             IntPtr progman = FindWindow("Progman", null);
             if (progman != IntPtr.Zero)
             {
+                // Spawn/activate WorkerW
                 SendMessageTimeout(progman, 0x052C, (IntPtr)0xD, (IntPtr)0x1, 0x0000, 1000, out _);
-                IntPtr workerW = FindWindowEx(progman, IntPtr.Zero, "WorkerW", null);
 
-                if (workerW == IntPtr.Zero)
+                // Case 1: Windows 11 24H2+ (Build 26100/26300+) Raised Desktop —
+                // Progman hosts both SHELLDLL_DefView (icons) AND child WorkerW (DirectComposition static wallpaper).
+                // Parenting directly to Progman and placing right below SHELLDLL_DefView keeps EVR video
+                // behind desktop icons, in front of the static wallpaper, and immune to WorkerW destruction.
+                IntPtr progmanDefView = FindWindowEx(progman, IntPtr.Zero, "SHELLDLL_DefView", null);
+                if (progmanDefView != IntPtr.Zero)
                 {
-                    SendMessageTimeout(progman, 0x052C, IntPtr.Zero, IntPtr.Zero, 0x0000, 1000, out _);
-                    workerW = FindWindowEx(progman, IntPtr.Zero, "WorkerW", null);
+                    SetParent(Handle, progman);
+                    _attachedToDesktop = true;
+                    _attachedParent = progman;
+                    _defViewSibling = progmanDefView;
+                    ApplyBounds();
+                    SetWindowPos(Handle, progmanDefView, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+                    return;
                 }
 
-                // Windows 10 / Windows 11 23H2 fallback: WorkerW is a top-level sibling after the window hosting SHELLDLL_DefView
-                if (workerW == IntPtr.Zero)
+                // Case 2: Classic Windows 10 / Windows 11 23H2 —
+                // SHELLDLL_DefView lives inside a top-level WorkerW, and the wallpaper WorkerW is its sibling.
+                SendMessageTimeout(progman, 0x052C, IntPtr.Zero, IntPtr.Zero, 0x0000, 1000, out _);
+                IntPtr workerW = IntPtr.Zero;
+                EnumWindows((topHandle, _) =>
                 {
-                    EnumWindows((topHandle, _) =>
+                    IntPtr shell = FindWindowEx(topHandle, IntPtr.Zero, "SHELLDLL_DefView", null);
+                    if (shell != IntPtr.Zero)
                     {
-                        IntPtr shell = FindWindowEx(topHandle, IntPtr.Zero, "SHELLDLL_DefView", null);
-                        if (shell != IntPtr.Zero)
-                        {
-                            workerW = FindWindowEx(IntPtr.Zero, topHandle, "WorkerW", null);
-                            return false;
-                        }
-                        return true;
-                    }, IntPtr.Zero);
-                }
+                        workerW = FindWindowEx(IntPtr.Zero, topHandle, "WorkerW", null);
+                        return false;
+                    }
+                    return true;
+                }, IntPtr.Zero);
+
+                if (workerW == IntPtr.Zero)
+                    workerW = FindWindowEx(progman, IntPtr.Zero, "WorkerW", null);
 
                 if (workerW != IntPtr.Zero)
                 {
                     SetParent(Handle, workerW);
                     _attachedToDesktop = true;
+                    _attachedParent = workerW;
+                    _defViewSibling = IntPtr.Zero;
                     ApplyBounds();
                     return;
                 }
@@ -395,6 +455,8 @@ public sealed class WallpaperForm : Form
         }
         catch { }
         _attachedToDesktop = false;
+        _attachedParent = IntPtr.Zero;
+        _defViewSibling = IntPtr.Zero;
         PinToBottom();
     }
 
@@ -524,30 +586,82 @@ public sealed class WallpaperForm : Form
             ? "Paused (covered by app)"
             : $"Playing • {_cfg.Resolution} • {_cfg.FrameRate}";
 
-        _ = Task.Run(() =>
+        _ = Task.Run(async () =>
         {
-            var res = WindowsWallpaperSync.ApplyFirstFrame(
+            // 1. Decode & save frame first while live playback stays undisturbed
+            string? imagePath = WindowsWallpaperSync.ExtractFirstFrameToFile(
                 frameSrc,
-                setHomeScreen: setHome,
-                setLockScreen: setLock,
+                out string? extractErr,
                 applyColorEdits: applyColorEdits,
                 brightness: brightness,
                 contrast: contrast,
                 saturation: saturation);
 
-            if (res.HomeApplied && !IsDisposed && IsHandleCreated)
+            if (imagePath == null)
+            {
+                ReportStatus($"Wallpaper sync failed ({extractErr ?? "decode failed"})");
+                return;
+            }
+
+            // 2. Before changing the Windows Desktop Wallpaper, temporarily detach on classic WorkerW
+            //    so explorer.exe rebuilding WorkerW can never destroy or bury WallpaperForm.
+            bool detachedForHome = false;
+            if (setHome && !IsDisposed && IsHandleCreated)
+            {
+                var detachedEvt = new ManualResetEventSlim(false);
+                try
+                {
+                    BeginInvoke(() =>
+                    {
+                        try
+                        {
+                            if (!IsDisposed && _attachedToDesktop && _defViewSibling == IntPtr.Zero)
+                            {
+                                _syncingHomeWallpaper = true;
+                                DetachFromDesktop();
+                                detachedForHome = true;
+                            }
+                        }
+                        finally { detachedEvt.Set(); }
+                    });
+                    detachedEvt.Wait(1500);
+                }
+                catch { }
+            }
+
+            // 3. Apply static Home Screen and/or Lock Screen wallpaper
+            var res = WindowsWallpaperSync.ApplySavedFrame(imagePath, setHomeScreen: setHome, setLockScreen: setLock);
+
+            // 4. Wait briefly for explorer.exe to settle its desktop Z-order, then re-attach/re-layer and refresh EVR
+            if (setHome)
+                await Task.Delay(350);
+
+            if (setHome && !IsDisposed && IsHandleCreated)
             {
                 try
                 {
                     BeginInvoke(() =>
                     {
-                        if (!IsDisposed)
+                        _syncingHomeWallpaper = false;
+                        if (IsDisposed) return;
+                        if (detachedForHome || !_attachedToDesktop || _attachedParent == IntPtr.Zero || !IsWindow(_attachedParent))
+                            AttachBelowEverything();
+                        else
+                            PinToBottom();
+
+                        if (_mediaReady)
                         {
-                            try { _player?.UpdateVideo(); } catch { }
+                            ShowWindow(Handle, SW_SHOWNOACTIVATE);
+                            try
+                            {
+                                _player?.UpdateVideo();
+                                if (!_pausedByFullscreen) _player?.Play();
+                            }
+                            catch { }
                         }
                     });
                 }
-                catch { }
+                catch { _syncingHomeWallpaper = false; }
             }
 
             if (res.Error != null)
@@ -723,7 +837,29 @@ public sealed class WallpaperForm : Form
 
     private void CheckFullscreenPause()
     {
-        PinToBottom();
+        // Self-heal if Explorer restarted or rebuilt WorkerW/Progman while running
+        if (!_syncingHomeWallpaper && IsHandleCreated)
+        {
+            bool parentLost = !_attachedToDesktop
+                || _attachedParent == IntPtr.Zero
+                || !IsWindow(_attachedParent)
+                || GetParent(Handle) != _attachedParent
+                || (_defViewSibling != IntPtr.Zero && !IsWindow(_defViewSibling));
+
+            if (parentLost)
+            {
+                AttachBelowEverything();
+                if (_mediaReady)
+                {
+                    ShowWindow(Handle, SW_SHOWNOACTIVATE);
+                    try { _player?.UpdateVideo(); } catch { }
+                }
+            }
+            else
+            {
+                PinToBottom();
+            }
+        }
         bool prevPaused = _pausedByFullscreen;
         if (!_cfg.PauseWhenCovered)
         {

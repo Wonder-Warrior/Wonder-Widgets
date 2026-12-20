@@ -73,22 +73,22 @@ internal static unsafe class WindowsWallpaperSync
     public readonly record struct SyncResult(bool HomeApplied, bool LockApplied, string? Error);
 
     /// <summary>
-    /// Extracts the first frame of <paramref name="videoPath"/> and applies it to Home Screen and/or Lock Screen.
+    /// Extracts the first frame of <paramref name="videoPath"/> and saves it as a high-quality timestamped JPEG.
     /// </summary>
-    public static SyncResult ApplyFirstFrame(
+    public static string? ExtractFirstFrameToFile(
         string videoPath,
-        bool setHomeScreen,
-        bool setLockScreen,
+        out string? error,
         bool applyColorEdits = false,
         int brightness = 100,
         int contrast = 100,
         int saturation = 100)
     {
-        if (!setHomeScreen && !setLockScreen)
-            return new SyncResult(false, false, null);
-
+        error = null;
         if (string.IsNullOrWhiteSpace(videoPath) || !File.Exists(videoPath))
-            return new SyncResult(false, false, "Video file not found");
+        {
+            error = "Video file not found";
+            return null;
+        }
 
         lock (SyncGate)
         {
@@ -100,15 +100,38 @@ internal static unsafe class WindowsWallpaperSync
 
             using Bitmap? frame = ExtractFirstFrameBitmap(videoPath);
             if (frame == null)
-                return new SyncResult(false, false, "Could not decode first frame");
+            {
+                error = "Could not decode first frame";
+                return null;
+            }
 
             if (applyColorEdits && (brightness != 100 || contrast != 100 || saturation != 100))
                 ApplyColorAdjustmentsInPlace(frame, brightness, contrast, saturation);
 
             SaveJpegHighQuality(frame, imagePath, 95L);
             if (!File.Exists(imagePath) || new FileInfo(imagePath).Length < 512)
-                return new SyncResult(false, false, "Failed to write frame image");
+            {
+                error = "Failed to write frame image";
+                return null;
+            }
 
+            return imagePath;
+        }
+    }
+
+    /// <summary>
+    /// Applies an already-extracted image file to Home Screen and/or Lock Screen and prunes older frame files.
+    /// </summary>
+    public static SyncResult ApplySavedFrame(string imagePath, bool setHomeScreen, bool setLockScreen)
+    {
+        if (!setHomeScreen && !setLockScreen)
+            return new SyncResult(false, false, null);
+
+        if (string.IsNullOrWhiteSpace(imagePath) || !File.Exists(imagePath))
+            return new SyncResult(false, false, "Frame image not found");
+
+        lock (SyncGate)
+        {
             bool homeOk = false;
             bool lockOk = false;
             var errors = new List<string>();
@@ -125,10 +148,41 @@ internal static unsafe class WindowsWallpaperSync
                 if (!lockOk) errors.Add(lockErr ?? "lock screen failed");
             }
 
-            PruneOldFrames(dir, keepPath: imagePath);
+            string? dir = Path.GetDirectoryName(imagePath);
+            if (!string.IsNullOrEmpty(dir))
+                PruneOldFrames(dir, keepPath: imagePath);
 
             return new SyncResult(homeOk, lockOk, errors.Count > 0 ? string.Join(", ", errors) : null);
         }
+    }
+
+    /// <summary>
+    /// Extracts the first frame of <paramref name="videoPath"/> and applies it to Home Screen and/or Lock Screen.
+    /// </summary>
+    public static SyncResult ApplyFirstFrame(
+        string videoPath,
+        bool setHomeScreen,
+        bool setLockScreen,
+        bool applyColorEdits = false,
+        int brightness = 100,
+        int contrast = 100,
+        int saturation = 100)
+    {
+        if (!setHomeScreen && !setLockScreen)
+            return new SyncResult(false, false, null);
+
+        string? imagePath = ExtractFirstFrameToFile(
+            videoPath,
+            out string? extractErr,
+            applyColorEdits: applyColorEdits,
+            brightness: brightness,
+            contrast: contrast,
+            saturation: saturation);
+
+        if (imagePath == null)
+            return new SyncResult(false, false, extractErr ?? "Could not decode first frame");
+
+        return ApplySavedFrame(imagePath, setHomeScreen, setLockScreen);
     }
 
     private static Bitmap? ExtractFirstFrameBitmap(string videoPath)
