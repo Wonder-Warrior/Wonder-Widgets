@@ -22,6 +22,7 @@ public sealed class WonderDockConfig
     public int DelayToShowMs { get; set; } = 40;
     public int DelayToHideMs { get; set; } = 750;
     public bool HideWindowsTaskbar { get; set; } = false;
+    public bool PauseInGameMode { get; set; } = true;
 
     // Sizing & macOS/Seelen Wave Animation
     public int IconSize { get; set; } = 50;                // 28..68 px

@@ -65,6 +65,7 @@ public sealed class WonderLyricsConfig
     public string LyricsProvider { get; set; } = "Auto (Best Synced)"; // Auto (Best Synced) | LyricsPlus | LRCLIB | NetEase | Lyrics.ovh
     public bool HideWhenIdle { get; set; } = true;
     public bool HideWhenPaused { get; set; } = false;
+    public bool PauseInGameMode { get; set; } = true;
     public bool ShowTrackHeader { get; set; } = false;
     public bool ShowInstrumentalDots { get; set; } = false;
     public string InstrumentalDotsPosition { get; set; } = "Bottom"; // Center | Top | Bottom | Top Left | Top Right | Bottom Left | Bottom Right
@@ -115,6 +116,7 @@ public sealed class WonderLyricsAddon : IWidgetAddon
     public string Version => "1.1";
     public string IconGlyph => "♪";
     public bool EnabledByDefault => false;
+    public bool PauseInGameMode => _cfg.PauseInGameMode;
     public bool IsRunning => _window != null && !_window.IsDisposed;
 
     private static readonly Dictionary<string, Func<WonderLyricsConfig>> BuiltInPresets = new(StringComparer.OrdinalIgnoreCase)
@@ -290,12 +292,13 @@ public sealed class WonderLyricsAddon : IWidgetAddon
     private int _lastWinW, _lastWinH;
     private float _visProgress = 1f;
     private string _lastStaticRenderKey = "";
-    private Label? _liveStatusLbl;
+    private Action<string>? _statusUpdater;
     private Label? _liveProviderLbl;
     private Label? _liveFocusLbl;
     private Label? _songOffsetLbl;
     private WonderSlider? _songOffsetSlider;
     private string _shownOffsetTrackKey = "";
+    private string _presetNameDraft = "";
 
     private (string Text, Color Color) FormatActiveSource(TrackLyrics lyrics, bool hasSession)
     {
@@ -655,14 +658,14 @@ public sealed class WonderLyricsAddon : IWidgetAddon
 
         var (lyrics, posSec, durSec, isPlaying, hasSession, title, artist) = GetLiveState();
 
-        if (_liveStatusLbl != null && !_liveStatusLbl.IsDisposed)
+        if (_statusUpdater != null)
         {
             string st = _previewMode
-                ? "●  Preview active"
+                ? "Preview active"
                 : hasSession
-                    ? $"●  {title}{(string.IsNullOrWhiteSpace(artist) ? "" : $" — {artist}")}   •   {(string.IsNullOrWhiteSpace(lyrics.StatusNote) ? "Ready" : lyrics.StatusNote)}"
-                    : "●  Waiting for music...";
-            if (_liveStatusLbl.Text != st) _liveStatusLbl.Text = st;
+                    ? $"{title}{(string.IsNullOrWhiteSpace(artist) ? "" : $" — {artist}")} · {(string.IsNullOrWhiteSpace(lyrics.StatusNote) ? "Ready" : lyrics.StatusNote)}"
+                    : "Waiting for music...";
+            try { _statusUpdater(st); } catch { }
         }
 
         if (_liveProviderLbl != null && !_liveProviderLbl.IsDisposed)
@@ -871,6 +874,7 @@ public sealed class WonderLyricsAddon : IWidgetAddon
         _reader?.SetSourceMode(_cfg.SourceMode);
         _skyEngine.InvalidateLayout();
         RepositionAndRedraw(reapplyLayer: true);
+        _host?.NotifyAddonStateChanged(Id);
     }
 
     // =========================================================================
@@ -1381,102 +1385,108 @@ public sealed class WonderLyricsAddon : IWidgetAddon
     }
 
     // =========================================================================
-    // VISUAL PRESET GALLERY & GREEN/BLACK CUSTOMIZATION DASHBOARD
+    // SETTINGS UI (UNIFORM PRECISION MATTE SCHEMA)
     // =========================================================================
     public Control CreateSettingsView(int contentWidth)
     {
-        var scroll = new WonderScrollPanel { Dock = DockStyle.Fill };
-        scroll.Disposed += (_, _) => { _liveStatusLbl = null; _liveProviderLbl = null; _liveFocusLbl = null; _songOffsetLbl = null; _songOffsetSlider = null; };
+        Control? rootHost = null;
 
-        int cw = Math.Max(580, contentWidth);
-        const int padX = 18;
-        int innerW = cw - padX * 2;
-        const int colGap = 14;
-        int colW = (innerW - colGap * 2) / 3;
-        int colStep = colW + colGap;
-        int halfW = (innerW - 12) / 2;
-
-        void RebuildCards(bool preserveScroll)
+        void TriggerReanalyze()
         {
-            if (scroll.IsDisposed) return;
-            var cards = new List<Control>();
+            LyricsMediaSnapshot snapCopy;
+            lock (_snapLock)
+            {
+                snapCopy = _snapshot;
+                _lyrics.FocusSource = "";
+                _lyrics.FocusWords = new();
+            }
+            if (snapCopy.HasSession)
+                _ = LoadLyricsForTrackAsync(snapCopy);
+        }
 
-            // Header Info Card
-            var cInfo = new WonderCard("", cw, 92);
-            cInfo.Controls.Add(new Label
-            {
-                Text = $"{IconGlyph}  {Name}   v{Version}",
-                Location = new Point(padX, 14),
-                AutoSize = true,
-                ForeColor = WonderTheme.Brand400,
-                BackColor = Color.Transparent,
-                Font = WonderTheme.FontTitle
-            });
-            cInfo.Controls.Add(new Label
-            {
-                Text = Description,
-                Location = new Point(padX, 38),
-                Size = new Size(innerW, 46),
-                ForeColor = WonderTheme.TextMuted,
-                BackColor = Color.Transparent,
-                Font = WonderTheme.FontSmall
-            });
-            cards.Add(cInfo);
+        void ApplyPreset(string presetName)
+        {
+            WonderLyricsConfig? next = null;
+            if (BuiltInPresets.TryGetValue(presetName, out var factory))
+                next = factory();
+            else if (_customPresets.TryGetValue(presetName, out var custom))
+                next = custom.Clone();
+            if (next == null) return;
 
-            // =================================================================
-            // Card 1: Visual Preset Gallery + Save / Delete / Import / Export
-            // =================================================================
-            var preCtrls = new List<Control>();
-            int py = 48;
+            var keepLayer = _cfg.LayerMode;
+            var keepLock = _cfg.LockPosition;
+            var keepPauseGame = _cfg.PauseInGameMode;
+            var keepSource = _cfg.SourceMode;
+            var keepProvider = _cfg.LyricsProvider;
+            var keepOffset = _cfg.SyncOffsetMs;
+            var keepSongOffsets = _cfg.SongOffsets;
+            var keepFocus = _cfg.FocusMode;
+            var keepFx = _cfg.FocusEffect;
+            var keepKey = _cfg.GeminiApiKey;
+            var keepModel = _cfg.GeminiModel;
 
-            _liveStatusLbl = new Label
-            {
-                Text = _previewMode ? "●  Preview active" : "●  Ready",
-                Location = new Point(padX, py),
-                Size = new Size(innerW - 220, 20),
-                ForeColor = WonderTheme.Brand400,
-                BackColor = Color.Transparent,
-                Font = WonderTheme.FontSmall
-            };
-            var btnPreview = new WonderButton(_previewMode ? "Stop Preview" : "Preview Demo", 118, 28, primary: !_previewMode, danger: _previewMode)
-            {
-                Location = new Point(cw - padX - 212, py - 4)
-            };
-            btnPreview.Click += (_, _) =>
-            {
-                _previewMode = !_previewMode;
-                if (_previewMode)
-                {
-                    _previewStartTs = Stopwatch.GetTimestamp();
-                    _smoothScrollIdx = 0f;
-                    _lastActiveIdx = -1;
-                    _skyEngine.InvalidateLayout();
-                }
-                RebuildCards(preserveScroll: true);
-            };
-            var btnReset = new WonderButton("Reset", 86, 28, danger: true) { Location = new Point(cw - padX - 86, py - 4) };
-            btnReset.Click += (_, _) => { ResetDefaults(); RebuildCards(preserveScroll: true); };
-            preCtrls.AddRange([_liveStatusLbl, btnPreview, btnReset]);
-            py += 34;
+            _cfg = next;
+            _cfg.LayerMode = keepLayer;
+            _cfg.LockPosition = keepLock;
+            _cfg.PauseInGameMode = keepPauseGame;
+            _cfg.SourceMode = keepSource;
+            _cfg.LyricsProvider = keepProvider;
+            _cfg.SyncOffsetMs = keepOffset;
+            _cfg.SongOffsets = keepSongOffsets ?? new();
+            _cfg.FocusMode = keepFocus;
+            _cfg.FocusEffect = keepFx;
+            _cfg.GeminiApiKey = keepKey;
+            _cfg.GeminiModel = keepModel;
+            _presetNameDraft = _customPresets.ContainsKey(_cfg.PresetName) ? _cfg.PresetName : "My Lyrics Preset";
+            _skyEngine.InvalidateLayout();
+            SaveConfig();
+            RepositionAndRedraw();
+        }
 
-            // Preset Dropdown + Import / Export / Save / Delete
+        WidgetSettingsSchema BuildSchema()
+        {
+            _liveProviderLbl = null;
+            _liveFocusLbl = null;
+            _songOffsetLbl = null;
+            _songOffsetSlider = null;
+
             var allPresetNames = new List<string>(BuiltInPresets.Keys);
             foreach (var k in _customPresets.Keys.OrderBy(x => x))
                 if (!allPresetNames.Contains(k, StringComparer.OrdinalIgnoreCase))
                     allPresetNames.Add(k);
-
             string curPreset = allPresetNames.Contains(_cfg.PresetName, StringComparer.OrdinalIgnoreCase)
                 ? _cfg.PresetName
                 : allPresetNames[0];
+            bool isCustomSelected = _customPresets.ContainsKey(_cfg.PresetName);
+            if (string.IsNullOrWhiteSpace(_presetNameDraft))
+                _presetNameDraft = isCustomSelected ? _cfg.PresetName : "My Lyrics Preset";
 
-            var ddPresets = new WonderDropdown([.. allPresetNames], curPreset, innerW - 160, 34) { Location = new Point(padX, py) };
-            ddPresets.SelectionChanged += name => ApplyPreset(name);
-
-            var btnImp = new WonderButton("Import", 74, 34) { Location = new Point(cw - padX - 152, py) };
-            btnImp.Click += (_, _) =>
+            var presetActions = new List<SettingAction>
+            {
+                new("+ Save Preset", () =>
+                {
+                    string clean = string.IsNullOrWhiteSpace(_presetNameDraft) ? "Custom Preset" : _presetNameDraft.Trim();
+                    var clone = _cfg.Clone();
+                    clone.PresetName = clean;
+                    SaveCustomPreset(clone);
+                    _cfg.PresetName = clean;
+                    SaveConfig();
+                }, Primary: true, RebuildOnClick: true)
+            };
+            if (isCustomSelected)
+            {
+                presetActions.Add(new SettingAction("Delete", () =>
+                {
+                    DeleteCustomPreset(_cfg.PresetName);
+                    _cfg.PresetName = BuiltInPresets.Keys.First();
+                    _presetNameDraft = "My Lyrics Preset";
+                    SaveConfig();
+                }, Danger: true, RebuildOnClick: true));
+            }
+            presetActions.Add(new SettingAction("Import", () =>
             {
                 using var dlg = new OpenFileDialog { Title = "Import Lyrics Preset", Filter = "Wonder Lyrics Preset (*.wwl)|*.wwl|JSON (*.json)|*.json" };
-                if (dlg.ShowDialog(scroll.FindForm()) == DialogResult.OK)
+                if (dlg.ShowDialog(rootHost?.FindForm()) == DialogResult.OK)
                 {
                     try
                     {
@@ -1492,753 +1502,438 @@ public sealed class WonderLyricsAddon : IWidgetAddon
                     }
                     catch { }
                 }
-            };
-
-            var btnExp = new WonderButton("Export", 74, 34) { Location = new Point(cw - padX - 74, py) };
-            btnExp.Click += (_, _) =>
+            }, RebuildOnClick: true));
+            presetActions.Add(new SettingAction("Export", () =>
             {
                 using var dlg = new SaveFileDialog { Title = "Export Lyrics Preset", Filter = "Wonder Lyrics Preset (*.wwl)|*.wwl", FileName = $"{SanitizeFileName(_cfg.PresetName)}.wwl" };
-                if (dlg.ShowDialog(scroll.FindForm()) == DialogResult.OK)
+                if (dlg.ShowDialog(rootHost?.FindForm()) == DialogResult.OK)
                 {
                     try { File.WriteAllText(dlg.FileName, JsonSerializer.Serialize(_cfg, new JsonSerializerOptions { WriteIndented = true })); }
                     catch { }
                 }
-            };
-            preCtrls.AddRange([ddPresets, btnImp, btnExp]);
-            py += 44;
+            }));
 
-            // Save Custom Preset / Delete bar
-            string saveNameDraft = _customPresets.ContainsKey(_cfg.PresetName) ? _cfg.PresetName : "My Lyrics Preset";
-            bool isCustomSelected = _customPresets.ContainsKey(_cfg.PresetName);
-            int rightBtnsW = isCustomSelected ? 204 : 124;
-            var tbPresetName = MakeDarkTextBox(saveNameDraft, Math.Max(140, innerW - rightBtnsW - 10), v => saveNameDraft = v);
-            tbPresetName.Location = new Point(padX, py);
-
-            int bx = cw - padX;
-            if (isCustomSelected)
+            var appearance = new List<SettingItem>
             {
-                var btnDel = new WonderButton("Delete", 74, 32, danger: true) { Location = new Point(bx - 74, py) };
-                btnDel.Click += (_, _) =>
+                new DropdownItem("Preset", [.. allPresetNames], curPreset, ApplyPreset, SettingSpan.Half, RebuildOnChange: true),
+                new TextItem("Save As Name", _presetNameDraft, v => _presetNameDraft = v, Span: SettingSpan.Half),
+                new ActionRowItem(null, presetActions, SettingSpan.Full),
+                new SegmentedItem("Display Style", ["Floating Lyrics", "Classic Scroll"], _cfg.DisplayMode, v =>
                 {
-                    DeleteCustomPreset(_cfg.PresetName);
-                    RebuildCards(preserveScroll: true);
-                };
-                preCtrls.Add(btnDel);
-                bx -= 82;
-            }
-
-            var btnSavePre = new WonderButton("+ Save Preset", 120, 32, primary: true) { Location = new Point(bx - 120, py) };
-            btnSavePre.Click += (_, _) =>
-            {
-                string clean = string.IsNullOrWhiteSpace(saveNameDraft) ? "Custom Preset" : saveNameDraft.Trim();
-                var clone = _cfg.Clone();
-                clone.PresetName = clean;
-                SaveCustomPreset(clone);
-                _cfg.PresetName = clean;
-                SaveConfig();
-                RebuildCards(preserveScroll: true);
+                    _cfg.DisplayMode = v;
+                    _skyEngine.InvalidateLayout();
+                    SaveConfig();
+                    RepositionAndRedraw();
+                }, SettingSpan.Full, RebuildOnChange: true)
             };
-            preCtrls.AddRange([tbPresetName, btnSavePre]);
-            py += 44;
-
-            var cPresets = new WonderCard("Presets & Custom Styles", cw, py + 6);
-            cPresets.Controls.AddRange([.. preCtrls]);
-            cards.Add(cPresets);
-
-            // =================================================================
-            // Card 2: Format ("Floating Lyrics" vs "Classic Scroll") & Layout
-            // =================================================================
-            var layCtrls = new List<Control>();
-            int ly = 48;
-
-            layCtrls.Add(MakeFieldLabel("Display Style", padX, ly));
-            ly += 18;
-            var pMode = new WonderPillSelector(["Floating Lyrics", "Classic Scroll"], _cfg.DisplayMode, innerW, 34) { Location = new Point(padX, ly) };
-            pMode.SelectionChanged += v =>
-            {
-                _cfg.DisplayMode = v;
-                _skyEngine.InvalidateLayout();
-                SaveConfig();
-                RepositionAndRedraw();
-                RebuildCards(preserveScroll: true);
-            };
-            layCtrls.Add(pMode);
-            ly += 44;
 
             if (_cfg.DisplayMode == "Floating Lyrics")
             {
-                // Dedicated "Words in the Sky" Controls
-                layCtrls.Add(MakeFieldLabel("Word Flow", padX, ly));
-                layCtrls.Add(MakeFieldLabel("Spread Area", padX + halfW + 12, ly));
-                ly += 18;
-
-                var pFlow = new WonderPillSelector(["Gentle Flow", "Organic Scatter"], _cfg.SkyFlow, halfW, 32) { Location = new Point(padX, ly) };
-                pFlow.SelectionChanged += v => { _cfg.SkyFlow = v; _skyEngine.InvalidateLayout(); SaveConfig(); };
-
-                var pSpread = new WonderPillSelector(["Compact", "Balanced", "Wide Sky"], _cfg.SkySpread, halfW, 32) { Location = new Point(padX + halfW + 12, ly) };
-                pSpread.SelectionChanged += v => { _cfg.SkySpread = v; _skyEngine.InvalidateLayout(); SaveConfig(); };
-                layCtrls.AddRange([pFlow, pSpread]);
-                ly += 42;
-
-                layCtrls.Add(MakeFieldLabel("Line Transition", padX, ly));
-                layCtrls.Add(MakeFieldLabel("Word Timing", padX + halfW + 12, ly));
-                ly += 18;
-
-                var pTrans = new WonderPillSelector(["Drift & Dissolve", "Constellation Trail", "Clear Per Line"], _cfg.SkyTransition, halfW, 32) { Location = new Point(padX, ly) };
-                pTrans.SelectionChanged += v => { _cfg.SkyTransition = v; SaveConfig(); };
-
-                var pTime = new WonderPillSelector(["Natural Syllables", "Even Split"], _cfg.SkyWordTiming, halfW, 32) { Location = new Point(padX + halfW + 12, ly) };
-                pTime.SelectionChanged += v => { _cfg.SkyWordTiming = v; _skyEngine.InvalidateLayout(); SaveConfig(); };
-                layCtrls.AddRange([pTrans, pTime]);
-                ly += 44;
-
                 var scrBounds = Screen.PrimaryScreen!.Bounds;
                 int maxSkyW = Math.Max(2560, scrBounds.Width);
                 int maxSkyH = Math.Max(1440, scrBounds.Height);
 
-                var sSkyW = new WonderSlider("Area Width", 360, maxSkyW, Math.Min(_cfg.SkyWidth, maxSkyW), " px", 0, colW) { Location = new Point(padX, ly) };
-                sSkyW.ValueChanged += v => { _cfg.SkyFullscreen = false; _cfg.SkyWidth = (int)v; _skyEngine.InvalidateLayout(); RepositionAndRedraw(); };
-                sSkyW.ValueCommitted += _ => SaveConfig();
-
-                var sSkyH = new WonderSlider("Area Height", 180, maxSkyH, Math.Min(_cfg.SkyHeight, maxSkyH), " px", 0, colW) { Location = new Point(padX + colStep, ly) };
-                sSkyH.ValueChanged += v => { _cfg.SkyFullscreen = false; _cfg.SkyHeight = (int)v; _skyEngine.InvalidateLayout(); RepositionAndRedraw(); };
-                sSkyH.ValueCommitted += _ => SaveConfig();
-
-                var sRot = new WonderSlider("Max Rotation", 0, 25, _cfg.SkyMaxRotation, "°", 0, colW) { Location = new Point(padX + colStep * 2, ly) };
-                sRot.ValueChanged += v => { _cfg.SkyMaxRotation = (int)v; _skyEngine.InvalidateLayout(); };
-                sRot.ValueCommitted += _ => SaveConfig();
-                layCtrls.AddRange([sSkyW, sSkyH, sRot]);
-                ly += 58;
-
-                var sPace = new WonderSlider("Word Pace", 0.60f, 1.60f, _cfg.SkyWordPace, "x", 2, colW) { Location = new Point(padX, ly) };
-                sPace.ValueChanged += v => { _cfg.SkyWordPace = v; _skyEngine.InvalidateLayout(); };
-                sPace.ValueCommitted += _ => SaveConfig();
-
-                var sVar = new WonderSlider("Size Variety", 0, 40, _cfg.SkySizeVariety, "%", 0, colW) { Location = new Point(padX + colStep, ly) };
-                sVar.ValueChanged += v => { _cfg.SkySizeVariety = (int)v; _skyEngine.InvalidateLayout(); };
-                sVar.ValueCommitted += _ => SaveConfig();
-
-                var sOp = new WonderSlider("Opacity", 40, 255, _cfg.Opacity, "", 0, colW) { Location = new Point(padX + colStep * 2, ly) };
-                sOp.ValueChanged += v => { _cfg.Opacity = (int)v; RepositionAndRedraw(); };
-                sOp.ValueCommitted += _ => SaveConfig();
-                layCtrls.AddRange([sPace, sVar, sOp]);
-                ly += 58;
-
-                layCtrls.Add(MakeFieldLabel("Word Entrance", padX, ly));
-                layCtrls.Add(MakeFieldLabel("Entrance Duration", padX + halfW + 12, ly));
-                ly += 18;
-
-                var pEntry = new WonderPillSelector(["Float Up", "Soft Fade", "Pop"], _cfg.SkyEntryEffect, halfW, 32) { Location = new Point(padX, ly) };
-                pEntry.SelectionChanged += v => { _cfg.SkyEntryEffect = v; SaveConfig(); RepositionAndRedraw(); };
-
-                var sEntryDuration = new WonderSlider("Duration", 0.10f, 0.80f, _cfg.SkyEntryDuration, " s", 2, halfW) { Location = new Point(padX + halfW + 12, ly) };
-                sEntryDuration.ValueChanged += v => { _cfg.SkyEntryDuration = v; RepositionAndRedraw(); };
-                sEntryDuration.ValueCommitted += _ => SaveConfig();
-                layCtrls.AddRange([pEntry, sEntryDuration]);
-                ly += 48;
-
-                var sMotionAmount = new WonderSlider("Motion Amount", 0f, 2f, _cfg.SkyMotionAmount, "x", 2, halfW) { Location = new Point(padX, ly) };
-                sMotionAmount.ValueChanged += v => { _cfg.SkyMotionAmount = v; RepositionAndRedraw(); };
-                sMotionAmount.ValueCommitted += _ => SaveConfig();
-
-                var sMotionSpeed = new WonderSlider("Motion Speed", 0.25f, 2f, _cfg.SkyMotionSpeed, "x", 2, halfW) { Location = new Point(padX + halfW + 12, ly) };
-                sMotionSpeed.ValueChanged += v => { _cfg.SkyMotionSpeed = v; RepositionAndRedraw(); };
-                sMotionSpeed.ValueCommitted += _ => SaveConfig();
-                layCtrls.AddRange([sMotionAmount, sMotionSpeed]);
-                ly += 54;
-
-                var tFull = new WonderToggle("Fullscreen Area", _cfg.SkyFullscreen, colW) { Location = new Point(padX, ly) };
-                tFull.Toggled += v =>
+                appearance.Add(new SegmentedItem("Area Mode", ["Custom Area", "Fullscreen"], _cfg.SkyFullscreen ? "Fullscreen" : "Custom Area", v =>
                 {
-                    _cfg.SkyFullscreen = v;
-                    if (v) { _cfg.SkyWidth = scrBounds.Width; _cfg.SkyHeight = scrBounds.Height; }
+                    _cfg.SkyFullscreen = v == "Fullscreen";
+                    if (_cfg.SkyFullscreen) { _cfg.SkyWidth = scrBounds.Width; _cfg.SkyHeight = scrBounds.Height; }
                     _skyEngine.InvalidateLayout();
                     SaveConfig();
                     RepositionAndRedraw();
-                    RebuildCards(preserveScroll: true);
-                };
+                }, SettingSpan.Full, RebuildOnChange: true));
 
-                var tFloat = new WonderToggle("Floating Motion", _cfg.SkyFloatMotion, colW) { Location = new Point(padX + colStep, ly) };
-                tFloat.Toggled += v => { _cfg.SkyFloatMotion = v; SaveConfig(); };
-
-                var tLine = new WonderToggle("Word Guide Line", _cfg.SkyGuideLine, colW) { Location = new Point(padX + colStep * 2, ly) };
-                tLine.Toggled += v => { _cfg.SkyGuideLine = v; SaveConfig(); };
-                layCtrls.AddRange([tFull, tFloat, tLine]);
-                ly += 38;
-
-                var tGuide = new WonderToggle("Show Area Outline", _cfg.SkyShowGuide, colW) { Location = new Point(padX, ly) };
-                tGuide.Toggled += v => { _cfg.SkyShowGuide = v; SaveConfig(); RepositionAndRedraw(); };
-                layCtrls.Add(tGuide);
-                ly += 38;
-
-                // Live On-Screen Sky Zone Editor
-                int allowCnt = _cfg.SkyZones?.Count(z => !z.IsBlock) ?? 0;
-                int blockCnt = _cfg.SkyZones?.Count(z => z.IsBlock) ?? 0;
-                string zSummary = (allowCnt == 0 && blockCnt == 0)
-                    ? "Active Area:  Full screen"
-                    : $"Active Area:  {allowCnt} allowed  •  {blockCnt} excluded";
-
-                layCtrls.Add(new Label
+                if (!_cfg.SkyFullscreen)
                 {
-                    Text = zSummary,
-                    Location = new Point(padX, ly + 7),
-                    AutoSize = true,
-                    ForeColor = WonderTheme.Brand400,
-                    BackColor = Color.Transparent,
-                    Font = WonderTheme.FontSmall
-                });
+                    appearance.Add(new SliderItem("Area Width", 360, maxSkyW, Math.Min(_cfg.SkyWidth, maxSkyW), " px", 0,
+                        v => { _cfg.SkyWidth = (int)v; _skyEngine.InvalidateLayout(); RepositionAndRedraw(); },
+                        _ => SaveConfig(), SettingSpan.Half));
+                    appearance.Add(new SliderItem("Area Height", 180, maxSkyH, Math.Min(_cfg.SkyHeight, maxSkyH), " px", 0,
+                        v => { _cfg.SkyHeight = (int)v; _skyEngine.InvalidateLayout(); RepositionAndRedraw(); },
+                        _ => SaveConfig(), SettingSpan.Half));
+                }
 
-                var btnEditZones = new WonderButton("Edit Zones on Screen", 168, 32, primary: true) { Location = new Point(cw - padX - 270, ly) };
-                btnEditZones.Click += (_, _) =>
+                appearance.Add(new SegmentedItem("Word Flow", ["Gentle Flow", "Organic Scatter"], _cfg.SkyFlow,
+                    v => { _cfg.SkyFlow = v; _skyEngine.InvalidateLayout(); SaveConfig(); }, SettingSpan.Half));
+                appearance.Add(new SegmentedItem("Spread Area", ["Compact", "Balanced", "Wide Sky"], _cfg.SkySpread,
+                    v => { _cfg.SkySpread = v; _skyEngine.InvalidateLayout(); SaveConfig(); }, SettingSpan.Half));
+                appearance.Add(new SegmentedItem("Line Transition", ["Drift & Dissolve", "Constellation Trail", "Clear Per Line"], _cfg.SkyTransition,
+                    v => { _cfg.SkyTransition = v; SaveConfig(); }, SettingSpan.Full));
+                appearance.Add(new SegmentedItem("Word Entrance", ["Float Up", "Soft Fade", "Pop"], _cfg.SkyEntryEffect,
+                    v => { _cfg.SkyEntryEffect = v; SaveConfig(); RepositionAndRedraw(); }, SettingSpan.Half));
+                appearance.Add(new SegmentedItem("Word Timing", ["Natural Syllables", "Even Split"], _cfg.SkyWordTiming,
+                    v => { _cfg.SkyWordTiming = v; _skyEngine.InvalidateLayout(); SaveConfig(); }, SettingSpan.Half));
+
+                appearance.Add(new SliderItem("Word Pace", 0.60f, 1.60f, _cfg.SkyWordPace, "x", 2,
+                    v => { _cfg.SkyWordPace = v; _skyEngine.InvalidateLayout(); }, _ => SaveConfig(), SettingSpan.Third));
+                appearance.Add(new SliderItem("Max Rotation", 0, 25, _cfg.SkyMaxRotation, "°", 0,
+                    v => { _cfg.SkyMaxRotation = (int)v; _skyEngine.InvalidateLayout(); }, _ => SaveConfig(), SettingSpan.Third));
+                appearance.Add(new SliderItem("Size Variety", 0, 40, _cfg.SkySizeVariety, "%", 0,
+                    v => { _cfg.SkySizeVariety = (int)v; _skyEngine.InvalidateLayout(); }, _ => SaveConfig(), SettingSpan.Third));
+
+                appearance.Add(new SliderItem("Motion Amount", 0f, 2f, _cfg.SkyMotionAmount, "x", 2,
+                    v => { _cfg.SkyMotionAmount = v; RepositionAndRedraw(); }, _ => SaveConfig(), SettingSpan.Third));
+                appearance.Add(new SliderItem("Motion Speed", 0.25f, 2f, _cfg.SkyMotionSpeed, "x", 2,
+                    v => { _cfg.SkyMotionSpeed = v; RepositionAndRedraw(); }, _ => SaveConfig(), SettingSpan.Third));
+                appearance.Add(new SliderItem("Opacity", 40, 255, _cfg.Opacity, "", 0,
+                    v => { _cfg.Opacity = (int)v; RepositionAndRedraw(); }, _ => SaveConfig(), SettingSpan.Third));
+
+                appearance.Add(new CustomSlotItem("Placement Zones", w =>
                 {
-                    var (w, h) = ComputeWindowSize();
-                    var (x, y) = ResolveInitialPosition(w, h);
-                    var dash = scroll.FindForm();
-                    if (dash != null) dash.Hide();
-
-                    var editor = new SkyZoneOverlayEditor(new Rectangle(x, y, w, h), _cfg.SkyZones ?? [], updated =>
+                    var p = new Panel { Size = new Size(w, 34), BackColor = Color.Transparent };
+                    string BuildZoneSummary()
                     {
-                        _cfg.SkyZones = updated;
+                        int allowCnt = _cfg.SkyZones?.Count(z => !z.IsBlock) ?? 0;
+                        int blockCnt = _cfg.SkyZones?.Count(z => z.IsBlock) ?? 0;
+                        return (allowCnt == 0 && blockCnt == 0)
+                            ? "Active Area: Full screen"
+                            : $"Active Area: {allowCnt} allowed · {blockCnt} excluded";
+                    }
+
+                    var lbl = new Label
+                    {
+                        Text = BuildZoneSummary(),
+                        Location = new Point(0, 8),
+                        Size = new Size(Math.Max(120, w - 270), 18),
+                        ForeColor = WonderTheme.Accent,
+                        BackColor = Color.Transparent,
+                        Font = WonderTheme.FontSmall
+                    };
+                    var btnEdit = new WonderButton("Edit Zones on Screen", 162, 32, primary: true) { Location = new Point(w - 262, 1) };
+                    btnEdit.Click += (_, _) =>
+                    {
+                        var (ww, hh) = ComputeWindowSize();
+                        var (xx, yy) = ResolveInitialPosition(ww, hh);
+                        var dash = rootHost?.FindForm();
+                        if (dash != null) dash.Hide();
+
+                        var editor = new SkyZoneOverlayEditor(new Rectangle(xx, yy, ww, hh), _cfg.SkyZones ?? [], updated =>
+                        {
+                            _cfg.SkyZones = updated;
+                            _skyEngine.InvalidateLayout();
+                            SaveConfig();
+                            RepositionAndRedraw();
+                            if (!lbl.IsDisposed) lbl.Text = BuildZoneSummary();
+                            if (dash != null && !dash.IsDisposed) { dash.Show(); dash.Activate(); }
+                        });
+                        editor.Show();
+                    };
+                    var btnClear = new WonderButton("Clear Zones", 92, 32, danger: true) { Location = new Point(w - 92, 1) };
+                    btnClear.Click += (_, _) =>
+                    {
+                        _cfg.SkyZones = [];
                         _skyEngine.InvalidateLayout();
                         SaveConfig();
                         RepositionAndRedraw();
-                        if (dash != null && !dash.IsDisposed)
-                        {
-                            dash.Show();
-                            dash.Activate();
-                        }
-                        RebuildCards(preserveScroll: true);
-                    });
-                    editor.Show();
-                };
-
-                var btnClearZones = new WonderButton("Clear Zones", 94, 32, danger: true) { Location = new Point(cw - padX - 94, ly) };
-                btnClearZones.Click += (_, _) =>
-                {
-                    _cfg.SkyZones = [];
-                    _skyEngine.InvalidateLayout();
-                    SaveConfig();
-                    RepositionAndRedraw();
-                    RebuildCards(preserveScroll: true);
-                };
-
-                layCtrls.AddRange([btnEditZones, btnClearZones]);
-                ly += 44;
+                        if (!lbl.IsDisposed) lbl.Text = BuildZoneSummary();
+                    };
+                    p.Controls.AddRange([lbl, btnEdit, btnClear]);
+                    return p;
+                }));
             }
             else
             {
-                // Classic Scroll Controls
-                layCtrls.Add(MakeFieldLabel("Highlight Style", padX, ly));
-                ly += 18;
-                var pHi = new WonderPillSelector(["Bold Glow", "Karaoke Fill", "Gradient Fill", "Pill Highlight", "Clean"], _cfg.HighlightStyle, innerW, 32) { Location = new Point(padX, ly) };
-                pHi.SelectionChanged += v => { _cfg.HighlightStyle = v; SaveConfig(); RepositionAndRedraw(); };
-                layCtrls.Add(pHi);
-                ly += 42;
+                appearance.Add(new DropdownItem("Highlight Style", ["Bold Glow", "Karaoke Fill", "Gradient Fill", "Pill Highlight", "Clean"], _cfg.HighlightStyle,
+                    v => { _cfg.HighlightStyle = v; SaveConfig(); RepositionAndRedraw(); }, SettingSpan.Half));
+                appearance.Add(new SegmentedItem("Scroll Animation", ["Smooth Spring", "Soft Fade", "Slide Up", "Instant"], _cfg.ScrollAnimation,
+                    v => { _cfg.ScrollAnimation = v; SaveConfig(); }, SettingSpan.Half));
 
-                layCtrls.Add(MakeFieldLabel("Scroll Animation", padX, ly));
-                ly += 18;
-                var pAnim = new WonderPillSelector(["Smooth Spring", "Soft Fade", "Slide Up", "Instant"], _cfg.ScrollAnimation, innerW, 32) { Location = new Point(padX, ly) };
-                pAnim.SelectionChanged += v => { _cfg.ScrollAnimation = v; SaveConfig(); };
-                layCtrls.Add(pAnim);
-                ly += 42;
+                appearance.Add(new SegmentedItem("Visible Lines", ["1", "3", "5", "7"], _cfg.VisibleLines.ToString(),
+                    v => { if (int.TryParse(v, out int n)) { _cfg.VisibleLines = n; SaveConfig(); RepositionAndRedraw(); } }, SettingSpan.Third));
+                appearance.Add(new SegmentedItem("Alignment", ["Left", "Center", "Right"], _cfg.Alignment,
+                    v => { _cfg.Alignment = v; SaveConfig(); RepositionAndRedraw(); }, SettingSpan.Third));
+                appearance.Add(new SegmentedItem("Active Focus", ["Centered", "Top"], _cfg.FocusPosition,
+                    v => { _cfg.FocusPosition = v; SaveConfig(); RepositionAndRedraw(); }, SettingSpan.Third));
 
-                layCtrls.Add(MakeFieldLabel("Visible Lines", padX, ly));
-                layCtrls.Add(MakeFieldLabel("Alignment", padX + colStep, ly));
-                layCtrls.Add(MakeFieldLabel("Active Focus", padX + colStep * 2, ly));
-                ly += 18;
+                appearance.Add(new SliderItem("Width", 280, 1100, _cfg.Width, " px", 0,
+                    v => { _cfg.Width = (int)v; RepositionAndRedraw(); }, _ => SaveConfig(), SettingSpan.Third));
+                appearance.Add(new SliderItem("Scale", 0.70f, 1.60f, _cfg.Scale, "x", 2,
+                    v => { _cfg.Scale = v; RepositionAndRedraw(); }, _ => SaveConfig(), SettingSpan.Third));
+                appearance.Add(new SliderItem("Opacity", 40, 255, _cfg.Opacity, "", 0,
+                    v => { _cfg.Opacity = (int)v; RepositionAndRedraw(); }, _ => SaveConfig(), SettingSpan.Third));
 
-                var pLines = new WonderPillSelector(["1", "3", "5", "7"], _cfg.VisibleLines.ToString(), colW, 32) { Location = new Point(padX, ly) };
-                pLines.SelectionChanged += v => { if (int.TryParse(v, out int n)) { _cfg.VisibleLines = n; SaveConfig(); RepositionAndRedraw(); } };
-
-                var pAlign = new WonderPillSelector(["Left", "Center", "Right"], _cfg.Alignment, colW, 32) { Location = new Point(padX + colStep, ly) };
-                pAlign.SelectionChanged += v => { _cfg.Alignment = v; SaveConfig(); RepositionAndRedraw(); };
-
-                var pFocus = new WonderPillSelector(["Centered", "Top"], _cfg.FocusPosition, colW, 32) { Location = new Point(padX + colStep * 2, ly) };
-                pFocus.SelectionChanged += v => { _cfg.FocusPosition = v; SaveConfig(); RepositionAndRedraw(); };
-                layCtrls.AddRange([pLines, pAlign, pFocus]);
-                ly += 44;
-
-                var sW = new WonderSlider("Width", 280, 1100, _cfg.Width, " px", 0, colW) { Location = new Point(padX, ly) };
-                sW.ValueChanged += v => { _cfg.Width = (int)v; RepositionAndRedraw(); };
-                sW.ValueCommitted += _ => SaveConfig();
-
-                var sScale = new WonderSlider("Scale", 0.70f, 1.60f, _cfg.Scale, "x", 2, colW) { Location = new Point(padX + colStep, ly) };
-                sScale.ValueChanged += v => { _cfg.Scale = v; RepositionAndRedraw(); };
-                sScale.ValueCommitted += _ => SaveConfig();
-
-                var sOp = new WonderSlider("Opacity", 40, 255, _cfg.Opacity, "", 0, colW) { Location = new Point(padX + colStep * 2, ly) };
-                sOp.ValueChanged += v => { _cfg.Opacity = (int)v; RepositionAndRedraw(); };
-                sOp.ValueCommitted += _ => SaveConfig();
-                layCtrls.AddRange([sW, sScale, sOp]);
-                ly += 58;
-
-                var sSp = new WonderSlider("Line Spacing", 2, 34, _cfg.LineSpacing, " px", 0, halfW) { Location = new Point(padX, ly) };
-                sSp.ValueChanged += v => { _cfg.LineSpacing = (int)v; RepositionAndRedraw(); };
-                sSp.ValueCommitted += _ => SaveConfig();
-
-                var sPad = new WonderSlider("Inner Padding", 6, 36, _cfg.InnerPadding, " px", 0, halfW) { Location = new Point(padX + halfW + 12, ly) };
-                sPad.ValueChanged += v => { _cfg.InnerPadding = (int)v; RepositionAndRedraw(); };
-                sPad.ValueCommitted += _ => SaveConfig();
-                layCtrls.AddRange([sSp, sPad]);
-                ly += 58;
+                appearance.Add(new StepperItem("Line Spacing", 2, 34, _cfg.LineSpacing, 2, " px",
+                    v => { _cfg.LineSpacing = v; SaveConfig(); RepositionAndRedraw(); }, SettingSpan.Half));
+                appearance.Add(new StepperItem("Inner Padding", 6, 36, _cfg.InnerPadding, 2, " px",
+                    v => { _cfg.InnerPadding = v; SaveConfig(); RepositionAndRedraw(); }, SettingSpan.Half));
             }
 
-            // Common Layer / Visibility row
-            var pLayer = new WonderPillSelector(["Desktop Wallpaper", "Normal", "Always on Top"], _cfg.LayerMode, innerW - 122, 32) { Location = new Point(padX, ly) };
-            pLayer.SelectionChanged += v => { _cfg.LayerMode = v; SaveConfig(); RepositionAndRedraw(reapplyLayer: true); };
-            var btnCenter = new WonderButton("Auto-Center", 112, 32) { Location = new Point(cw - padX - 112, ly) };
-            btnCenter.Click += (_, _) => AutoCenter();
-            layCtrls.AddRange([pLayer, btnCenter]);
-            ly += 44;
+            // Typography & Colors
+            appearance.Add(new DropdownItem("Font Family", GetSelectableFonts(), _cfg.FontFamily,
+                v => { _cfg.FontFamily = v; _skyEngine.InvalidateLayout(); SaveConfig(); RepositionAndRedraw(); }, SettingSpan.Half));
+            appearance.Add(new SegmentedItem("Active Weight", ["Regular", "SemiBold", "Bold"], _cfg.ActiveWeight,
+                v => { _cfg.ActiveWeight = v; _skyEngine.InvalidateLayout(); SaveConfig(); RepositionAndRedraw(); }, SettingSpan.Half));
 
-            var tLock = new WonderToggle("Lock Position", _cfg.LockPosition, colW) { Location = new Point(padX, ly) };
-            tLock.Toggled += v => { _cfg.LockPosition = v; SaveConfig(); RepositionAndRedraw(); };
+            appearance.Add(new SliderItem(_cfg.DisplayMode == "Floating Lyrics" ? "Word Size" : "Active Size", 14, 52, _cfg.ActiveFontSize, " px", 0,
+                v => { _cfg.ActiveFontSize = (int)v; _skyEngine.InvalidateLayout(); RepositionAndRedraw(); }, _ => SaveConfig(), SettingSpan.Third));
+            appearance.Add(new SliderItem("Inactive Size", 10, 34, _cfg.InactiveFontSize, " px", 0,
+                v => { _cfg.InactiveFontSize = (int)v; RepositionAndRedraw(); }, _ => SaveConfig(), SettingSpan.Third));
+            appearance.Add(new SliderItem("Glow Strength", 0.2f, 2.0f, _cfg.GlowStrength, "x", 2,
+                v => { _cfg.GlowStrength = v; RepositionAndRedraw(); }, _ => SaveConfig(), SettingSpan.Third));
 
-            var tIdle = new WonderToggle("Hide When Idle", _cfg.HideWhenIdle, colW) { Location = new Point(padX + colStep, ly) };
-            tIdle.Toggled += v => { _cfg.HideWhenIdle = v; SaveConfig(); };
+            appearance.Add(new ToggleItem("Dynamic Album Color", _cfg.DynamicArtColor,
+                v => { _cfg.DynamicArtColor = v; SaveConfig(); RepositionAndRedraw(); }, SettingSpan.Half));
+            appearance.Add(new SliderItem("Inactive Opacity", 15, 85, _cfg.InactiveOpacityPct, "%", 0,
+                v => { _cfg.InactiveOpacityPct = (int)v; RepositionAndRedraw(); }, _ => SaveConfig(), SettingSpan.Half));
 
-            var tPaused = new WonderToggle("Hide When Paused", _cfg.HideWhenPaused, colW) { Location = new Point(padX + colStep * 2, ly) };
-            tPaused.Toggled += v => { _cfg.HideWhenPaused = v; SaveConfig(); };
-            layCtrls.AddRange([tLock, tIdle, tPaused]);
-            ly += 38;
+            appearance.Add(new ColorItem("Active", _cfg.ActiveColor, h => { _cfg.ActiveColor = h; SaveConfig(); RepositionAndRedraw(); }, SettingSpan.Half));
+            appearance.Add(new ColorItem("Inactive", _cfg.InactiveColor, h => { _cfg.InactiveColor = h; SaveConfig(); RepositionAndRedraw(); }, SettingSpan.Half));
+            appearance.Add(new ColorItem("Glow", _cfg.GlowColor, h => { _cfg.GlowColor = h; SaveConfig(); RepositionAndRedraw(); }, SettingSpan.Half));
+            appearance.Add(new ColorItem("Gradient", _cfg.GradientColor, h => { _cfg.GradientColor = h; SaveConfig(); RepositionAndRedraw(); }, SettingSpan.Half));
 
-            var tHdr = new WonderToggle("Track Header", _cfg.ShowTrackHeader, colW) { Location = new Point(padX, ly) };
-            tHdr.Toggled += v => { _cfg.ShowTrackHeader = v; SaveConfig(); RepositionAndRedraw(); };
-
-            var tDots = new WonderToggle("Instrumental Dots", _cfg.ShowInstrumentalDots, colW) { Location = new Point(padX + colStep, ly) };
-            tDots.Toggled += v => { _cfg.ShowInstrumentalDots = v; SaveConfig(); RebuildCards(preserveScroll: true); };
-
-            var tProg = new WonderToggle("Progress Bar", _cfg.ShowProgressBar, colW) { Location = new Point(padX + colStep * 2, ly) };
-            tProg.Toggled += v => { _cfg.ShowProgressBar = v; SaveConfig(); RepositionAndRedraw(); };
-            layCtrls.AddRange([tHdr, tDots, tProg]);
-            ly += 38;
-
-            if (_cfg.ShowInstrumentalDots && _cfg.DisplayMode == "Floating Lyrics")
-            {
-                layCtrls.Add(MakeFieldLabel("Instrumental Dots Position", padX, ly));
-                ly += 18;
-                var pDotsPos = new WonderPillSelector(["Center", "Top", "Bottom", "Top Left", "Top Right", "Bottom Left", "Bottom Right"],
-                    string.IsNullOrWhiteSpace(_cfg.InstrumentalDotsPosition) ? "Bottom" : _cfg.InstrumentalDotsPosition, innerW, 32)
-                {
-                    Location = new Point(padX, ly)
-                };
-                pDotsPos.SelectionChanged += v => { _cfg.InstrumentalDotsPosition = v; SaveConfig(); RepositionAndRedraw(); };
-                layCtrls.Add(pDotsPos);
-                ly += 40;
-            }
-
-            var cLayout = new WonderCard(_cfg.DisplayMode == "Floating Lyrics" ? "Floating Lyrics Layout" : "Layout & Animation", cw, ly + 8);
-            cLayout.Controls.AddRange([.. layCtrls]);
-            cards.Add(cLayout);
-
-            // Card 3: Typography
-            var typCtrls = new List<Control>();
-            int ty = 48;
-
-            typCtrls.Add(MakeFieldLabel("Font Family", padX, ty));
-            typCtrls.Add(MakeFieldLabel("Active Weight", padX + halfW + 12, ty));
-            ty += 18;
-
-            var ddFont = new WonderDropdown(GetSelectableFonts(), _cfg.FontFamily, halfW, 32) { Location = new Point(padX, ty) };
-            ddFont.SelectionChanged += v => { _cfg.FontFamily = v; _skyEngine.InvalidateLayout(); SaveConfig(); RepositionAndRedraw(); };
-
-            var pWeight = new WonderPillSelector(["Regular", "SemiBold", "Bold"], _cfg.ActiveWeight, halfW, 32) { Location = new Point(padX + halfW + 12, ty) };
-            pWeight.SelectionChanged += v => { _cfg.ActiveWeight = v; _skyEngine.InvalidateLayout(); SaveConfig(); RepositionAndRedraw(); };
-            typCtrls.AddRange([ddFont, pWeight]);
-            ty += 44;
-
-            var sActSz = new WonderSlider(_cfg.DisplayMode == "Floating Lyrics" ? "Word Size" : "Active Size", 14, 52, _cfg.ActiveFontSize, " px", 0, halfW) { Location = new Point(padX, ty) };
-            sActSz.ValueChanged += v => { _cfg.ActiveFontSize = (int)v; _skyEngine.InvalidateLayout(); RepositionAndRedraw(); };
-            sActSz.ValueCommitted += _ => SaveConfig();
-
-            var sInactSz = new WonderSlider("Inactive Size", 10, 34, _cfg.InactiveFontSize, " px", 0, halfW) { Location = new Point(padX + halfW + 12, ty) };
-            sInactSz.ValueChanged += v => { _cfg.InactiveFontSize = (int)v; RepositionAndRedraw(); };
-            sInactSz.ValueCommitted += _ => SaveConfig();
-            typCtrls.AddRange([sActSz, sInactSz]);
-            ty += 58;
-
-            var tUpper = new WonderToggle("Uppercase", _cfg.Uppercase, colW) { Location = new Point(padX, ty) };
-            tUpper.Toggled += v => { _cfg.Uppercase = v; _skyEngine.InvalidateLayout(); SaveConfig(); RepositionAndRedraw(); };
-
-            var tItal = new WonderToggle("Italic", _cfg.Italic, colW) { Location = new Point(padX + colStep, ty) };
-            tItal.Toggled += v => { _cfg.Italic = v; _skyEngine.InvalidateLayout(); SaveConfig(); RepositionAndRedraw(); };
-            typCtrls.AddRange([tUpper, tItal]);
-            ty += 38;
-
-            var cTypo = new WonderCard("Typography", cw, ty + 8);
-            cTypo.Controls.AddRange([.. typCtrls]);
-            cards.Add(cTypo);
-
-            // Card 4: Colors & Glow
-            var colCtrls = new List<Control>();
-            int cy = 48;
-
-            var tDyn = new WonderToggle("Dynamic Album Color", _cfg.DynamicArtColor, colW) { Location = new Point(padX, cy) };
-            tDyn.Toggled += v => { _cfg.DynamicArtColor = v; SaveConfig(); RepositionAndRedraw(); };
-
-            var tGlow = new WonderToggle("Text Glow", _cfg.TextGlow, colW) { Location = new Point(padX + colStep, cy) };
-            tGlow.Toggled += v => { _cfg.TextGlow = v; SaveConfig(); RepositionAndRedraw(); };
-
-            var tShad = new WonderToggle("Text Shadow", _cfg.TextShadow, colW) { Location = new Point(padX + colStep * 2, cy) };
-            tShad.Toggled += v => { _cfg.TextShadow = v; SaveConfig(); RepositionAndRedraw(); };
-            colCtrls.AddRange([tDyn, tGlow, tShad]);
-            cy += 38;
-
-            var sInOp = new WonderSlider("Inactive Opacity", 15, 85, _cfg.InactiveOpacityPct, "%", 0, halfW) { Location = new Point(padX, cy) };
-            sInOp.ValueChanged += v => { _cfg.InactiveOpacityPct = (int)v; RepositionAndRedraw(); };
-            sInOp.ValueCommitted += _ => SaveConfig();
-
-            var sGlowStr = new WonderSlider("Glow Strength", 0.2f, 2.0f, _cfg.GlowStrength, "x", 2, halfW) { Location = new Point(padX + halfW + 12, cy) };
-            sGlowStr.ValueChanged += v => { _cfg.GlowStrength = v; RepositionAndRedraw(); };
-            sGlowStr.ValueCommitted += _ => SaveConfig();
-            colCtrls.AddRange([sInOp, sGlowStr]);
-            cy += 58;
-
-            if (_cfg.DisplayMode == "Floating Lyrics")
-            {
-                var tSkyBackdrop = new WonderToggle("Word Backdrop", _cfg.SkyWordBackdrop, colW) { Location = new Point(padX, cy) };
-                tSkyBackdrop.Toggled += v => { _cfg.SkyWordBackdrop = v; SaveConfig(); RepositionAndRedraw(); };
-
-                var sSkyBackdrop = new WonderSlider("Backdrop Opacity", 0, 180, _cfg.SkyWordBackdropOpacity, "", 0, halfW) { Location = new Point(padX + halfW + 12, cy) };
-                sSkyBackdrop.ValueChanged += v => { _cfg.SkyWordBackdropOpacity = (int)v; RepositionAndRedraw(); };
-                sSkyBackdrop.ValueCommitted += _ => SaveConfig();
-                colCtrls.AddRange([tSkyBackdrop, sSkyBackdrop]);
-                cy += 44;
-            }
-
-            int chipW = (innerW - 12 * 3) / 4;
-            int chipStep = chipW + 12;
-            var chAct = new WonderColorChip("Active", _cfg.ActiveColor, chipW) { Location = new Point(padX, cy) };
-            chAct.ColorPicked += h => { _cfg.ActiveColor = h; SaveConfig(); RepositionAndRedraw(); };
-
-            var chInact = new WonderColorChip("Inactive", _cfg.InactiveColor, chipW) { Location = new Point(padX + chipStep, cy) };
-            chInact.ColorPicked += h => { _cfg.InactiveColor = h; SaveConfig(); RepositionAndRedraw(); };
-
-            var chGlow = new WonderColorChip("Glow", _cfg.GlowColor, chipW) { Location = new Point(padX + chipStep * 2, cy) };
-            chGlow.ColorPicked += h => { _cfg.GlowColor = h; SaveConfig(); RepositionAndRedraw(); };
-
-            var chGrad = new WonderColorChip("Gradient", _cfg.GradientColor, chipW) { Location = new Point(padX + chipStep * 3, cy) };
-            chGrad.ColorPicked += h => { _cfg.GradientColor = h; SaveConfig(); RepositionAndRedraw(); };
-            colCtrls.AddRange([chAct, chInact, chGlow, chGrad]);
-            cy += 46;
-
-            var cColors = new WonderCard("Colors & Glow", cw, cy + 8);
-            cColors.Controls.AddRange([.. colCtrls]);
-            cards.Add(cColors);
-
-            // Card 5: Card & Backdrop
-            var bgCtrls = new List<Control>();
-            int by = 48;
-
-            var pCard = new WonderPillSelector(["None", "Glass Card", "Solid Card", "Outline", "Gradient Card", "Soft Glow"], _cfg.CardStyle, innerW, 32) { Location = new Point(padX, by) };
-            pCard.SelectionChanged += v => { _cfg.CardStyle = v; if (v != "None" && _cfg.CardOpacity == 0) _cfg.CardOpacity = 165; SaveConfig(); RebuildCards(preserveScroll: true); RepositionAndRedraw(); };
-            bgCtrls.Add(pCard);
-            by += 44;
+            // Card & Backdrop
+            appearance.Add(new DropdownItem("Card Backdrop", ["None", "Glass Card", "Solid Card", "Outline", "Gradient Card", "Soft Glow"], _cfg.CardStyle,
+                v => { _cfg.CardStyle = v; if (v != "None" && _cfg.CardOpacity == 0) _cfg.CardOpacity = 165; SaveConfig(); RepositionAndRedraw(); },
+                SettingSpan.Full, RebuildOnChange: true));
 
             if (_cfg.CardStyle != "None")
             {
-                var sCOp = new WonderSlider("Card Opacity", 0, 245, _cfg.CardOpacity, "", 0, colW) { Location = new Point(padX, by) };
-                sCOp.ValueChanged += v => { _cfg.CardOpacity = (int)v; RepositionAndRedraw(); };
-                sCOp.ValueCommitted += _ => SaveConfig();
-
-                var sCRad = new WonderSlider("Corner Radius", 0, 40, _cfg.CornerRadius, " px", 0, colW) { Location = new Point(padX + colStep, by) };
-                sCRad.ValueChanged += v => { _cfg.CornerRadius = (int)v; RepositionAndRedraw(); };
-                sCRad.ValueCommitted += _ => SaveConfig();
-
-                var sCBd = new WonderSlider("Border Width", 0, 4, _cfg.BorderWidth, " px", 0, colW) { Location = new Point(padX + colStep * 2, by) };
-                sCBd.ValueChanged += v => { _cfg.BorderWidth = (int)v; RepositionAndRedraw(); };
-                sCBd.ValueCommitted += _ => SaveConfig();
-                bgCtrls.AddRange([sCOp, sCRad, sCBd]);
-                by += 58;
-
-                var chBg = new WonderColorChip("Card Bg", _cfg.CardColor, halfW) { Location = new Point(padX, by) };
-                chBg.ColorPicked += h => { _cfg.CardColor = h; SaveConfig(); RepositionAndRedraw(); };
-
-                var chAc = new WonderColorChip("Card Accent", _cfg.CardAccent, halfW) { Location = new Point(padX + halfW + 12, by) };
-                chAc.ColorPicked += h => { _cfg.CardAccent = h; SaveConfig(); RepositionAndRedraw(); };
-                bgCtrls.AddRange([chBg, chAc]);
-                by += 46;
+                appearance.Add(new SliderItem("Card Opacity", 0, 245, _cfg.CardOpacity, "", 0,
+                    v => { _cfg.CardOpacity = (int)v; RepositionAndRedraw(); }, _ => SaveConfig(), SettingSpan.Third));
+                appearance.Add(new StepperItem("Corner Radius", 0, 40, _cfg.CornerRadius, 2, " px",
+                    v => { _cfg.CornerRadius = v; SaveConfig(); RepositionAndRedraw(); }, SettingSpan.Third));
+                appearance.Add(new StepperItem("Border Width", 0, 4, _cfg.BorderWidth, 1, " px",
+                    v => { _cfg.BorderWidth = v; SaveConfig(); RepositionAndRedraw(); }, SettingSpan.Third));
+                appearance.Add(new ColorItem("Card Background", _cfg.CardColor, h => { _cfg.CardColor = h; SaveConfig(); RepositionAndRedraw(); }, SettingSpan.Half));
+                appearance.Add(new ColorItem("Card Accent", _cfg.CardAccent, h => { _cfg.CardAccent = h; SaveConfig(); RepositionAndRedraw(); }, SettingSpan.Half));
             }
 
-            var cBg = new WonderCard("Card & Backdrop", cw, by + 8);
-            cBg.Controls.AddRange([.. bgCtrls]);
-            cards.Add(cBg);
-
-            // Card 6: Word Focus & AI Analysis
-            var focusCtrls = new List<Control>();
-            int fy = 48;
-
-            focusCtrls.Add(MakeFieldLabel("Word Focus Mode", padX, fy));
-            fy += 18;
-            var pFocusMode = new WonderPillSelector(["AI + Local", "Local Lyrics", "Audio Drop", "Off"], _cfg.FocusMode, innerW, 32) { Location = new Point(padX, fy) };
-            pFocusMode.SelectionChanged += v =>
+            // BEHAVIOR
+            string visMode = _cfg.HideWhenPaused ? "Hide Paused" : (_cfg.HideWhenIdle ? "Hide Idle" : "Always");
+            var behavior = new List<SettingItem>
             {
-                _cfg.FocusMode = v;
-                if (v != "Audio Drop") _beatReactor?.Stop();
-                SaveConfig();
-                RebuildCards(preserveScroll: true);
+                new SegmentedItem("Desktop Layer", ["Desktop Wallpaper", "Normal", "Always on Top"], _cfg.LayerMode,
+                    v => { _cfg.LayerMode = v; SaveConfig(); RepositionAndRedraw(reapplyLayer: true); }, SettingSpan.Full),
+                new SegmentedItem("Visibility", ["Always", "Hide Idle", "Hide Paused"], visMode, v =>
+                {
+                    _cfg.HideWhenIdle = v != "Always";
+                    _cfg.HideWhenPaused = v == "Hide Paused";
+                    SaveConfig();
+                }, SettingSpan.Full),
+                new SegmentedItem("Word Focus Mode", ["AI + Local", "Local Lyrics", "Audio Drop", "Off"], _cfg.FocusMode, v =>
+                {
+                    _cfg.FocusMode = v;
+                    if (v != "Audio Drop") _beatReactor?.Stop();
+                    SaveConfig();
+                }, SettingSpan.Full, RebuildOnChange: true)
             };
-            focusCtrls.Add(pFocusMode);
-            fy += 42;
 
             if (_cfg.FocusMode != "Off")
             {
-                focusCtrls.Add(MakeFieldLabel("Focused Word Effect", padX, fy));
-                fy += 18;
-                var pFx = new WonderPillSelector(["Ghost Pop", "Halo Bloom", "Echo Ripple", "Starburst", "Kinetic Pop", "Neon Pulse"],
-                    string.IsNullOrWhiteSpace(_cfg.FocusEffect) ? "Ghost Pop" : _cfg.FocusEffect, innerW, 32)
+                behavior.Add(new DropdownItem("Focused Word Effect",
+                    ["Ghost Pop", "Halo Bloom", "Echo Ripple", "Starburst", "Kinetic Pop", "Neon Pulse"],
+                    string.IsNullOrWhiteSpace(_cfg.FocusEffect) ? "Ghost Pop" : _cfg.FocusEffect,
+                    v => { _cfg.FocusEffect = v; SaveConfig(); RepositionAndRedraw(); }, SettingSpan.Full));
+                behavior.Add(new CustomSlotItem(null, w =>
                 {
-                    Location = new Point(padX, fy)
-                };
-                pFx.SelectionChanged += v => { _cfg.FocusEffect = v; SaveConfig(); RepositionAndRedraw(); };
-                focusCtrls.Add(pFx);
-                fy += 42;
-
-                _liveFocusLbl = new Label
-                {
-                    Text = "Focused words: waiting for track...",
-                    Location = new Point(padX, fy),
-                    Size = new Size(innerW, 38),
-                    ForeColor = WonderTheme.Brand400,
-                    BackColor = Color.Transparent,
-                    Font = WonderTheme.FontSmall
-                };
-                focusCtrls.Add(_liveFocusLbl);
-                fy += 44;
+                    _liveFocusLbl = new Label
+                    {
+                        Text = "Focused words: waiting for track...",
+                        Size = new Size(w, 34),
+                        ForeColor = WonderTheme.Accent,
+                        BackColor = Color.Transparent,
+                        Font = WonderTheme.FontSmall
+                    };
+                    return _liveFocusLbl;
+                }));
             }
+
+            behavior.Add(new ToggleItem("Lock Position", _cfg.LockPosition,
+                v => { _cfg.LockPosition = v; SaveConfig(); RepositionAndRedraw(); }, SettingSpan.Half));
+            behavior.Add(new ToggleItem("Pause in Game Mode", _cfg.PauseInGameMode,
+                v => { _cfg.PauseInGameMode = v; SaveConfig(); _host?.NotifyAddonStateChanged(Id); }, SettingSpan.Half));
+            behavior.Add(new ActionRowItem(null, [new SettingAction("Auto-Center", AutoCenter)]));
+
+            // DATA / SOURCE
+            string currentProv = _cfg.LyricsProvider is "LyricsPlus (Word-Synced)" or "LRCLIB" or "NetEase" or "Lyrics.ovh"
+                ? _cfg.LyricsProvider
+                : "Auto (Best Synced)";
+
+            var dataSource = new List<SettingItem>
+            {
+                new SegmentedItem("Media Source", ["All Players", "Spotify Priority", "Spotify Only"], _cfg.SourceMode,
+                    v => { _cfg.SourceMode = v; _reader?.SetSourceMode(v); SaveConfig(); }, SettingSpan.Full),
+                new DropdownItem("Lyrics Provider",
+                    ["Auto (Best Synced)", "LyricsPlus (Word-Synced)", "LRCLIB", "NetEase", "Lyrics.ovh"],
+                    currentProv,
+                    v =>
+                    {
+                        _cfg.LyricsProvider = v;
+                        SaveConfig();
+                        LyricsMediaSnapshot curSnap;
+                        lock (_snapLock) { curSnap = _snapshot; }
+                        if (curSnap.HasSession && !string.IsNullOrWhiteSpace(curSnap.Title))
+                            _ = LoadLyricsForTrackAsync(curSnap);
+                    }, SettingSpan.Full),
+                new CustomSlotItem(null, w =>
+                {
+                    var (initProvText, initProvColor) = GetLiveState() is var liveNow
+                        ? FormatActiveSource(liveNow.Lyrics, liveNow.HasSession)
+                        : ("Currently using: Waiting for music...", WonderTheme.TextMuted);
+                    _liveProviderLbl = new Label
+                    {
+                        Text = initProvText,
+                        Size = new Size(w, 20),
+                        ForeColor = initProvColor,
+                        BackColor = Color.Transparent,
+                        Font = WonderTheme.FontSmall
+                    };
+                    return _liveProviderLbl;
+                })
+            };
 
             if (_cfg.FocusMode == "AI + Local")
             {
-                focusCtrls.Add(MakeFieldLabel("Gemini API Key (optional)", padX, fy));
-                focusCtrls.Add(MakeFieldLabel("Model", padX + innerW - 196, fy));
-                fy += 18;
-
-                var tbApi = MakeDarkTextBox(_cfg.GeminiApiKey, innerW - 208, v => { _cfg.GeminiApiKey = v.Trim(); SaveConfig(); }, password: true);
-                tbApi.Location = new Point(padX, fy);
-
                 string[] modelOpts = ["gemini-flash-latest", "gemini-flash-lite-latest", "gemini-3.5-flash-lite", "gemini-3.6-flash", "gemini-3.8-flash"];
                 string curModel = modelOpts.Contains(_cfg.GeminiModel, StringComparer.OrdinalIgnoreCase)
                     ? _cfg.GeminiModel
                     : modelOpts[0];
                 _cfg.GeminiModel = curModel;
-                var ddModel = new WonderDropdown(modelOpts, curModel, 196, 32)
-                {
-                    Location = new Point(cw - padX - 196, fy)
-                };
-                ddModel.SelectionChanged += v =>
+
+                dataSource.Add(new TextItem("Gemini API Key (Optional)", _cfg.GeminiApiKey,
+                    v => { _cfg.GeminiApiKey = v.Trim(); SaveConfig(); }, Password: true, Mono: true, Span: SettingSpan.Half));
+                dataSource.Add(new DropdownItem("AI Model", modelOpts, curModel, v =>
                 {
                     _cfg.GeminiModel = v;
                     SaveConfig();
-                    LyricsMediaSnapshot snapCopy;
-                    lock (_snapLock)
-                    {
-                        snapCopy = _snapshot;
-                        _lyrics.FocusSource = "";
-                        _lyrics.FocusWords = new();
-                    }
-                    if (snapCopy.HasSession)
-                        _ = LoadLyricsForTrackAsync(snapCopy);
-                };
-                focusCtrls.AddRange([tbApi, ddModel]);
-                fy += 44;
+                    TriggerReanalyze();
+                }, SettingSpan.Half));
+                dataSource.Add(new ActionRowItem(null, [new SettingAction("Re-Analyze Current Song", TriggerReanalyze, Primary: true)]));
+            }
 
-                var btnReanalyze = new WonderButton("Re-Analyze Current Song", 184, 30, primary: true) { Location = new Point(padX, fy) };
-                btnReanalyze.Click += (_, _) =>
+            dataSource.Add(new CustomSlotItem("Timing Offset", w =>
+            {
+                var p = new Panel { Size = new Size(w, 134), BackColor = Color.Transparent };
+                string curTrackTitle;
+                string curTrackArtist;
+                bool hasTrack;
+                lock (_snapLock)
                 {
-                    LyricsMediaSnapshot snapCopy;
-                    lock (_snapLock)
-                    {
-                        snapCopy = _snapshot;
-                        _lyrics.FocusSource = "";
-                        _lyrics.FocusWords = new();
-                    }
-                    if (snapCopy.HasSession)
-                        _ = LoadLyricsForTrackAsync(snapCopy);
+                    hasTrack = _snapshot.HasSession && !string.IsNullOrEmpty(_lastTrackKey);
+                    curTrackTitle = _snapshot.Title;
+                    curTrackArtist = _snapshot.Artist;
+                    _shownOffsetTrackKey = hasTrack ? _lastTrackKey : "";
+                }
+
+                _songOffsetLbl = new Label
+                {
+                    Text = hasTrack
+                        ? $"This Song Offset — {curTrackTitle}{(string.IsNullOrWhiteSpace(curTrackArtist) ? "" : $" ({curTrackArtist})")}"
+                        : "This Song Offset (play a song to save per-song timing)",
+                    Location = new Point(0, 0),
+                    Size = new Size(w, 18),
+                    ForeColor = WonderTheme.Accent,
+                    BackColor = Color.Transparent,
+                    Font = WonderTheme.FontSmall
                 };
-                focusCtrls.Add(btnReanalyze);
-                fy += 38;
-            }
 
-            var cFocus = new WonderCard("Word Focus & AI", cw, fy + 8);
-            cFocus.Controls.AddRange([.. focusCtrls]);
-            cards.Add(cFocus);
+                _songOffsetSlider = new WonderSlider("Song Offset", -15000, 15000, hasTrack ? GetCurrentSongOffsetMs() : 0, " ms", 0, Math.Max(140, w - 210))
+                {
+                    Location = new Point(0, 20)
+                };
+                _songOffsetSlider.ValueChanged += v => SetCurrentSongOffsetMs((int)Math.Round(v / 50.0) * 50);
+                _songOffsetSlider.ValueCommitted += v =>
+                {
+                    int snapped = (int)Math.Round(v / 50.0) * 50;
+                    if (_songOffsetSlider != null && !_songOffsetSlider.IsDisposed) _songOffsetSlider.Value = snapped;
+                    SetCurrentSongOffsetMs(snapped);
+                    SaveConfig();
+                };
 
-            // Card 7: Timing Sync & Media Source
-            var syncCtrls = new List<Control>();
-            int sy = 48;
+                void NudgeSongOffset(int deltaMs)
+                {
+                    int next = Math.Clamp(GetCurrentSongOffsetMs() + deltaMs, -15000, 15000);
+                    SetCurrentSongOffsetMs(next);
+                    if (_songOffsetSlider != null && !_songOffsetSlider.IsDisposed) _songOffsetSlider.Value = next;
+                    SaveConfig();
+                }
 
-            var pSrc = new WonderPillSelector(["All Players", "Spotify Priority", "Spotify Only"], _cfg.SourceMode, innerW, 32) { Location = new Point(padX, sy) };
-            pSrc.SelectionChanged += v => { _cfg.SourceMode = v; _reader?.SetSourceMode(v); SaveConfig(); };
-            syncCtrls.Add(pSrc);
-            sy += 42;
+                var btnSongMinus = new WonderButton("-250", 62, 32) { Location = new Point(w - 198, 32) };
+                btnSongMinus.Click += (_, _) => NudgeSongOffset(-250);
+                var btnSongZero = new WonderButton("0 ms", 62, 32) { Location = new Point(w - 130, 32) };
+                btnSongZero.Click += (_, _) =>
+                {
+                    SetCurrentSongOffsetMs(0);
+                    if (_songOffsetSlider != null && !_songOffsetSlider.IsDisposed) _songOffsetSlider.Value = 0;
+                    SaveConfig();
+                };
+                var btnSongPlus = new WonderButton("+250", 62, 32) { Location = new Point(w - 62, 32) };
+                btnSongPlus.Click += (_, _) => NudgeSongOffset(250);
 
-            syncCtrls.Add(MakeFieldLabel("Lyrics Provider  (Auto priority: LyricsPlus → LRCLIB → NetEase → Lyrics.ovh)", padX, sy));
-            sy += 18;
-            string currentProv = _cfg.LyricsProvider is "LyricsPlus (Word-Synced)" or "LRCLIB" or "NetEase" or "Lyrics.ovh"
-                ? _cfg.LyricsProvider
-                : "Auto (Best Synced)";
-            var ddProv = new WonderDropdown(
-                ["Auto (Best Synced)", "LyricsPlus (Word-Synced)", "LRCLIB", "NetEase", "Lyrics.ovh"],
-                currentProv,
-                innerW)
-            { Location = new Point(padX, sy) };
-            ddProv.SelectionChanged += v =>
+                var sOff = new WonderSlider("Global Timing Offset", -15000, 15000, _cfg.SyncOffsetMs, " ms", 0, Math.Max(140, w - 210))
+                {
+                    Location = new Point(0, 78)
+                };
+                sOff.ValueChanged += v =>
+                {
+                    _cfg.SyncOffsetMs = (int)Math.Round(v / 50.0) * 50;
+                    _lastStaticRenderKey = "";
+                    if (_window != null && !_window.IsDisposed && _visProgress > 0f) _window.Redraw();
+                };
+                sOff.ValueCommitted += v =>
+                {
+                    _cfg.SyncOffsetMs = (int)Math.Round(v / 50.0) * 50;
+                    sOff.Value = _cfg.SyncOffsetMs;
+                    SaveConfig();
+                };
+
+                var btnZero = new WonderButton("0 ms", 64, 32) { Location = new Point(w - 198, 90) };
+                btnZero.Click += (_, _) =>
+                {
+                    _cfg.SyncOffsetMs = 0;
+                    sOff.Value = 0;
+                    SaveConfig();
+                };
+                var btnClearCache = new WonderButton("Clear Cache", 126, 32, danger: true) { Location = new Point(w - 126, 90) };
+                btnClearCache.Click += (_, _) =>
+                {
+                    _provider?.ClearCache();
+                    lock (_snapLock) { _lastTrackKey = ""; }
+                };
+
+                p.Controls.AddRange([_songOffsetLbl, _songOffsetSlider, btnSongMinus, btnSongZero, btnSongPlus, sOff, btnZero, btnClearCache]);
+                return p;
+            }));
+
+            return new WidgetSettingsSchema
             {
-                _cfg.LyricsProvider = v;
-                SaveConfig();
-                LyricsMediaSnapshot curSnap;
-                lock (_snapLock) { curSnap = _snapshot; }
-                if (curSnap.HasSession && !string.IsNullOrWhiteSpace(curSnap.Title))
-                    _ = LoadLyricsForTrackAsync(curSnap);
+                Title = Name,
+                Version = Version,
+                Description = Description,
+                OnResetDefaults = ResetDefaults,
+                HeaderAction = new SettingAction(
+                    _previewMode ? "Stop Preview" : "Preview Demo",
+                    () =>
+                    {
+                        _previewMode = !_previewMode;
+                        if (_previewMode)
+                        {
+                            _previewStartTs = Stopwatch.GetTimestamp();
+                            _smoothScrollIdx = 0f;
+                            _lastActiveIdx = -1;
+                            _skyEngine.InvalidateLayout();
+                        }
+                    },
+                    Primary: !_previewMode,
+                    Danger: _previewMode,
+                    RebuildOnClick: true),
+                InitialStatusText = _previewMode ? "Preview active" : "Waiting for music...",
+                BindStatusUpdater = u => _statusUpdater = u,
+                Appearance = appearance,
+                Behavior = behavior,
+                DataSource = dataSource
             };
-            syncCtrls.Add(ddProv);
-            sy += 38;
-
-            var (initProvText, initProvColor) = GetLiveState() is var liveNow
-                ? FormatActiveSource(liveNow.Lyrics, liveNow.HasSession)
-                : ("Currently using: Waiting for music...", WonderTheme.TextMuted);
-            _liveProviderLbl = new Label
-            {
-                Text = initProvText,
-                Location = new Point(padX, sy),
-                Size = new Size(innerW, 20),
-                ForeColor = initProvColor,
-                BackColor = Color.Transparent,
-                Font = WonderTheme.FontSmall
-            };
-            syncCtrls.Add(_liveProviderLbl);
-            sy += 26;
-
-            // Song-specific timing offset (saved per song!)
-            string curTrackTitle = "";
-            string curTrackArtist = "";
-            bool hasTrack = false;
-            lock (_snapLock)
-            {
-                hasTrack = _snapshot.HasSession && !string.IsNullOrEmpty(_lastTrackKey);
-                curTrackTitle = _snapshot.Title;
-                curTrackArtist = _snapshot.Artist;
-                _shownOffsetTrackKey = hasTrack ? _lastTrackKey : "";
-            }
-
-            _songOffsetLbl = MakeFieldLabel(
-                hasTrack ? $"This Song Offset — {curTrackTitle}{(string.IsNullOrWhiteSpace(curTrackArtist) ? "" : $" ({curTrackArtist})")}"
-                         : "This Song Offset (play a song to save per-song timing)",
-                padX, sy);
-            _songOffsetLbl.ForeColor = WonderTheme.Brand400;
-            syncCtrls.Add(_songOffsetLbl);
-            sy += 18;
-
-            _songOffsetSlider = new WonderSlider("Song Offset", -15000, 15000, hasTrack ? GetCurrentSongOffsetMs() : 0, " ms", 0, innerW - 210) { Location = new Point(padX, sy) };
-            _songOffsetSlider.ValueChanged += v =>
-            {
-                int snapped = (int)Math.Round(v / 50.0) * 50;
-                SetCurrentSongOffsetMs(snapped);
-            };
-            _songOffsetSlider.ValueCommitted += v =>
-            {
-                int snapped = (int)Math.Round(v / 50.0) * 50;
-                if (_songOffsetSlider != null && !_songOffsetSlider.IsDisposed) _songOffsetSlider.Value = snapped;
-                SetCurrentSongOffsetMs(snapped);
-                SaveConfig();
-            };
-
-            void NudgeSongOffset(int deltaMs)
-            {
-                int next = Math.Clamp(GetCurrentSongOffsetMs() + deltaMs, -15000, 15000);
-                SetCurrentSongOffsetMs(next);
-                if (_songOffsetSlider != null && !_songOffsetSlider.IsDisposed) _songOffsetSlider.Value = next;
-                SaveConfig();
-            }
-
-            var btnSongMinus = new WonderButton("-250", 62, 32) { Location = new Point(cw - padX - 198, sy + 12) };
-            btnSongMinus.Click += (_, _) => NudgeSongOffset(-250);
-
-            var btnSongZero = new WonderButton("0 ms", 62, 32) { Location = new Point(cw - padX - 130, sy + 12) };
-            btnSongZero.Click += (_, _) =>
-            {
-                SetCurrentSongOffsetMs(0);
-                if (_songOffsetSlider != null && !_songOffsetSlider.IsDisposed) _songOffsetSlider.Value = 0;
-                SaveConfig();
-            };
-
-            var btnSongPlus = new WonderButton("+250", 62, 32) { Location = new Point(cw - padX - 62, sy + 12) };
-            btnSongPlus.Click += (_, _) => NudgeSongOffset(250);
-
-            syncCtrls.AddRange([_songOffsetSlider, btnSongMinus, btnSongZero, btnSongPlus]);
-            sy += 58;
-
-            var sOff = new WonderSlider("Global Timing Offset", -15000, 15000, _cfg.SyncOffsetMs, " ms", 0, innerW - 244) { Location = new Point(padX, sy) };
-            sOff.ValueChanged += v =>
-            {
-                _cfg.SyncOffsetMs = (int)Math.Round(v / 50.0) * 50;
-                _lastStaticRenderKey = "";
-                if (_window != null && !_window.IsDisposed && _visProgress > 0f) _window.Redraw();
-            };
-            sOff.ValueCommitted += v =>
-            {
-                _cfg.SyncOffsetMs = (int)Math.Round(v / 50.0) * 50;
-                sOff.Value = _cfg.SyncOffsetMs;
-                SaveConfig();
-            };
-
-            var btnZero = new WonderButton("0 ms", 72, 32) { Location = new Point(cw - padX - 232, sy + 12) };
-            btnZero.Click += (_, _) => { _cfg.SyncOffsetMs = 0; SaveConfig(); RebuildCards(preserveScroll: true); };
-
-            var btnClearCache = new WonderButton("Clear Cache", 148, 32, danger: true) { Location = new Point(cw - padX - 148, sy + 12) };
-            btnClearCache.Click += (_, _) =>
-            {
-                _provider?.ClearCache();
-                lock (_snapLock) { _lastTrackKey = ""; }
-            };
-            syncCtrls.AddRange([sOff, btnZero, btnClearCache]);
-            sy += 62;
-
-            var cSync = new WonderCard("Timing Sync & Media Source", cw, sy + 8);
-            cSync.Controls.AddRange([.. syncCtrls]);
-            cards.Add(cSync);
-
-            scroll.SetContent(cards, gap: 12, preserveScroll: preserveScroll);
         }
 
-        void ApplyPreset(string presetName)
+        var scroll = WidgetSettingsRenderer.Render(BuildSchema, contentWidth);
+        rootHost = scroll;
+        scroll.Disposed += (_, _) =>
         {
-            WonderLyricsConfig? next = null;
-            if (BuiltInPresets.TryGetValue(presetName, out var factory))
-                next = factory();
-            else if (_customPresets.TryGetValue(presetName, out var custom))
-                next = custom.Clone();
-            if (next == null) return;
-
-            var keepLayer = _cfg.LayerMode;
-            var keepLock = _cfg.LockPosition;
-            var keepSource = _cfg.SourceMode;
-            var keepProvider = _cfg.LyricsProvider;
-            var keepOffset = _cfg.SyncOffsetMs;
-            var keepSongOffsets = _cfg.SongOffsets;
-            var keepFocus = _cfg.FocusMode;
-            var keepFx = _cfg.FocusEffect;
-            var keepKey = _cfg.GeminiApiKey;
-            var keepModel = _cfg.GeminiModel;
-
-            _cfg = next;
-            _cfg.LayerMode = keepLayer;
-            _cfg.LockPosition = keepLock;
-            _cfg.SourceMode = keepSource;
-            _cfg.LyricsProvider = keepProvider;
-            _cfg.SyncOffsetMs = keepOffset;
-            _cfg.SongOffsets = keepSongOffsets ?? new();
-            _cfg.FocusMode = keepFocus;
-            _cfg.FocusEffect = keepFx;
-            _cfg.GeminiApiKey = keepKey;
-            _cfg.GeminiModel = keepModel;
-            _skyEngine.InvalidateLayout();
-            SaveConfig();
-            RepositionAndRedraw();
-            RebuildCards(preserveScroll: true);
-        }
-
-        RebuildCards(preserveScroll: false);
+            _statusUpdater = null;
+            _liveProviderLbl = null;
+            _liveFocusLbl = null;
+            _songOffsetLbl = null;
+            _songOffsetSlider = null;
+        };
         return scroll;
     }
 
@@ -2270,19 +1965,6 @@ public sealed class WonderLyricsAddon : IWidgetAddon
             name = name.Replace(c, '_');
         return string.IsNullOrWhiteSpace(name) ? "preset" : name.Trim();
     }
-
-    private static Label MakeFieldLabel(string text, int x, int y) => new()
-    {
-        Text = text,
-        Location = new Point(x, y),
-        AutoSize = true,
-        ForeColor = WonderTheme.TextMuted,
-        BackColor = Color.Transparent,
-        Font = WonderTheme.FontSmall
-    };
-
-    private static Panel MakeDarkTextBox(string initial, int width, Action<string> onChanged, bool password = false) =>
-        new WonderTextBox(initial, width, onChanged, password: password, height: 32);
 
     private void LoadConfig()
     {

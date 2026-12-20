@@ -24,6 +24,7 @@ public sealed class WonderClockConfig
     public string Alignment { get; set; } = "Center";  // Left | Center | Right
     public string LayerMode { get; set; } = "Desktop Wallpaper";
     public bool LockPosition { get; set; } = true;
+    public bool PauseInGameMode { get; set; } = true;
 
     // Visibility (always respected across every layout!)
     public bool ShowDay { get; set; } = false;
@@ -78,6 +79,7 @@ public sealed class WonderClockAddon : IWidgetAddon
     public string IconGlyph => "◷";
     public bool EnabledByDefault => true;
     public bool IsRunning => _window != null && !_window.IsDisposed;
+    public bool PauseInGameMode => _cfg.PauseInGameMode;
 
     private static readonly string[] TimeStyles =
     [
@@ -866,377 +868,186 @@ public sealed class WonderClockAddon : IWidgetAddon
 
     public Control CreateSettingsView(int contentWidth)
     {
-        var scroll = new WonderScrollPanel { Dock = DockStyle.Fill };
-        int cw = Math.Max(580, contentWidth);
-        int innerW = cw - 36;
-        int colGap = 14;
-        int colW = (innerW - colGap * 2) / 3;
-        int colStep = colW + colGap;
+        return WidgetSettingsRenderer.Render(BuildSettingsSchema, contentWidth);
+    }
 
-        void RebuildCards(bool preserveScroll)
-        {
-            var cards = new List<Control>();
-            string[] fonts = _fonts?.GetSelectableFonts() ?? ["Anurati", "Quicksand", "Segoe UI Light", "Segoe UI", "Consolas", "Arial"];
+    private WidgetSettingsSchema BuildSettingsSchema()
+    {
+        string[] fonts = _fonts?.GetSelectableFonts() ?? ["Anurati", "Quicksand", "Segoe UI Light", "Segoe UI", "Consolas", "Arial"];
+        string[] allLines = ["Time", "Date", "Day"];
+        string[] order = _cfg.LineOrder is { Length: 3 } ? _cfg.LineOrder : allLines;
+        var activeLines = order.Where(l =>
+            (l == "Time" && _cfg.ShowTime) ||
+            (l == "Date" && _cfg.ShowDate) ||
+            (l == "Day" && _cfg.ShowDay)).ToList();
 
-        // Elaborate, user-friendly Header Info Card
-        var cInfo = new WonderCard("", cw, 92);
-        cInfo.Controls.Add(new Label
+        void ApplyModuleSelection(string[] mods, bool save)
         {
-            Text = $"{IconGlyph}  {Name}   v{Version}",
-            Location = new Point(18, 14),
-            AutoSize = true,
-            ForeColor = WonderTheme.Brand400,
-            BackColor = Color.Transparent,
-            Font = WonderTheme.FontTitle
-        });
-        cInfo.Controls.Add(new Label
-        {
-            Text = Description,
-            Location = new Point(18, 38),
-            Size = new Size(cw - 36, 46),
-            ForeColor = WonderTheme.TextMuted,
-            BackColor = Color.Transparent,
-            Font = WonderTheme.FontSmall
-        });
-        cards.Add(cInfo);
+            _cfg.ShowTime = mods.Contains("Time", StringComparer.OrdinalIgnoreCase);
+            _cfg.ShowDate = mods.Contains("Date", StringComparer.OrdinalIgnoreCase);
+            _cfg.ShowDay  = mods.Contains("Day", StringComparer.OrdinalIgnoreCase);
+            var fullOrder = new List<string>(mods);
+            foreach (var item in allLines)
+                if (!fullOrder.Contains(item, StringComparer.OrdinalIgnoreCase))
+                    fullOrder.Add(item);
+            _cfg.LineOrder = [.. fullOrder];
+            ApplyLive(save: save);
+        }
 
-        // Card 1: Clock Presets + Save / Save As / Rename / Delete / Import / Export (.wwc)
-        var cPresets = new WonderCard("Clock Presets", cw, 144);
-        int pDdW = innerW - 234; var ddPreset = new WonderDropdown(GetAllPresetNames(), _cfg.PresetName, pDdW, 34) { Location = new Point(18, 50) };
-        ddPreset.SelectionChanged += async name =>
+        var appearance = new List<SettingItem>
         {
-            await LoadPresetByNameAsync(name);
-            _host?.OpenDashboard(Id);
-        };
-
-        var btnSave = new WonderButton("Save", 108, 34, primary: true) { Location = new Point(18 + pDdW + 10, 50) };
-        btnSave.Click += (_, _) =>
-        {
-            string target = string.IsNullOrWhiteSpace(_cfg.PresetName) ? "Custom" : _cfg.PresetName;
-            SaveCurrentPresetAs(target);
-            ddPreset.SetItems(GetAllPresetNames(), target);
-        };
-
-        var btnSaveAs = new WonderButton("Save As", 106, 34) { Location = new Point(18 + pDdW + 128, 50) };
-        btnSaveAs.Click += (_, _) =>
-        {
-            using var dlg = new PresetNameDialog("Save Preset As", _cfg.PresetName);
-            if (dlg.ShowDialog(scroll.FindForm()) == DialogResult.OK && !string.IsNullOrWhiteSpace(dlg.EnteredName))
-            {
-                SaveCurrentPresetAs(dlg.EnteredName);
-                ddPreset.SetItems(GetAllPresetNames(), _cfg.PresetName);
-            }
-        };
-
-        int pBtnW = (innerW - 30) / 4; var btnRename = new WonderButton("Rename", pBtnW, 34) { Location = new Point(18, 94) };
-        btnRename.Click += (_, _) =>
-        {
-            string oldName = _cfg.PresetName;
-            using var dlg = new PresetNameDialog("Rename Preset", oldName);
-            if (dlg.ShowDialog(scroll.FindForm()) == DialogResult.OK && !string.IsNullOrWhiteSpace(dlg.EnteredName))
-            {
-                string newName = SanitizePresetName(dlg.EnteredName);
-                if (!string.IsNullOrWhiteSpace(newName) && !newName.Equals(oldName, StringComparison.OrdinalIgnoreCase))
+            new DropdownItem("Clock Preset", GetAllPresetNames(), _cfg.PresetName,
+                name => { _ = LoadPresetByNameAsync(name).ContinueWith(_ => _host?.OpenDashboard(Id)); },
+                Span: SettingSpan.Full),
+            new ActionRowItem(null,
+            [
+                new SettingAction("Save", () => SaveCurrentPresetAs(string.IsNullOrWhiteSpace(_cfg.PresetName) ? "Custom" : _cfg.PresetName), Primary: true, RebuildOnClick: true),
+                new SettingAction("Save As", () =>
                 {
-                    SaveCurrentPresetAs(newName);
-                    DeletePreset(oldName);
-                    ddPreset.SetItems(GetAllPresetNames(), newName);
-                }
-            }
-        };
-
-        var btnDelete = new WonderButton("Delete", pBtnW, 34, danger: true) { Location = new Point(18 + (pBtnW + 10), 94) };
-        btnDelete.Click += async (_, _) =>
-        {
-            string toDelete = _cfg.PresetName;
-            DeletePreset(toDelete);
-            var remaining = GetAllPresetNames();
-            string nextName = remaining.FirstOrDefault(x => !x.Equals(toDelete, StringComparison.OrdinalIgnoreCase)) ?? "Windows Lockscreen";
-            await LoadPresetByNameAsync(nextName);
-            _host?.OpenDashboard(Id);
-        };
-
-        var btnImport = new WonderButton("Import", pBtnW, 34) { Location = new Point(18 + (pBtnW + 10) * 2, 94) };
-        btnImport.Click += async (_, _) =>
-        {
-            using var dlg = new OpenFileDialog { Title = "Import Clock", Filter = "Wonder Clock (*.wwc)|*.wwc|All JSON (*.wwc;*.json)|*.wwc;*.json" };
-            if (dlg.ShowDialog() == DialogResult.OK)
-            {
-                try
+                    using var dlg = new PresetNameDialog("Save Preset As", _cfg.PresetName);
+                    if (dlg.ShowDialog() == DialogResult.OK && !string.IsNullOrWhiteSpace(dlg.EnteredName))
+                        SaveCurrentPresetAs(dlg.EnteredName);
+                }, RebuildOnClick: true),
+                new SettingAction("Rename", () =>
                 {
-                    var imported = JsonSerializer.Deserialize<WonderClockConfig>(File.ReadAllText(dlg.FileName));
-                    if (imported != null)
+                    string oldName = _cfg.PresetName;
+                    using var dlg = new PresetNameDialog("Rename Preset", oldName);
+                    if (dlg.ShowDialog() == DialogResult.OK && !string.IsNullOrWhiteSpace(dlg.EnteredName))
                     {
-                        string name = SanitizePresetName(Path.GetFileNameWithoutExtension(dlg.FileName).Replace(".wwclock", ""));
-                        imported.PresetName = name;
-                        File.WriteAllText(Path.Combine(_presetsDir, name + ".wwc"),
-                            JsonSerializer.Serialize(imported, new JsonSerializerOptions { WriteIndented = true }));
-                        await LoadPresetByNameAsync(name);
-                        _host?.OpenDashboard(Id);
+                        string newName = SanitizePresetName(dlg.EnteredName);
+                        if (!string.IsNullOrWhiteSpace(newName) && !newName.Equals(oldName, StringComparison.OrdinalIgnoreCase))
+                        {
+                            SaveCurrentPresetAs(newName);
+                            DeletePreset(oldName);
+                        }
                     }
-                }
-                catch { }
-            }
-        };
-
-        var btnExport = new WonderButton("Export", innerW - (pBtnW + 10) * 3, 34) { Location = new Point(18 + (pBtnW + 10) * 3, 94) };
-        btnExport.Click += (_, _) =>
-        {
-            using var dlg = new SaveFileDialog
+                }, RebuildOnClick: true),
+                new SettingAction("Delete", () =>
+                {
+                    string toDelete = _cfg.PresetName;
+                    DeletePreset(toDelete);
+                    var remaining = GetAllPresetNames();
+                    string nextName = remaining.FirstOrDefault(x => !x.Equals(toDelete, StringComparison.OrdinalIgnoreCase)) ?? "Windows Lockscreen";
+                    _ = LoadPresetByNameAsync(nextName).ContinueWith(_ => _host?.OpenDashboard(Id));
+                }, Danger: true),
+                new SettingAction("Import", () =>
+                {
+                    using var dlg = new OpenFileDialog { Title = "Import Clock", Filter = "Wonder Clock (*.wwc)|*.wwc|All JSON (*.wwc;*.json)|*.wwc;*.json" };
+                    if (dlg.ShowDialog() == DialogResult.OK)
+                    {
+                        try
+                        {
+                            var imported = JsonSerializer.Deserialize<WonderClockConfig>(File.ReadAllText(dlg.FileName));
+                            if (imported != null)
+                            {
+                                string name = SanitizePresetName(Path.GetFileNameWithoutExtension(dlg.FileName).Replace(".wwclock", ""));
+                                imported.PresetName = name;
+                                File.WriteAllText(Path.Combine(_presetsDir, name + ".wwc"),
+                                    JsonSerializer.Serialize(imported, new JsonSerializerOptions { WriteIndented = true }));
+                                _ = LoadPresetByNameAsync(name).ContinueWith(_ => _host?.OpenDashboard(Id));
+                            }
+                        }
+                        catch { }
+                    }
+                }),
+                new SettingAction("Export", () =>
+                {
+                    using var dlg = new SaveFileDialog { Title = "Export Clock", Filter = "Wonder Clock (*.wwc)|*.wwc", FileName = $"{_cfg.PresetName}.wwc" };
+                    if (dlg.ShowDialog() == DialogResult.OK)
+                        File.WriteAllText(dlg.FileName, JsonSerializer.Serialize(_cfg, new JsonSerializerOptions { WriteIndented = true }));
+                })
+            ]),
+            new CustomSlotItem("Visible Lines & Order (Drag to Reorder, × to Hide)", w =>
             {
-                Title = "Export Clock",
-                Filter = "Wonder Clock (*.wwc)|*.wwc",
-                FileName = $"{_cfg.PresetName}.wwc"
-            };
-            if (dlg.ShowDialog() == DialogResult.OK)
-                File.WriteAllText(dlg.FileName, JsonSerializer.Serialize(_cfg, new JsonSerializerOptions { WriteIndented = true }));
+                var ml = new WonderModuleList(allLines, activeLines, w);
+                ml.ModulesChanged += mods => ApplyModuleSelection(mods, save: false);
+                ml.ModulesCommitted += mods => ApplyModuleSelection(mods, save: true);
+                return ml;
+            }),
+            new SegmentedItem("Alignment", ["Left", "Center", "Right"], _cfg.Alignment,
+                v => { _cfg.Alignment = v; CaptureAnchorFromPos(); ApplyLive(save: true, keepAnchor: false); }, Span: SettingSpan.Half),
+            new SegmentedItem("Time Format", ["12h", "24h"], _cfg.TimeFormat,
+                v => { _cfg.TimeFormat = v; _cfg.ShowAmPm = v == "12h"; ApplyLive(save: true); }, Span: SettingSpan.Half),
+            new SliderItem("Scale", 0.50f, 2.20f, _cfg.Scale, "x", 2,
+                v => { _cfg.Scale = v; ApplyLive(save: false); }, _ => SaveConfig(), Span: SettingSpan.Third),
+            new SliderItem("Opacity", 30, 255, _cfg.Opacity, "", 0,
+                v => { _cfg.Opacity = (int)v; ApplyLive(save: false); }, _ => SaveConfig(), Span: SettingSpan.Third),
+            new StepperItem("Line Spacing", 0, 28, _cfg.LineSpacing, 1, " px",
+                v => { _cfg.LineSpacing = v; ApplyLive(save: true); }, Span: SettingSpan.Third),
+            new DropdownItem("Time Font", fonts, _cfg.FontTime, v => { _cfg.FontTime = v; ApplyLive(save: true); }, Span: SettingSpan.Third),
+            new DropdownItem("Date Font", fonts, _cfg.FontDate, v => { _cfg.FontDate = v; ApplyLive(save: true); }, Span: SettingSpan.Third),
+            new DropdownItem("Day Font", fonts, _cfg.FontDay, v => { _cfg.FontDay = v; ApplyLive(save: true); }, Span: SettingSpan.Third),
+            new SliderItem("Time Size", 10, 96, _cfg.SizeTime, " pt", 0, v => { _cfg.SizeTime = (int)v; ApplyLive(save: false); }, _ => SaveConfig(), Span: SettingSpan.Third),
+            new SliderItem("Date Size", 10, 44, _cfg.SizeDate, " pt", 0, v => { _cfg.SizeDate = (int)v; ApplyLive(save: false); }, _ => SaveConfig(), Span: SettingSpan.Third),
+            new SliderItem("Day Size", 12, 72, _cfg.SizeDay, " pt", 0, v => { _cfg.SizeDay = (int)v; ApplyLive(save: false); }, _ => SaveConfig(), Span: SettingSpan.Third),
+            new ColorItem("Time Color", _cfg.ColorTime, h => { _cfg.ColorTime = h; ApplyLive(save: true); }, Span: SettingSpan.Third),
+            new ColorItem("Date Color", _cfg.ColorDate, h => { _cfg.ColorDate = h; ApplyLive(save: true); }, Span: SettingSpan.Third),
+            new ColorItem("Day Color", _cfg.ColorDay, h => { _cfg.ColorDay = h; ApplyLive(save: true); }, Span: SettingSpan.Third),
+            new DropdownItem("Backdrop Style", ["None", "Soft Glow", "Dark Card", "Outline", "Pill Card", "Gradient Card"], _cfg.BackdropStyle,
+                v => { _cfg.BackdropStyle = v; ApplyLive(save: true); }, Span: SettingSpan.Full, RebuildOnChange: true)
         };
 
-        cPresets.Controls.AddRange([ddPreset, btnSave, btnSaveAs, btnRename, btnDelete, btnImport, btnExport]);
-        cards.Add(cPresets);
-
-        // Card 2: Position, Scale & Layout
-        var cLayout = new WonderCard("Position, Scale & Layout", cw, 286);
-        string[] currentOrder = _cfg.LineOrder is { Length: 3 } ? _cfg.LineOrder : ["Time", "Date", "Day"];
-        var pOrder = new WonderReorderList(currentOrder, cw - 36, 36) { Location = new Point(18, 49) };
-        pOrder.OrderChanged += order => { _cfg.LineOrder = order; ApplyLive(save: false); };
-        pOrder.OrderCommitted += order => { _cfg.LineOrder = order; ApplyLive(save: true); };
-
-        int xyW = (innerW - 210) / 2; _posXInput = new WonderPixelInput("X", -3840, 7680, _cfg.PosX, 10, xyW) { Location = new Point(18, 94) };
-        _posXInput.ValueChanged += v => { _cfg.PosX = v; _cfg.HasSavedPosition = true; ApplyLive(save: true, keepAnchor: false); };
-
-        _posYInput = new WonderPixelInput("Y", -2160, 4320, _cfg.PosY, 10, xyW) { Location = new Point(18 + xyW + 10, 94) };
-        _posYInput.ValueChanged += v => { _cfg.PosY = v; _cfg.HasSavedPosition = true; ApplyLive(save: true, keepAnchor: false); };
-
-        var btnCX = new WonderButton("Center X", 92, 34, primary: true) { Location = new Point(18 + xyW * 2 + 20, 94) };
-        btnCX.Click += (_, _) => CenterX(save: true);
-
-        var btnCY = new WonderButton("Center Y", innerW - (xyW * 2 + 118), 34, primary: true) { Location = new Point(18 + xyW * 2 + 118, 94) };
-        btnCY.Click += (_, _) => CenterY(save: true);
-
-        int alignW = innerW - 268; var pAlign = new WonderPillSelector(["Left", "Center", "Right"], _cfg.Alignment, alignW, 32) { Location = new Point(18, 138) };
-        pAlign.SelectionChanged += v => { _cfg.Alignment = v; CaptureAnchorFromPos(); ApplyLive(save: true, keepAnchor: false); };
-
-        var tLock = new WonderToggle("Lock Position", _cfg.LockPosition, 154) { Location = new Point(18 + alignW + 16, 140) };
-        tLock.Toggled += v => { _cfg.LockPosition = v; ApplyLive(save: true); };
-
-        var btnReset = new WonderButton("Reset", 86, 32, danger: true) { Location = new Point(cw - 104, 138) };
-        btnReset.Click += (_, _) => { ResetDefaults(); _host?.OpenDashboard(Id); };
-
-        var sScale = new WonderSlider("Scale", 0.50f, 2.20f, _cfg.Scale, "x", 2, colW) { Location = new Point(18, 182) };
-        sScale.ValueChanged += v => { _cfg.Scale = v; ApplyLive(save: false); };
-        sScale.ValueCommitted += _ => SaveConfig();
-
-        var sOp = new WonderSlider("Opacity", 30, 255, _cfg.Opacity, "", 0, colW) { Location = new Point(18 + colStep, 182) };
-        sOp.ValueChanged += v => { _cfg.Opacity = (int)v; ApplyLive(save: false); };
-        sOp.ValueCommitted += _ => SaveConfig();
-
-        var sGap = new WonderSlider("Line Spacing", 0, 28, _cfg.LineSpacing, " px", 0, colW) { Location = new Point(18 + colStep * 2, 182) };
-        sGap.ValueChanged += v => { _cfg.LineSpacing = (int)v; ApplyLive(save: false); };
-        sGap.ValueCommitted += _ => SaveConfig();
-
-        var pLayer = new WonderPillSelector(["Desktop Wallpaper", "Normal Window", "Always on Top"], _cfg.LayerMode, cw - 36, 32) { Location = new Point(18, 238) };
-        pLayer.SelectionChanged += v => { _cfg.LayerMode = v; ApplyLive(save: true); };
-
-        cLayout.Controls.AddRange([pOrder, _posXInput, _posYInput, btnCX, btnCY, pAlign, tLock, btnReset, sScale, sOp, sGap, pLayer]);
-        cards.Add(cLayout);
-
-        // Card 3: Fonts, Sizes & Weights + Get Fonts! (context-aware: hides AM/PM in 24h & Day Spacing when Day is off)
-        var fontCtrls = new List<Control>();
-        var btnGetFonts = new WonderButton("+ Get Fonts", 104, 26, primary: true) { Location = new Point(cw - 122, 8) };
-        btnGetFonts.Click += (_, _) =>
-        {
-            if (_fonts == null) return;
-            using var dlg = new FontDownloadForm(_fonts, () => _host?.OpenDashboard(Id));
-            dlg.ShowDialog(scroll.FindForm());
-        };
-        fontCtrls.Add(btnGetFonts);
-
-        // Row 1: Visibility toggles
-        var tShowDay = new WonderToggle("Day", _cfg.ShowDay, 100) { Location = new Point(18, 52) };
-        tShowDay.Toggled += v => { _cfg.ShowDay = v; ApplyLive(save: true); RebuildCards(preserveScroll: true); };
-        var tShowDate = new WonderToggle("Date", _cfg.ShowDate, 100) { Location = new Point(128, 52) };
-        tShowDate.Toggled += v => { _cfg.ShowDate = v; ApplyLive(save: true); };
-        var tShowTime = new WonderToggle("Time", _cfg.ShowTime, 100) { Location = new Point(238, 52) };
-        tShowTime.Toggled += v => { _cfg.ShowTime = v; ApplyLive(save: true); };
-        var tSec = new WonderToggle("Seconds", _cfg.ShowSeconds, 120) { Location = new Point(348, 52) };
-        tSec.Toggled += v => { _cfg.ShowSeconds = v; ApplyLive(save: true); };
-        fontCtrls.AddRange([tShowDay, tShowDate, tShowTime, tSec]);
-        if (_cfg.TimeFormat == "12h")
-        {
-            var tAmPm = new WonderToggle("AM/PM", _cfg.ShowAmPm, 110) { Location = new Point(474, 52) };
-            tAmPm.Toggled += v => { _cfg.ShowAmPm = v; ApplyLive(save: true); };
-            fontCtrls.Add(tAmPm);
-        }
-
-        // Row 2: Bold weight toggles
-        var tBoldDay = new WonderToggle("Bold Day", _cfg.BoldDay, colW) { Location = new Point(18, 92) };
-        tBoldDay.Toggled += v => { _cfg.BoldDay = v; ApplyLive(save: true); };
-        var tBoldDate = new WonderToggle("Bold Date", _cfg.BoldDate, colW) { Location = new Point(18 + colStep, 92) };
-        tBoldDate.Toggled += v => { _cfg.BoldDate = v; ApplyLive(save: true); };
-        var tBoldTime = new WonderToggle("Bold Time", _cfg.BoldTime, colW) { Location = new Point(18 + colStep * 2, 92) };
-        tBoldTime.Toggled += v => { _cfg.BoldTime = v; ApplyLive(save: true); };
-        fontCtrls.AddRange([tBoldDay, tBoldDate, tBoldTime]);
-
-        // Row 3: Font selection (placed after toggles and bold options!)
-        var ddDay = new WonderDropdown(fonts, _cfg.FontDay, colW) { Location = new Point(18, 134) };
-        ddDay.SelectionChanged += v => { _cfg.FontDay = v; ApplyLive(save: true); };
-        var ddDate = new WonderDropdown(fonts, _cfg.FontDate, colW) { Location = new Point(18 + colStep, 134) };
-        ddDate.SelectionChanged += v => { _cfg.FontDate = v; ApplyLive(save: true); };
-        var ddTime = new WonderDropdown(fonts, _cfg.FontTime, colW) { Location = new Point(18 + colStep * 2, 134) };
-        ddTime.SelectionChanged += v => { _cfg.FontTime = v; ApplyLive(save: true); };
-        fontCtrls.AddRange([ddDay, ddDate, ddTime]);
-
-        // Row 4: Font size sliders
-        var sDaySz = new WonderSlider("Day Size", 12, 72, _cfg.SizeDay, " pt", 0, colW) { Location = new Point(18, 180) };
-        sDaySz.ValueChanged += v => { _cfg.SizeDay = (int)v; ApplyLive(save: false); };
-        sDaySz.ValueCommitted += _ => SaveConfig();
-
-        var sDateSz = new WonderSlider("Date Size", 10, 44, _cfg.SizeDate, " pt", 0, colW) { Location = new Point(18 + colStep, 180) };
-        sDateSz.ValueChanged += v => { _cfg.SizeDate = (int)v; ApplyLive(save: false); };
-        sDateSz.ValueCommitted += _ => SaveConfig();
-
-        var sTimeSz = new WonderSlider("Time Size", 10, 96, _cfg.SizeTime, " pt", 0, colW) { Location = new Point(18 + colStep * 2, 180) };
-        sTimeSz.ValueChanged += v => { _cfg.SizeTime = (int)v; ApplyLive(save: false); };
-        sTimeSz.ValueCommitted += _ => SaveConfig();
-        fontCtrls.AddRange([sDaySz, sDateSz, sTimeSz]);
-
-        // Row 5: Day spacing (only when Day is shown) & Uppercase
-        int fontCardH = 282;
-        if (_cfg.ShowDay)
-        {
-            var sDaySp = new WonderSlider("Day Letter Spacing", 0, 6, _cfg.DaySpacing, " sp", 0, 260) { Location = new Point(18, 234) };
-            sDaySp.ValueChanged += v => { _cfg.DaySpacing = (int)v; ApplyLive(save: false); };
-            sDaySp.ValueCommitted += _ => SaveConfig();
-            var tUpper = new WonderToggle("Uppercase", _cfg.Uppercase, 160) { Location = new Point(304, 244) };
-            tUpper.Toggled += v => { _cfg.Uppercase = v; ApplyLive(save: true); };
-            fontCtrls.AddRange([sDaySp, tUpper]);
-            fontCardH = 294;
-        }
-        else
-        {
-            var tUpper = new WonderToggle("Uppercase", _cfg.Uppercase, 160) { Location = new Point(18, 238) };
-            tUpper.Toggled += v => { _cfg.Uppercase = v; ApplyLive(save: true); };
-            fontCtrls.Add(tUpper);
-        }
-
-        var cFonts = new WonderCard("Fonts, Sizes & Weights", cw, fontCardH);
-        cFonts.Controls.AddRange([.. fontCtrls]);
-        cards.Add(cFonts);
-
-        // Card 4: Formats & Colors (hides Glow chip when Shadow/Glow is OFF)
-        var cColors = new WonderCard("Formats & Colors", cw, 200);
-        var pFmt = new WonderPillSelector(["12h", "24h"], _cfg.TimeFormat, 130, 34) { Location = new Point(18, 50) };
-        pFmt.SelectionChanged += v => { _cfg.TimeFormat = v; ApplyLive(save: true); RebuildCards(preserveScroll: true); };
-
-        int fmtRem = innerW - 154; int tsW = fmtRem * 44 / 100; var ddTimeStyle = new WonderDropdown(TimeStyles, _cfg.TimeStyle, tsW) { Location = new Point(160, 50) };
-        ddTimeStyle.SelectionChanged += v => { _cfg.TimeStyle = v; ApplyLive(save: true); };
-
-        var ddDateFmt = new WonderDropdown(DateFormats, _cfg.DateFormat, fmtRem - tsW - 12) { Location = new Point(160 + tsW + 12, 50) };
-        ddDateFmt.SelectionChanged += v => { _cfg.DateFormat = v; ApplyLive(save: true); };
-
-        var colDay = new WonderColorChip("Day", _cfg.ColorDay, colW) { Location = new Point(18, 100) };
-        colDay.ColorPicked += h => { _cfg.ColorDay = h; ApplyLive(save: true); };
-        var colDate = new WonderColorChip("Date", _cfg.ColorDate, colW) { Location = new Point(18 + colStep, 100) };
-        colDate.ColorPicked += h => { _cfg.ColorDate = h; ApplyLive(save: true); };
-        var colTime = new WonderColorChip("Time", _cfg.ColorTime, colW) { Location = new Point(18 + colStep * 2, 100) };
-        colTime.ColorPicked += h => { _cfg.ColorTime = h; ApplyLive(save: true); };
-
-        var tGlow = new WonderToggle("Shadow / Glow", _cfg.TextGlow, 178) { Location = new Point(18, 152) };
-        tGlow.Toggled += v => { _cfg.TextGlow = v; ApplyLive(save: true); RebuildCards(preserveScroll: true); };
-        cColors.Controls.AddRange([pFmt, ddTimeStyle, ddDateFmt, colDay, colDate, colTime, tGlow]);
-        if (_cfg.TextGlow)
-        {
-            var colGlow = new WonderColorChip("Glow", _cfg.GlowColor, colW) { Location = new Point(18 + colStep, 148) };
-            colGlow.ColorPicked += h => { _cfg.GlowColor = h; ApplyLive(save: true); };
-            cColors.Controls.Add(colGlow);
-        }
-        cards.Add(cColors);
-
-        // Card 5: Backdrop (ONLY shows controls that apply to the selected Backdrop style!)
-        var bgCtrls = new List<Control>();
-        var pBg = new WonderPillSelector(["None", "Soft Glow", "Dark Card", "Outline", "Pill Card", "Gradient Card"], _cfg.BackdropStyle, cw - 36, 34) { Location = new Point(18, 50) };
-        pBg.SelectionChanged += v => { _cfg.BackdropStyle = v; ApplyLive(save: true); RebuildCards(preserveScroll: true); };
-        bgCtrls.Add(pBg);
-
-        int bgH = 100;
         if (_cfg.BackdropStyle != "None")
         {
-            bool bgHasRadius = _cfg.BackdropStyle is "Dark Card" or "Outline" or "Gradient Card";
-            bool bgHasBorder = _cfg.BackdropStyle is "Dark Card" or "Outline" or "Pill Card" or "Gradient Card";
-            bool bgHasFill   = _cfg.BackdropStyle != "Outline";
-            bool bgHasAccent = _cfg.BackdropStyle is "Dark Card" or "Outline" or "Pill Card" or "Gradient Card";
-
-            var bgSliders = new List<Control>();
-            var sBgOp = new WonderSlider("Strength", 0, 245, _cfg.BackdropOpacity, "", 0, colW);
-            sBgOp.ValueChanged += v => { _cfg.BackdropOpacity = (int)v; ApplyLive(save: false); };
-            sBgOp.ValueCommitted += _ => SaveConfig();
-            bgSliders.Add(sBgOp);
-
-            var sBgPad = new WonderSlider("Padding", 8, 64, _cfg.BackdropPadding, " px", 0, colW);
-            sBgPad.ValueChanged += v => { _cfg.BackdropPadding = (int)v; ApplyLive(save: false); };
-            sBgPad.ValueCommitted += _ => SaveConfig();
-            bgSliders.Add(sBgPad);
-
-            if (bgHasRadius)
-            {
-                var sBgRad = new WonderSlider("Corner Radius", 0, 50, _cfg.BackdropRadius, " px", 0, colW);
-                sBgRad.ValueChanged += v => { _cfg.BackdropRadius = (int)v; ApplyLive(save: false); };
-                sBgRad.ValueCommitted += _ => SaveConfig();
-                bgSliders.Add(sBgRad);
-            }
-
-            if (bgHasBorder)
-            {
-                var sBgBw = new WonderSlider("Border Width", 0, 4, _cfg.BackdropBorderWidth, " px", 0, colW);
-                sBgBw.ValueChanged += v => { _cfg.BackdropBorderWidth = (int)v; ApplyLive(save: false); };
-                sBgBw.ValueCommitted += _ => SaveConfig();
-                bgSliders.Add(sBgBw);
-            }
-
-            int by = 96;
-            for (int i = 0; i < bgSliders.Count; i++)
-            {
-                bgSliders[i].Location = new Point(18 + (i % 3) * colStep, by + (i / 3) * 54);
-                bgCtrls.Add(bgSliders[i]);
-            }
-
-            int chipColStart = bgSliders.Count % 3;
-            int chipY = by + (bgSliders.Count / 3) * 54 + 4;
-            if (chipColStart == 0) chipY = by + (bgSliders.Count / 3) * 54 + 6;
-            var bgChips = new List<Control>();
-            if (bgHasFill)
-            {
-                var colBg = new WonderColorChip("Fill", _cfg.BackdropColor, colW);
-                colBg.ColorPicked += h => { _cfg.BackdropColor = h; ApplyLive(save: true); };
-                bgChips.Add(colBg);
-            }
-            if (bgHasAccent)
-            {
-                var colBgAcc = new WonderColorChip("Accent", _cfg.BackdropAccent, colW);
-                colBgAcc.ColorPicked += h => { _cfg.BackdropAccent = h; ApplyLive(save: true); };
-                bgChips.Add(colBgAcc);
-            }
-
-            int slot = bgSliders.Count;
-            foreach (var ch in bgChips)
-            {
-                ch.Location = new Point(18 + (slot % 3) * colStep, by + (slot / 3) * 54 + 6);
-                bgCtrls.Add(ch);
-                slot++;
-            }
-            bgH = by + ((slot + 2) / 3) * 54 + 14;
+            appearance.Add(new SliderItem("Backdrop Opacity", 0, 245, _cfg.BackdropOpacity, "", 0,
+                v => { _cfg.BackdropOpacity = (int)v; ApplyLive(save: false); }, _ => SaveConfig(), Span: SettingSpan.Third));
+            appearance.Add(new StepperItem("Backdrop Padding", 8, 64, _cfg.BackdropPadding, 2, " px",
+                v => { _cfg.BackdropPadding = v; ApplyLive(save: true); }, Span: SettingSpan.Third));
+            appearance.Add(new StepperItem("Border Width", 0, 4, _cfg.BackdropBorderWidth, 1, " px",
+                v => { _cfg.BackdropBorderWidth = v; ApplyLive(save: true); }, Span: SettingSpan.Third));
+            if (_cfg.BackdropStyle is "Dark Card" or "Outline" or "Gradient Card")
+                appearance.Add(new StepperItem("Corner Radius", 0, 50, _cfg.BackdropRadius, 2, " px",
+                    v => { _cfg.BackdropRadius = v; ApplyLive(save: true); }, Span: SettingSpan.Third));
+            if (_cfg.BackdropStyle != "Outline")
+                appearance.Add(new ColorItem("Backdrop Fill", _cfg.BackdropColor, h => { _cfg.BackdropColor = h; ApplyLive(save: true); }, Span: SettingSpan.Third));
+            appearance.Add(new ColorItem("Backdrop Accent", _cfg.BackdropAccent, h => { _cfg.BackdropAccent = h; ApplyLive(save: true); }, Span: SettingSpan.Third));
         }
 
-        var cBg = new WonderCard("Backdrop", cw, bgH);
-        cBg.Controls.AddRange([.. bgCtrls]);
-        cards.Add(cBg);
+        return new WidgetSettingsSchema
+        {
+            Title = Name,
+            Version = Version,
+            Description = "Customizable desktop clock with curated presets, Google Fonts, and .wwc import/export.",
+            HeaderAction = new SettingAction("+ Get Fonts", () =>
+            {
+                if (_fonts == null) return;
+                using var dlg = new FontDownloadForm(_fonts, () => _host?.OpenDashboard(Id));
+                dlg.ShowDialog();
+            }, Primary: true, FixedWidth: 108),
+            OnResetDefaults = ResetDefaults,
 
-        scroll.SetContent(cards, gap: 12, preserveScroll: preserveScroll);
-        }
+            Appearance = appearance,
 
-        RebuildCards(preserveScroll: false);
-        return scroll;
+            Behavior =
+            [
+                new SegmentedItem("Desktop Layer", ["Desktop Wallpaper", "Normal Window", "Always on Top"], _cfg.LayerMode,
+                    v => { _cfg.LayerMode = v; ApplyLive(save: true); }, Span: SettingSpan.Full),
+                new CustomSlotItem("Position (X / Y)", w =>
+                {
+                    var row = new Panel { Size = new Size(w, 34), BackColor = Color.Transparent };
+                    int xyW = (w - 204) / 2;
+                    _posXInput = new WonderPixelInput("X", -3840, 7680, _cfg.PosX, 10, xyW) { Location = new Point(0, 0) };
+                    _posXInput.ValueChanged += v => { _cfg.PosX = v; _cfg.HasSavedPosition = true; ApplyLive(save: true, keepAnchor: false); };
+                    _posYInput = new WonderPixelInput("Y", -2160, 4320, _cfg.PosY, 10, xyW) { Location = new Point(xyW + 8, 0) };
+                    _posYInput.ValueChanged += v => { _cfg.PosY = v; _cfg.HasSavedPosition = true; ApplyLive(save: true, keepAnchor: false); };
+                    var btnCX = new WonderButton("Center X", 92, 34, primary: true) { Location = new Point(xyW * 2 + 16, 0) };
+                    btnCX.Click += (_, _) => CenterX(save: true);
+                    var btnCY = new WonderButton("Center Y", Math.Max(84, w - (xyW * 2 + 116)), 34, primary: true) { Location = new Point(xyW * 2 + 116, 0) };
+                    btnCY.Click += (_, _) => CenterY(save: true);
+                    row.Controls.AddRange([_posXInput, _posYInput, btnCX, btnCY]);
+                    return row;
+                }),
+                new ToggleItem("Show Seconds", _cfg.ShowSeconds, v => { _cfg.ShowSeconds = v; ApplyLive(save: true); }, Span: SettingSpan.Third),
+                new ToggleItem("Lock Position", _cfg.LockPosition, v => { _cfg.LockPosition = v; ApplyLive(save: true); }, Span: SettingSpan.Third),
+                new ToggleItem("Pause in Game Mode", _cfg.PauseInGameMode, v => { _cfg.PauseInGameMode = v; SaveConfig(); _host?.NotifyAddonStateChanged(Id); }, Span: SettingSpan.Third)
+            ],
+
+            DataSource =
+            [
+                new DropdownItem("Time Style", TimeStyles, _cfg.TimeStyle, v => { _cfg.TimeStyle = v; ApplyLive(save: true); }, Span: SettingSpan.Half),
+                new DropdownItem("Date Format", DateFormats, _cfg.DateFormat, v => { _cfg.DateFormat = v; ApplyLive(save: true); }, Span: SettingSpan.Half)
+            ]
+        };
     }
 
     private void DisposeFonts()

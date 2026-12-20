@@ -853,7 +853,6 @@ internal sealed class EqualizerController : IDisposable
         var keepAudioWhite = new List<string>(_cfg.AudioWhitelist);
         var keepAudioBlack = new List<string>(_cfg.AudioBlacklist);
         WonderEqualizerConfig? next = null;
-        bool isBuiltIn = false;
 
         string p = Path.Combine(_presetsDir, name + ".wwe");
         if (File.Exists(p))
@@ -863,7 +862,6 @@ internal sealed class EqualizerController : IDisposable
         else if (BuiltInPresets.TryGetValue(name, out var factory))
         {
             next = factory();
-            isBuiltIn = true;
         }
         if (next == null) return;
 
@@ -880,398 +878,141 @@ internal sealed class EqualizerController : IDisposable
         ApplyLive(save: true);
     }
 
-    public void AppendSettingsCards(List<Control> cards, int cw, WonderScrollPanel scroll, Action<bool> rebuildExternal, Func<bool> isInLayout, Action<bool> setInLayout)
+    public void AppendSchemaItems(List<SettingItem> appearance, List<SettingItem> behavior, List<SettingItem> dataSource)
     {
-        int innerW = cw - 36;
-        int colGap = 14;
-        int colW = (innerW - colGap * 2) / 3;
-        int colStep = colW + colGap;
+        bool isBarStyle = _cfg.Style is "Classic Bars" or "Mirrored Bars" or "Segmented LED";
+        string countLbl = _cfg.Style == "Smooth Wave" ? "Points" : (_cfg.Style == "Pulse Outline" ? "Spokes" : "Bars");
+        string sizeLbl = _cfg.Style == "Pulse Outline" ? "Outline Reach" : "Height";
 
-        void RebuildCards(bool preserveScroll) => rebuildExternal(preserveScroll);
-
-        {
-            var tEqOn = new WonderToggle("Show Equalizer in Widget Layout", isInLayout(), 290) { Location = new Point(18, 16) };
-            tEqOn.Toggled += v =>
-            {
-                _cfg.Enabled = v;
-                SaveConfig();
-                setInLayout(v);
-            };
-            var lblHint = new Label
-            {
-                Text = _cfg.Style == "Pulse Outline"
-                    ? "Pulse Outline wraps directly around the Album Art / Vinyl."
-                    : "Drag 'Equalizer' in Music Player → Layout & Elements to position it.",
-                Location = new Point(316, 20),
-                Size = new Size(cw - 334, 20),
-                TextAlign = ContentAlignment.MiddleRight,
-                ForeColor = WonderTheme.TextMuted,
-                BackColor = Color.Transparent,
-                Font = WonderTheme.FontSmall
-            };
-            var cEqEnable = new WonderCard("", cw, 60);
-            cEqEnable.Controls.AddRange([tEqOn, lblHint]);
-            cards.Add(cEqEnable);
-
-            // Card 1: Presets
-            var cPresets = new WonderCard("Visualizer Presets", cw, 144);
-            int pDdW = innerW - 234; var ddPreset = new WonderDropdown(GetAllPresetNames(), _cfg.PresetName, pDdW, 34) { Location = new Point(18, 50) };
-            ddPreset.SelectionChanged += name => { LoadPresetByName(name); RebuildCards(preserveScroll: true); };
-
-            var btnSave = new WonderButton("Save", 108, 34, primary: true) { Location = new Point(18 + pDdW + 10, 50) };
-            btnSave.Click += (_, _) =>
-            {
-                string target = string.IsNullOrWhiteSpace(_cfg.PresetName) ? "Custom" : _cfg.PresetName;
-                SaveCurrentPresetAs(target);
-                ddPreset.SetItems(GetAllPresetNames(), target);
-            };
-
-            var btnSaveAs = new WonderButton("Save As", 106, 34) { Location = new Point(18 + pDdW + 128, 50) };
-            btnSaveAs.Click += (_, _) =>
-            {
-                using var dlg = new EqNameDialog("Save Preset As", _cfg.PresetName);
-                if (dlg.ShowDialog(scroll.FindForm()) == DialogResult.OK && !string.IsNullOrWhiteSpace(dlg.EnteredName))
+        appearance.AddRange([
+            new DropdownItem("Visualizer Preset", GetAllPresetNames(), _cfg.PresetName,
+                name => LoadPresetByName(name), Span: SettingSpan.Full, RebuildOnChange: true),
+            new ActionRowItem(null,
+            [
+                new SettingAction("Save", () => SaveCurrentPresetAs(string.IsNullOrWhiteSpace(_cfg.PresetName) ? "Custom" : _cfg.PresetName), Primary: true, RebuildOnClick: true),
+                new SettingAction("Save As", () =>
                 {
-                    SaveCurrentPresetAs(dlg.EnteredName);
-                    ddPreset.SetItems(GetAllPresetNames(), _cfg.PresetName);
-                }
-            };
-
-            int pBtnW = (innerW - 30) / 4; var btnRename = new WonderButton("Rename", pBtnW, 34) { Location = new Point(18, 94) };
-            btnRename.Click += (_, _) =>
-            {
-                string oldName = _cfg.PresetName;
-                using var dlg = new EqNameDialog("Rename Preset", oldName);
-                if (dlg.ShowDialog(scroll.FindForm()) == DialogResult.OK && !string.IsNullOrWhiteSpace(dlg.EnteredName))
+                    using var dlg = new EqNameDialog("Save Preset As", _cfg.PresetName);
+                    if (dlg.ShowDialog() == DialogResult.OK && !string.IsNullOrWhiteSpace(dlg.EnteredName))
+                        SaveCurrentPresetAs(dlg.EnteredName);
+                }, RebuildOnClick: true),
+                new SettingAction("Delete", () =>
                 {
-                    string newName = SanitizeName(dlg.EnteredName);
-                    if (!string.IsNullOrWhiteSpace(newName) && !newName.Equals(oldName, StringComparison.OrdinalIgnoreCase))
+                    string toDelete = _cfg.PresetName;
+                    DeletePreset(toDelete);
+                    string nextName = GetAllPresetNames().FirstOrDefault(x => !x.Equals(toDelete, StringComparison.OrdinalIgnoreCase)) ?? "Neon Green";
+                    LoadPresetByName(nextName);
+                }, Danger: true, RebuildOnClick: true),
+                new SettingAction("Import", () =>
+                {
+                    using var dlg = new OpenFileDialog { Title = "Import Spectrum Preset", Filter = "Spectrum Preset (*.wwe)|*.wwe" };
+                    if (dlg.ShowDialog() == DialogResult.OK)
                     {
-                        SaveCurrentPresetAs(newName);
-                        DeletePreset(oldName);
-                        ddPreset.SetItems(GetAllPresetNames(), newName);
-                    }
-                }
-            };
-
-            var btnDelete = new WonderButton("Delete", pBtnW, 34, danger: true) { Location = new Point(18 + (pBtnW + 10), 94) };
-            btnDelete.Click += (_, _) =>
-            {
-                string toDelete = _cfg.PresetName;
-                DeletePreset(toDelete);
-                string nextName = GetAllPresetNames().FirstOrDefault(x => !x.Equals(toDelete, StringComparison.OrdinalIgnoreCase)) ?? "Neon Green";
-                LoadPresetByName(nextName);
-                RebuildCards(preserveScroll: true);
-            };
-
-            var btnImport = new WonderButton("Import", pBtnW, 34) { Location = new Point(18 + (pBtnW + 10) * 2, 94) };
-            btnImport.Click += (_, _) =>
-            {
-                using var dlg = new OpenFileDialog { Title = "Import Spectrum Preset", Filter = "Spectrum Preset (*.wwe)|*.wwe" };
-                if (dlg.ShowDialog() == DialogResult.OK)
-                {
-                    try
-                    {
-                        var imp = JsonSerializer.Deserialize<WonderEqualizerConfig>(File.ReadAllText(dlg.FileName));
-                        if (imp != null)
+                        try
                         {
-                            string name = SanitizeName(Path.GetFileNameWithoutExtension(dlg.FileName));
-                            imp.PresetName = name;
-                            File.WriteAllText(Path.Combine(_presetsDir, name + ".wwe"),
-                                JsonSerializer.Serialize(imp, new JsonSerializerOptions { WriteIndented = true }));
-                            LoadPresetByName(name);
-                            RebuildCards(preserveScroll: true);
+                            var imp = JsonSerializer.Deserialize<WonderEqualizerConfig>(File.ReadAllText(dlg.FileName));
+                            if (imp != null)
+                            {
+                                string name = SanitizeName(Path.GetFileNameWithoutExtension(dlg.FileName));
+                                imp.PresetName = name;
+                                File.WriteAllText(Path.Combine(_presetsDir, name + ".wwe"), JsonSerializer.Serialize(imp, new JsonSerializerOptions { WriteIndented = true }));
+                                LoadPresetByName(name);
+                            }
                         }
+                        catch { }
                     }
-                    catch { }
-                }
-            };
-
-            var btnExport = new WonderButton("Export", innerW - (pBtnW + 10) * 3, 34) { Location = new Point(18 + (pBtnW + 10) * 3, 94) };
-            btnExport.Click += (_, _) =>
-            {
-                using var dlg = new SaveFileDialog { Title = "Export Spectrum Preset", Filter = "Spectrum Preset (*.wwe)|*.wwe", FileName = $"{_cfg.PresetName}.wwe" };
-                if (dlg.ShowDialog() == DialogResult.OK)
-                    File.WriteAllText(dlg.FileName, JsonSerializer.Serialize(_cfg, new JsonSerializerOptions { WriteIndented = true }));
-            };
-
-            cPresets.Controls.AddRange([ddPreset, btnSave, btnSaveAs, btnRename, btnDelete, btnImport, btnExport]);
-            cards.Add(cPresets);
-
-            // Card 2: Style & Colors (context-aware: only show relevant color chips!)
-            bool isBarStyle = _cfg.Style is "Classic Bars" or "Mirrored Bars" or "Segmented LED";
-            bool supportsPeakCaps = _cfg.Style is "Classic Bars" or "Segmented LED";
-            bool supportsFlip = _cfg.Style is "Classic Bars" or "Smooth Wave" or "Segmented LED";
-
-            var styleCtrls = new List<Control>();
-            var pStyle = new WonderPillSelector(["Classic Bars", "Mirrored Bars", "Smooth Wave", "Segmented LED", "Pulse Outline"], _cfg.Style, cw - 36, 34)
-            {
-                Location = new Point(18, 50)
-            };
-            pStyle.SelectionChanged += v => { _cfg.Style = v; ApplyLive(save: true); RebuildCards(preserveScroll: true); };
-
-            int cModeW = innerW - 268; var pColor = new WonderPillSelector(["Gradient", "Solid", "Spectrum"], _cfg.ColorMode, cModeW, 32) { Location = new Point(18, 96) };
-            pColor.SelectionChanged += v => { _cfg.ColorMode = v; ApplyLive(save: true); RebuildCards(preserveScroll: true); };
-
-            var pFps = new WonderPillSelector(["30 FPS", "60 FPS"], _cfg.TargetFps >= 50 ? "60 FPS" : "30 FPS", 156, 32) { Location = new Point(18 + cModeW + 14, 96) };
-            pFps.SelectionChanged += v => { _cfg.TargetFps = v.StartsWith("60") ? 60 : 30; ApplyLive(save: true); };
-
-            var btnReset = new WonderButton("Reset", 86, 32, danger: true) { Location = new Point(cw - 104, 96) };
-            btnReset.Click += (_, _) => { ResetDefaults(); RebuildCards(preserveScroll: true); };
-            styleCtrls.AddRange([pStyle, pColor, pFps, btnReset]);
-
-            var colorChips = new List<Control>();
-            if (_cfg.ColorMode != "Spectrum")
-            {
-                var col1 = new WonderColorChip("Primary", _cfg.ColorPrimary, colW);
-                col1.ColorPicked += h => { _cfg.ColorPrimary = h; ApplyLive(save: true); };
-                colorChips.Add(col1);
-            }
-            if (_cfg.ColorMode == "Gradient")
-            {
-                var col2 = new WonderColorChip("Accent", _cfg.ColorAccent, colW);
-                col2.ColorPicked += h => { _cfg.ColorAccent = h; ApplyLive(save: true); };
-                colorChips.Add(col2);
-            }
-            if (supportsPeakCaps && _cfg.ShowPeakCaps)
-            {
-                var colPeak = new WonderColorChip("Peak", _cfg.PeakColor, colW);
-                colPeak.ColorPicked += h => { _cfg.PeakColor = h; ApplyLive(save: true); };
-                colorChips.Add(colPeak);
-            }
-
-            int styleH = 144;
-            if (colorChips.Count > 0)
-            {
-                for (int i = 0; i < colorChips.Count; i++)
+                }, RebuildOnClick: true),
+                new SettingAction("Export", () =>
                 {
-                    colorChips[i].Location = new Point(18 + i * colStep, 142);
-                    styleCtrls.Add(colorChips[i]);
-                }
-                styleH = 192;
-            }
-            var cStyle = new WonderCard("Style & Colors", cw, styleH);
-            cStyle.Controls.AddRange([.. styleCtrls]);
-            cards.Add(cStyle);
+                    using var dlg = new SaveFileDialog { Title = "Export Spectrum Preset", Filter = "Spectrum Preset (*.wwe)|*.wwe", FileName = $"{_cfg.PresetName}.wwe" };
+                    if (dlg.ShowDialog() == DialogResult.OK)
+                        File.WriteAllText(dlg.FileName, JsonSerializer.Serialize(_cfg, new JsonSerializerOptions { WriteIndented = true }));
+                })
+            ]),
+            new DropdownItem("Visualizer Style", ["Classic Bars", "Mirrored Bars", "Smooth Wave", "Segmented LED", "Pulse Outline"], _cfg.Style,
+                v => { _cfg.Style = v; ApplyLive(save: true); }, Span: SettingSpan.Half, RebuildOnChange: true),
+            new SegmentedItem("Color Mode", ["Gradient", "Solid", "Spectrum"], _cfg.ColorMode,
+                v => { _cfg.ColorMode = v; ApplyLive(save: true); }, Span: SettingSpan.Half, RebuildOnChange: true)
+        ]);
 
-            // Card 3: Audio Response & Shape (ONLY shows controls that apply to the selected style!)
-            var audioSliders = new List<Control>();
-            string countLbl = _cfg.Style == "Smooth Wave" ? "Points" : (_cfg.Style == "Pulse Outline" ? "Spokes" : "Bars");
-            var sBars = new WonderSlider(countLbl, 12, 96, _cfg.BarCount, "", 0, colW);
-            sBars.ValueChanged += v => { _cfg.BarCount = (int)v; ApplyLive(save: false); };
-            sBars.ValueCommitted += _ => SaveConfig();
-            audioSliders.Add(sBars);
+        if (_cfg.ColorMode != "Spectrum")
+            appearance.Add(new ColorItem("Primary Color", _cfg.ColorPrimary, h => { _cfg.ColorPrimary = h; ApplyLive(save: true); }, Span: _cfg.ColorMode == "Gradient" ? SettingSpan.Half : SettingSpan.Full));
+        if (_cfg.ColorMode == "Gradient")
+            appearance.Add(new ColorItem("Accent Color", _cfg.ColorAccent, h => { _cfg.ColorAccent = h; ApplyLive(save: true); }, Span: SettingSpan.Half));
 
-            string sizeLbl = _cfg.Style == "Pulse Outline" ? "Outline Reach" : "Height";
-            var sEqH = new WonderSlider(sizeLbl, 22, 160, Math.Clamp(_cfg.Height, 22, 160), " px", 0, colW);
-            sEqH.ValueChanged += v => { _cfg.Height = (int)v; ApplyLive(save: false); };
-            sEqH.ValueCommitted += _ => SaveConfig();
-            audioSliders.Add(sEqH);
+        appearance.AddRange([
+            new SliderItem(countLbl, 12, 96, _cfg.BarCount, "", 0, v => { _cfg.BarCount = (int)v; ApplyLive(save: false); }, _ => SaveConfig(), Span: SettingSpan.Third),
+            new SliderItem(sizeLbl, 22, 160, Math.Clamp(_cfg.Height, 22, 160), " px", 0, v => { _cfg.Height = (int)v; ApplyLive(save: false); }, _ => SaveConfig(), Span: SettingSpan.Third),
+            new SliderItem("Opacity", 40, 255, _cfg.Opacity, "", 0, v => { _cfg.Opacity = (int)v; ApplyLive(save: false); }, _ => SaveConfig(), Span: SettingSpan.Third)
+        ]);
 
-            if (isBarStyle)
-            {
-                var sGap = new WonderSlider("Bar Gap", 1, 12, _cfg.BarGap, " px", 0, colW);
-                sGap.ValueChanged += v => { _cfg.BarGap = (int)v; ApplyLive(save: false); };
-                sGap.ValueCommitted += _ => SaveConfig();
-                audioSliders.Add(sGap);
+        if (isBarStyle)
+        {
+            appearance.Add(new StepperItem("Bar Gap", 1, 12, _cfg.BarGap, 1, " px", v => { _cfg.BarGap = v; ApplyLive(save: true); }, Span: SettingSpan.Half));
+            appearance.Add(new StepperItem("Bar Radius", 0, 12, _cfg.BarRadius, 1, " px", v => { _cfg.BarRadius = v; ApplyLive(save: true); }, Span: SettingSpan.Half));
+        }
 
-                var sRad = new WonderSlider("Roundness", 0, 12, _cfg.BarRadius, " px", 0, colW);
-                sRad.ValueChanged += v => { _cfg.BarRadius = (int)v; ApplyLive(save: false); };
-                sRad.ValueCommitted += _ => SaveConfig();
-                audioSliders.Add(sRad);
-            }
+        behavior.AddRange([
+            new SegmentedItem("Target Framerate", ["30 FPS", "60 FPS"], _cfg.TargetFps >= 50 ? "60 FPS" : "30 FPS",
+                v => { _cfg.TargetFps = v.StartsWith("60") ? 60 : 30; ApplyLive(save: true); }, Span: SettingSpan.Half),
+            new ToggleItem("Hide When Silent", _cfg.HideWhenSilent, v => { _cfg.HideWhenSilent = v; ApplyLive(save: true); }, Span: SettingSpan.Half),
+            new SliderItem("Sensitivity", 0.4f, 3.0f, _cfg.Sensitivity, "x", 2, v => _cfg.Sensitivity = v, _ => SaveConfig(), Span: SettingSpan.Half),
+            new SliderItem("Smoothness", 0.15f, 0.90f, _cfg.Smoothness, "", 2, v => _cfg.Smoothness = v, _ => SaveConfig(), Span: SettingSpan.Half)
+        ]);
 
-            var sSens = new WonderSlider("Sensitivity", 0.4f, 3.0f, _cfg.Sensitivity, "x", 2, colW);
-            sSens.ValueChanged += v => _cfg.Sensitivity = v;
-            sSens.ValueCommitted += _ => SaveConfig();
-            audioSliders.Add(sSens);
+        dataSource.Add(new SegmentedItem($"Audio Source Filter ({_capture?.ActiveSourceSummary ?? _cfg.AudioFilterMode})",
+            ["All Apps", "Whitelist", "Blacklist"], _cfg.AudioFilterMode,
+            v => { _cfg.AudioFilterMode = v; SyncAudioFilter(); SaveConfig(); }, Span: SettingSpan.Full, RebuildOnChange: true));
 
-            var sSmooth = new WonderSlider("Smoothness", 0.15f, 0.90f, _cfg.Smoothness, "", 2, colW);
-            sSmooth.ValueChanged += v => _cfg.Smoothness = v;
-            sSmooth.ValueCommitted += _ => SaveConfig();
-            audioSliders.Add(sSmooth);
-
-            var sOp = new WonderSlider("Opacity", 40, 255, _cfg.Opacity, "", 0, colW);
-            sOp.ValueChanged += v => { _cfg.Opacity = (int)v; ApplyLive(save: false); };
-            sOp.ValueCommitted += _ => SaveConfig();
-            audioSliders.Add(sOp);
-
-            if (_cfg.SoftGlow)
-            {
-                var sGlow = new WonderSlider("Reactive Glow", 0.0f, 2.2f, _cfg.GlowIntensity, "x", 2, colW);
-                sGlow.ValueChanged += v => _cfg.GlowIntensity = v;
-                sGlow.ValueCommitted += _ => SaveConfig();
-                audioSliders.Add(sGlow);
-            }
-
-            var audioCtrls = new List<Control>();
-            int ay = 50;
-            for (int i = 0; i < audioSliders.Count; i++)
-            {
-                audioSliders[i].Location = new Point(18 + (i % 3) * colStep, ay + (i / 3) * 54);
-                audioCtrls.Add(audioSliders[i]);
-            }
-            ay += ((audioSliders.Count + 2) / 3) * 54 + 10;
-
-            var audioToggles = new List<Control>();
-            var tGlow = new WonderToggle("Sound-Reactive Glow", _cfg.SoftGlow, colW);
-            tGlow.Toggled += v => { _cfg.SoftGlow = v; ApplyLive(save: true); RebuildCards(preserveScroll: true); };
-            audioToggles.Add(tGlow);
-
-            var tCenter = new WonderToggle("Center Bass", _cfg.CenterBass, colW);
-            tCenter.Toggled += v => { _cfg.CenterBass = v; ApplyLive(save: true); };
-            audioToggles.Add(tCenter);
-
-            var tHide = new WonderToggle("Hide When Silent", _cfg.HideWhenSilent, colW);
-            tHide.Toggled += v => { _cfg.HideWhenSilent = v; ApplyLive(save: true); };
-            audioToggles.Add(tHide);
-
-            if (supportsPeakCaps)
-            {
-                var tPeaks = new WonderToggle("Peak Caps", _cfg.ShowPeakCaps, colW);
-                tPeaks.Toggled += v => { _cfg.ShowPeakCaps = v; ApplyLive(save: true); RebuildCards(preserveScroll: true); };
-                audioToggles.Add(tPeaks);
-            }
-
-            if (supportsFlip)
-            {
-                var tFlip = new WonderToggle("Flip Upside Down", _cfg.FlipVertical, colW);
-                tFlip.Toggled += v => { _cfg.FlipVertical = v; ApplyLive(save: true); };
-                audioToggles.Add(tFlip);
-            }
-
-            for (int i = 0; i < audioToggles.Count; i++)
-            {
-                audioToggles[i].Location = new Point(18 + (i % 3) * colStep, ay + (i / 3) * 38);
-                audioCtrls.Add(audioToggles[i]);
-            }
-            ay += ((audioToggles.Count + 2) / 3) * 38 + 14;
-
-            var cAudio = new WonderCard("Bars & Audio Response", cw, ay);
-            cAudio.Controls.AddRange([.. audioCtrls]);
-            cards.Add(cAudio);
-
-            // Card 4: Audio Source Filter (context-aware: only shows active mode's list!)
-            int filterH = _cfg.AudioFilterMode == "All Apps" ? 96 : 160;
-            var cAudioFilter = new WonderCard("Audio Source Filter", cw, filterH);
-
-            var lblAudioSource = new Label
-            {
-                Text = $"●  {_capture?.ActiveSourceSummary ?? "All Apps"}",
-                Location = new Point(366, 55),
-                Size = new Size(cw - 384, 22),
-                TextAlign = ContentAlignment.MiddleRight,
-                ForeColor = WonderTheme.Brand400,
-                BackColor = Color.Transparent,
-                Font = WonderTheme.FontSmall
-            };
-            cAudioFilter.Controls.Add(lblAudioSource);
-
-            var pAudioMode = new WonderPillSelector(["All Apps", "Whitelist", "Blacklist"], _cfg.AudioFilterMode, 340, 32)
-            {
-                Location = new Point(18, 50)
-            };
-            pAudioMode.SelectionChanged += v =>
-            {
-                _cfg.AudioFilterMode = v;
-                SyncAudioFilter();
-                SaveConfig();
-                RebuildCards(preserveScroll: true);
-            };
-            cAudioFilter.Controls.Add(pAudioMode);
-
-            if (_cfg.AudioFilterMode == "Whitelist")
-            {
-                cAudioFilter.Controls.Add(new Label
-                {
-                    Text = "Sound Whitelist (react ONLY to these apps):",
-                    Location = new Point(18, 92),
-                    AutoSize = true,
-                    ForeColor = WonderTheme.TextMuted,
-                    BackColor = Color.Transparent,
-                    Font = WonderTheme.FontSmall
-                });
-                string[] aWhiteItems = _cfg.AudioWhitelist.Count > 0 ? [.. _cfg.AudioWhitelist] : ["(None)"];
-                var ddAWhite = new WonderDropdown(aWhiteItems, aWhiteItems[0], innerW - 224, 32) { Location = new Point(18, 114) };
-                var btnAddAWhite = new WonderButton("+ Add", 104, 32, primary: true) { Location = new Point(cw - 232, 114) };
-                btnAddAWhite.Click += (_, _) =>
+        if (_cfg.AudioFilterMode == "Whitelist")
+        {
+            string selW = _cfg.AudioWhitelist.Count > 0 ? _cfg.AudioWhitelist[0] : "(None)";
+            dataSource.Add(new DropdownItem("Sound Whitelist (react ONLY to these apps)",
+                _cfg.AudioWhitelist.Count > 0 ? [.. _cfg.AudioWhitelist] : ["(None)"], selW, v => selW = v, Span: SettingSpan.Full));
+            dataSource.Add(new ActionRowItem(null,
+            [
+                new SettingAction("+ Add App", () =>
                 {
                     using var dlg = new AppRulePickerDialog("Add Sound Source to Whitelist", audioAppsFirst: true);
-                    if (dlg.ShowDialog(scroll.FindForm()) == DialogResult.OK && !string.IsNullOrWhiteSpace(dlg.SelectedProcess))
+                    if (dlg.ShowDialog() == DialogResult.OK && !string.IsNullOrWhiteSpace(dlg.SelectedProcess))
                     {
                         string proc = NormalizeProcName(dlg.SelectedProcess);
-                        if (!string.IsNullOrEmpty(proc))
-                        {
-                            if (!_cfg.AudioWhitelist.Any(x => x.Equals(proc, StringComparison.OrdinalIgnoreCase)))
-                                _cfg.AudioWhitelist.Add(proc);
-                            SyncAudioFilter();
-                            SaveConfig();
-                            ddAWhite.SetItems([.. _cfg.AudioWhitelist], proc);
-                            lblAudioSource.Text = $"●  {_capture?.ActiveSourceSummary ?? _cfg.AudioFilterMode}";
-                        }
+                        if (!string.IsNullOrEmpty(proc) && !_cfg.AudioWhitelist.Any(x => x.Equals(proc, StringComparison.OrdinalIgnoreCase)))
+                            _cfg.AudioWhitelist.Add(proc);
+                        SyncAudioFilter(); SaveConfig();
                     }
-                };
-                var btnRemAWhite = new WonderButton("Remove", 100, 32, danger: true) { Location = new Point(cw - 118, 114) };
-                btnRemAWhite.Click += (_, _) =>
+                }, Primary: true, RebuildOnClick: true),
+                new SettingAction("Remove", () =>
                 {
-                    if (_cfg.AudioWhitelist.RemoveAll(x => x.Equals(ddAWhite.SelectedItem, StringComparison.OrdinalIgnoreCase)) > 0)
-                    {
-                        SyncAudioFilter();
-                        SaveConfig();
-                        string[] next = _cfg.AudioWhitelist.Count > 0 ? [.. _cfg.AudioWhitelist] : ["(None)"];
-                        ddAWhite.SetItems(next, next[0]);
-                        lblAudioSource.Text = $"●  {_capture?.ActiveSourceSummary ?? _cfg.AudioFilterMode}";
-                    }
-                };
-                cAudioFilter.Controls.AddRange([ddAWhite, btnAddAWhite, btnRemAWhite]);
-            }
-            else if (_cfg.AudioFilterMode == "Blacklist")
-            {
-                cAudioFilter.Controls.Add(new Label
-                {
-                    Text = "Sound Blacklist (ignore audio from these apps):",
-                    Location = new Point(18, 92),
-                    AutoSize = true,
-                    ForeColor = WonderTheme.TextMuted,
-                    BackColor = Color.Transparent,
-                    Font = WonderTheme.FontSmall
-                });
-                string[] aBlackItems = _cfg.AudioBlacklist.Count > 0 ? [.. _cfg.AudioBlacklist] : ["(None)"];
-                var ddABlack = new WonderDropdown(aBlackItems, aBlackItems[0], innerW - 224, 32) { Location = new Point(18, 114) };
-                var btnAddABlack = new WonderButton("+ Add", 104, 32, primary: true) { Location = new Point(cw - 232, 114) };
-                btnAddABlack.Click += (_, _) =>
+                    if (_cfg.AudioWhitelist.RemoveAll(x => x.Equals(selW, StringComparison.OrdinalIgnoreCase)) > 0)
+                    { SyncAudioFilter(); SaveConfig(); }
+                }, Danger: true, RebuildOnClick: true)
+            ]));
+        }
+        else if (_cfg.AudioFilterMode == "Blacklist")
+        {
+            string selB = _cfg.AudioBlacklist.Count > 0 ? _cfg.AudioBlacklist[0] : "(None)";
+            dataSource.Add(new DropdownItem("Sound Blacklist (ignore these apps)",
+                _cfg.AudioBlacklist.Count > 0 ? [.. _cfg.AudioBlacklist] : ["(None)"], selB, v => selB = v, Span: SettingSpan.Full));
+            dataSource.Add(new ActionRowItem(null,
+            [
+                new SettingAction("+ Add App", () =>
                 {
                     using var dlg = new AppRulePickerDialog("Add Sound Source to Blacklist", audioAppsFirst: true);
-                    if (dlg.ShowDialog(scroll.FindForm()) == DialogResult.OK && !string.IsNullOrWhiteSpace(dlg.SelectedProcess))
+                    if (dlg.ShowDialog() == DialogResult.OK && !string.IsNullOrWhiteSpace(dlg.SelectedProcess))
                     {
                         string proc = NormalizeProcName(dlg.SelectedProcess);
-                        if (!string.IsNullOrEmpty(proc))
-                        {
-                            if (!_cfg.AudioBlacklist.Any(x => x.Equals(proc, StringComparison.OrdinalIgnoreCase)))
-                                _cfg.AudioBlacklist.Add(proc);
-                            SyncAudioFilter();
-                            SaveConfig();
-                            ddABlack.SetItems([.. _cfg.AudioBlacklist], proc);
-                            lblAudioSource.Text = $"●  {_capture?.ActiveSourceSummary ?? _cfg.AudioFilterMode}";
-                        }
+                        if (!string.IsNullOrEmpty(proc) && !_cfg.AudioBlacklist.Any(x => x.Equals(proc, StringComparison.OrdinalIgnoreCase)))
+                            _cfg.AudioBlacklist.Add(proc);
+                        SyncAudioFilter(); SaveConfig();
                     }
-                };
-                var btnRemABlack = new WonderButton("Remove", 100, 32, danger: true) { Location = new Point(cw - 118, 114) };
-                btnRemABlack.Click += (_, _) =>
+                }, Primary: true, RebuildOnClick: true),
+                new SettingAction("Remove", () =>
                 {
-                    if (_cfg.AudioBlacklist.RemoveAll(x => x.Equals(ddABlack.SelectedItem, StringComparison.OrdinalIgnoreCase)) > 0)
-                    {
-                        SyncAudioFilter();
-                        SaveConfig();
-                        string[] next = _cfg.AudioBlacklist.Count > 0 ? [.. _cfg.AudioBlacklist] : ["(None)"];
-                        ddABlack.SetItems(next, next[0]);
-                        lblAudioSource.Text = $"●  {_capture?.ActiveSourceSummary ?? _cfg.AudioFilterMode}";
-                    }
-                };
-                cAudioFilter.Controls.AddRange([ddABlack, btnAddABlack, btnRemABlack]);
-            }
-            cards.Add(cAudioFilter);
-
+                    if (_cfg.AudioBlacklist.RemoveAll(x => x.Equals(selB, StringComparison.OrdinalIgnoreCase)) > 0)
+                    { SyncAudioFilter(); SaveConfig(); }
+                }, Danger: true, RebuildOnClick: true)
+            ]));
         }
     }
 

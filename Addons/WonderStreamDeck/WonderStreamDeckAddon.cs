@@ -438,7 +438,115 @@ public sealed class WonderStreamDeckAddon : IWidgetAddon
 
     public Control CreateSettingsView(int contentWidth)
     {
-        var scroll = new WonderScrollPanel { Dock = DockStyle.Fill };
+        WonderScrollPanel? scrollRef = null;
+        Action triggerRebuild = () => _host?.OpenDashboard(Id);
+
+        var scroll = WidgetSettingsRenderer.Render(() =>
+        {
+            bool nlOn = GlobalKeyHook.IsNumLockOn();
+            bool inv = GlobalKeyHook.IsScreenInverted();
+            string lastKey = string.IsNullOrEmpty(_hook?.LastKeySummary) ? "" : $"  /  LAST: {_hook.LastKeySummary.ToUpperInvariant()}";
+            string statusLine = $"HOOK: {(IsRunning ? "ACTIVE" : "PAUSED")}  /  NUMLOCK: {(nlOn ? "ON" : "OFF")}  /  DISPLAY: {(inv ? "180°" : "NORMAL")}{lastKey}";
+
+            var appearance = new List<SettingItem>();
+            if (_cfg.ShowFlyouts)
+            {
+                string normalizedTheme = _cfg.FlyoutTheme == "Seelen Auto" ? "Auto (Windows)" : _cfg.FlyoutTheme;
+                appearance.AddRange([
+                    new DropdownItem("Notification Preset", SeelenFlyoutOverlay.Presets, _cfg.FlyoutPreset,
+                        v => { SeelenFlyoutOverlay.ApplyPresetToConfig(_cfg, v); SyncFlyoutOptions(); SaveConfig(); _flyout?.ShowVolume(75, false, $"{v} Preset"); },
+                        Span: SettingSpan.Half, RebuildOnChange: true),
+                    new DropdownItem("Notification Style", SeelenFlyoutOverlay.FlyoutTypes, _cfg.FlyoutType,
+                        v => { _cfg.FlyoutType = v; SyncFlyoutOptions(); SaveConfig(); _flyout?.ShowVolume(75, false, $"Style: {v}"); },
+                        Span: SettingSpan.Half),
+                    new DropdownItem("Screen Placement", ["Top Center", "Bottom Center", "Top Left", "Top Right", "Bottom Left", "Bottom Right"], _cfg.FlyoutPlacement,
+                        v => { _cfg.FlyoutPlacement = v; SyncFlyoutOptions(); SaveConfig(); _flyout?.ShowLabel("Stream Deck • Position", "spotify.png", 1800); },
+                        Span: SettingSpan.Half),
+                    new SegmentedItem("Theme", ["Auto (Windows)", "Custom"], normalizedTheme,
+                        v => { _cfg.FlyoutTheme = v; SyncFlyoutOptions(); SaveConfig(); _flyout?.ShowVolume(75, false, "Spotify"); },
+                        Span: SettingSpan.Half, RebuildOnChange: true),
+                    new ActionRowItem(null,
+                    [
+                        new SettingAction("Test Volume Flyout", () => _flyout?.ShowVolume(75, false, "Spotify"), Primary: true),
+                        new SettingAction("Test Label Flyout", () => _flyout?.ShowLabel("Spotify • Focused", "spotify.png", 2000))
+                    ]),
+                    new SliderItem("Font Size", 10f, 26f, _cfg.FlyoutFontSize, " px", 1,
+                        v => { _cfg.FlyoutFontSize = v; SyncFlyoutOptions(); }, _ => SaveConfig(), Span: SettingSpan.Third),
+                    new SliderItem("Icon Size", 12f, 36f, _cfg.FlyoutIconSize, " px", 0,
+                        v => { _cfg.FlyoutIconSize = v; SyncFlyoutOptions(); }, _ => SaveConfig(), Span: SettingSpan.Third),
+                    new StepperItem("Corner Radius", 0, 28, _cfg.FlyoutCornerRadius, 1, " px",
+                        v => { _cfg.FlyoutCornerRadius = v; SyncFlyoutOptions(); SaveConfig(); }, Span: SettingSpan.Third),
+                    new SliderItem("Opacity", 40, 100, _cfg.FlyoutOpacityPct, "%", 0,
+                        v => { _cfg.FlyoutOpacityPct = (int)v; SyncFlyoutOptions(); }, _ => SaveConfig(), Span: SettingSpan.Third),
+                    new SliderItem("Side Margin", 4, 90, _cfg.FlyoutMargin, " px", 0,
+                        v => { _cfg.FlyoutMargin = (int)v; SyncFlyoutOptions(); }, _ => SaveConfig(), Span: SettingSpan.Third),
+                    new SliderItem("Scale", 0.75f, 1.50f, _cfg.FlyoutScale, "x", 2,
+                        v => { _cfg.FlyoutScale = v; SyncFlyoutOptions(); }, _ => SaveConfig(), Span: SettingSpan.Third),
+                    new SliderItem("Duration", 1.0f, 8.0f, _cfg.FlyoutDurationSec, " s", 1,
+                        v => { _cfg.FlyoutDurationSec = v; SyncFlyoutOptions(); }, _ => SaveConfig(), Span: SettingSpan.Full)
+                ]);
+
+                if (normalizedTheme == "Custom")
+                {
+                    appearance.AddRange([
+                        new ColorItem("Card Bg", _cfg.FlyoutBgColor, h => { _cfg.FlyoutBgColor = h; SyncFlyoutOptions(); SaveConfig(); }, Span: SettingSpan.Half),
+                        new ColorItem("Text", _cfg.FlyoutFgColor, h => { _cfg.FlyoutFgColor = h; SyncFlyoutOptions(); SaveConfig(); }, Span: SettingSpan.Half),
+                        new ColorItem("Accent", _cfg.FlyoutAccentColor, h => { _cfg.FlyoutAccentColor = h; SyncFlyoutOptions(); SaveConfig(); }, Span: SettingSpan.Half),
+                        new ColorItem("Border", _cfg.FlyoutBorderColor, h => { _cfg.FlyoutBorderColor = h; SyncFlyoutOptions(); SaveConfig(); }, Span: SettingSpan.Half)
+                    ]);
+                }
+            }
+
+            var behavior = new List<SettingItem>
+            {
+                new SegmentedItem("Volume Control Mode", ["Local App Mixer", "Spotify API"], _cfg.VolumeMode,
+                    v => { _cfg.VolumeMode = v; SyncSpotifyOptions(); SaveConfig(); },
+                    Span: SettingSpan.Half, RebuildOnChange: true),
+                new StepperItem("Volume Step", 1, 20, _cfg.VolumeStep, 1, "%",
+                    v => { _cfg.VolumeStep = v; SaveConfig(); },
+                    Span: SettingSpan.Half),
+                new ToggleItem("Require NumLock", _cfg.RequireNumLock,
+                    v => { _cfg.RequireNumLock = v; SaveConfig(); }, Span: SettingSpan.Half),
+                new ToggleItem("Show On-Screen Notifications", _cfg.ShowFlyouts,
+                    v => { _cfg.ShowFlyouts = v; SyncFlyoutOptions(); SaveConfig(); }, Span: SettingSpan.Half, RebuildOnChange: true)
+            };
+
+            var dataSource = new List<SettingItem>
+            {
+                new CustomSlotItem("Macro Deck & Button Editor", w => BuildMacroDeckPanel(w, triggerRebuild))
+            };
+
+            if (_cfg.VolumeMode == "Spotify API")
+            {
+                dataSource.AddRange([
+                    new TextItem("Spotify Client ID", _cfg.SpotifyClientId, v => { _cfg.SpotifyClientId = v; SyncSpotifyOptions(); SaveConfig(); }, Mono: true, Span: SettingSpan.Half),
+                    new TextItem("Spotify Client Secret (legacy)", _cfg.SpotifyClientSecret, v => { _cfg.SpotifyClientSecret = v; SyncSpotifyOptions(); SaveConfig(); }, Password: true, Mono: true, Span: SettingSpan.Half),
+                    new TextItem("Spotify Refresh Token", _cfg.SpotifyRefreshToken, v => { _cfg.SpotifyRefreshToken = v; SyncSpotifyOptions(); SaveConfig(); }, Password: true, Mono: true, Span: SettingSpan.Full),
+                    new TextItem("Spotify Redirect URI (must match Spotify Developer Dashboard)",
+                        string.IsNullOrWhiteSpace(_cfg.SpotifyRedirectUri) ? SpotifyOAuthFlow.DefaultRedirectUri : _cfg.SpotifyRedirectUri,
+                        v => { _cfg.SpotifyRedirectUri = string.IsNullOrWhiteSpace(v) ? SpotifyOAuthFlow.DefaultRedirectUri : v.Trim(); SaveConfig(); },
+                        Mono: true, Span: SettingSpan.Full),
+                    new ActionRowItem(null,
+                    [
+                        new SettingAction("Get Refresh Token", () => _ = RunSpotifyOAuthAsync(triggerRebuild), Primary: true, FixedWidth: 168)
+                    ])
+                ]);
+            }
+
+            return new WidgetSettingsSchema
+            {
+                Title = Name,
+                Version = Version,
+                Description = Description,
+                InitialStatusText = statusLine,
+                OnResetDefaults = ResetDefaults,
+                Appearance = appearance,
+                Behavior = behavior,
+                DataSource = dataSource
+            };
+        }, contentWidth);
+
+        scrollRef = scroll;
         scroll.Disposed += (_, _) =>
         {
             if (_captureMode != null)
@@ -447,65 +555,62 @@ public sealed class WonderStreamDeckAddon : IWidgetAddon
                 _hook?.CancelCapture();
             }
         };
-        int cw = Math.Max(580, contentWidth);
-        const int padX = 18;
-        int innerW = cw - padX * 2;
-        const int colGap = 14;
-        int colW = (innerW - colGap * 2) / 3;
-        int colStep = colW + colGap;
+        return scroll;
+    }
 
-        void RebuildCards(bool preserveScroll)
+    private async Task RunSpotifyOAuthAsync(Action onUpdated)
+    {
+        if (string.IsNullOrWhiteSpace(_cfg.SpotifyClientId))
         {
-            if (scroll.IsDisposed) return;
-            var cards = new List<Control>();
-            string[] iconNames = SeelenFlyoutOverlay.GetBuiltInIconNames();
+            MessageBox.Show("Enter your Spotify Client ID first.", "Spotify Setup", MessageBoxButtons.OK, MessageBoxIcon.Information);
+            return;
+        }
 
-            // Header Info Card
-            var cInfo = new WonderCard("", cw, 92);
-            cInfo.Controls.Add(new Label
-            {
-                Text = $"{IconGlyph}  {Name}   v{Version}",
-                Location = new Point(padX, 14),
-                AutoSize = true,
-                ForeColor = WonderTheme.Brand400,
-                BackColor = Color.Transparent,
-                Font = WonderTheme.FontTitle
-            });
-            cInfo.Controls.Add(new Label
-            {
-                Text = Description,
-                Location = new Point(padX, 38),
-                Size = new Size(innerW, 46),
-                ForeColor = WonderTheme.TextMuted,
-                BackColor = Color.Transparent,
-                Font = WonderTheme.FontSmall
-            });
-            cards.Add(cInfo);
+        string activeRedirectUri = string.IsNullOrWhiteSpace(_cfg.SpotifyRedirectUri)
+            ? SpotifyOAuthFlow.DefaultRedirectUri
+            : _cfg.SpotifyRedirectUri.Trim();
 
-            // =====================================================================
-            // Card 1: Interactive Numpad Deck + Selected Button Action & Flyout Editor
-            // =====================================================================
-            var deckCtrls = new List<Control>();
-            int dy = 48;
+        MessageBox.Show(
+            $"In the Spotify Developer Dashboard, add this exact Redirect URI to your app and save it:\n\n{activeRedirectUri}\n\nThen approve Wonder Widgets in the browser that opens. A Client Secret is not needed for this PKCE flow.",
+            "Spotify Setup",
+            MessageBoxButtons.OK,
+            MessageBoxIcon.Information);
 
-            bool nlOn = GlobalKeyHook.IsNumLockOn();
-            bool inv = GlobalKeyHook.IsScreenInverted();
-            string lastKey = string.IsNullOrEmpty(_hook?.LastKeySummary) ? "" : $"   •   Last: {_hook.LastKeySummary}";
-            deckCtrls.Add(new Label
-            {
-                Text = $"●  Hook: {(IsRunning ? "Active" : "Paused")}   •   NumLock: {(nlOn ? "ON" : "OFF")}   •   Display: {(inv ? "180° Inverted" : "Normal")}{lastKey}",
-                Location = new Point(padX, dy),
-                Size = new Size(innerW - 96, 20),
-                ForeColor = IsRunning ? WonderTheme.Brand400 : WonderTheme.TextMuted,
-                BackColor = Color.Transparent,
-                Font = WonderTheme.FontSmall
-            });
-            var btnReset = new WonderButton("Reset", 86, 28, danger: true) { Location = new Point(cw - padX - 86, dy - 4) };
-            btnReset.Click += (_, _) => { ResetDefaults(); RebuildCards(preserveScroll: true); };
-            deckCtrls.Add(btnReset);
-            dy += 30;
+        try
+        {
+            using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(3));
+            _cfg.SpotifyRefreshToken = await SpotifyOAuthFlow.GetRefreshTokenAsync(_cfg.SpotifyClientId, activeRedirectUri, timeout.Token);
+            _cfg.SpotifyUsePkce = true;
+            SaveConfig();
+            SyncSpotifyOptions();
+            MessageBox.Show("Spotify is connected. Your refresh token has been saved in the local Wonder Widgets configuration.", "Spotify Setup", MessageBoxButtons.OK, MessageBoxIcon.Information);
+            onUpdated();
+        }
+        catch (OperationCanceledException)
+        {
+            MessageBox.Show("Spotify authorization timed out. Please try again.", "Spotify Setup", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+        }
+        catch (Exception ex)
+        {
+            MessageBox.Show($"Could not get a Spotify refresh token:\n\n{ex.Message}", "Spotify Setup", MessageBoxButtons.OK, MessageBoxIcon.Error);
+        }
+    }
 
-            // Visual Numpad Grid: [7 8 9], [4 5 6], [1 2 3], [0 (wide) | AppsKey]
+    private Control BuildMacroDeckPanel(int innerW, Action rebuildFull)
+    {
+        var host = new Panel { Size = new Size(innerW, 200), BackColor = Color.Transparent };
+        string[] iconNames = SeelenFlyoutOverlay.GetBuiltInIconNames();
+        int halfW = (innerW - 12) / 2;
+        int colW = (innerW - 24) / 3;
+        int colStep = colW + 12;
+
+        void RebuildDeck()
+        {
+            host.SuspendLayout();
+            foreach (Control c in host.Controls) c.Dispose();
+            host.Controls.Clear();
+
+            int dy = 0;
             string[][] gridRows =
             [
                 ["Numpad7", "Numpad8", "Numpad9"],
@@ -514,9 +619,9 @@ public sealed class WonderStreamDeckAddon : IWidgetAddon
                 ["Numpad0", "AppsKey"]
             ];
 
-            int tileGap = 10;
+            int tileGap = 8;
             int tileW = (innerW - tileGap * 2) / 3;
-            int tileH = 54;
+            int tileH = 52;
 
             for (int r = 0; r < gridRows.Length; r++)
             {
@@ -526,85 +631,56 @@ public sealed class WonderStreamDeckAddon : IWidgetAddon
                     string keyName = row[c];
                     var b = FindBinding(keyName) ?? new DeckKeyBinding { KeyName = keyName };
                     int w = (r == 3 && c == 0) ? (tileW * 2 + tileGap) : tileW;
-                    int x = padX + (r == 3 && c == 1 ? (tileW * 2 + tileGap * 2) : c * (tileW + tileGap));
+                    int x = (r == 3 && c == 1) ? (tileW * 2 + tileGap * 2) : c * (tileW + tileGap);
                     int y = dy + r * (tileH + 8);
                     Bitmap? ico = _flyout?.GetIcon(b.Icon);
 
                     var tile = new DeckKeyTile(keyName, string.IsNullOrWhiteSpace(b.Label) ? b.Action : b.Label, b.Action, ico,
                         selected: keyName.Equals(_selectedKeyName, StringComparison.OrdinalIgnoreCase), w, tileH)
-                    {
-                        Location = new Point(x, y)
-                    };
-                    tile.Click += (_, _) =>
-                    {
-                        _selectedKeyName = keyName;
-                        RebuildCards(preserveScroll: true);
-                    };
-                    deckCtrls.Add(tile);
+                    { Location = new Point(x, y) };
+                    tile.Click += (_, _) => { _selectedKeyName = keyName; RebuildDeck(); };
+                    host.Controls.Add(tile);
                 }
             }
-            dy += gridRows.Length * (tileH + 8) + 12;
+            dy += gridRows.Length * (tileH + 8) + 10;
 
-            // Custom Keys Section (any extra keys or combos added by the user)
-            var customBindings = _cfg.Bindings
-                .Where(b => !BuiltInDeckKeys.Contains(b.KeyName))
-                .ToList();
-
-            deckCtrls.Add(new Label
+            var customBindings = _cfg.Bindings.Where(b => !BuiltInDeckKeys.Contains(b.KeyName)).ToList();
+            host.Controls.Add(new Label
             {
-                Text = customBindings.Count == 0
-                    ? "Custom Keys  (add any keyboard key or Ctrl/Alt/Shift/Win combo)"
-                    : $"Custom Keys ({customBindings.Count})",
-                Location = new Point(padX, dy + 4),
+                Text = customBindings.Count == 0 ? "CUSTOM KEYS (ANY KEY OR COMBO)" : $"CUSTOM KEYS ({customBindings.Count})",
+                Location = new Point(0, dy + 6),
                 AutoSize = true,
-                ForeColor = WonderTheme.TextMuted,
+                ForeColor = WonderTheme.TextMetadata,
                 BackColor = Color.Transparent,
-                Font = WonderTheme.FontSmall
+                Font = WonderTheme.FontMicro
             });
 
             bool addingNow = _captureMode == "add";
-            int addBtnW = addingNow ? 220 : 112;
+            int addBtnW = addingNow ? 220 : 108;
             var btnAddKey = new WonderButton(addingNow ? "Press any key (Esc cancel)..." : "+ Add Key", addBtnW, 28, primary: !addingNow, danger: addingNow)
-            {
-                Location = new Point(cw - padX - addBtnW, dy)
-            };
+            { Location = new Point(innerW - addBtnW, dy) };
             btnAddKey.Click += (_, _) =>
             {
-                if (_captureMode == "add")
-                {
-                    _captureMode = null;
-                    _hook?.CancelCapture();
-                    RebuildCards(preserveScroll: true);
-                    return;
-                }
-                if (_hook == null || !_hook.IsInstalled)
-                    Start();
-
+                if (_captureMode == "add") { _captureMode = null; _hook?.CancelCapture(); RebuildDeck(); return; }
+                if (_hook == null || !_hook.IsInstalled) Start();
                 _captureMode = "add";
-                RebuildCards(preserveScroll: true);
+                RebuildDeck();
                 _hook?.BeginCapture(_uiMarshal, capturedKey =>
                 {
                     _captureMode = null;
                     if (!string.IsNullOrWhiteSpace(capturedKey))
                     {
-                        var existing = FindBinding(capturedKey);
-                        if (existing == null)
+                        if (FindBinding(capturedKey) == null)
                         {
-                            _cfg.Bindings.Add(new DeckKeyBinding
-                            {
-                                KeyName = capturedKey,
-                                Action = "Launch Target",
-                                Label = capturedKey,
-                                Icon = ""
-                            });
+                            _cfg.Bindings.Add(new DeckKeyBinding { KeyName = capturedKey, Action = "Launch Target", Label = capturedKey, Icon = "" });
                             SaveConfig();
                         }
                         _selectedKeyName = capturedKey;
                     }
-                    RebuildCards(preserveScroll: true);
+                    RebuildDeck();
                 });
             };
-            deckCtrls.Add(btnAddKey);
+            host.Controls.Add(btnAddKey);
             dy += 36;
 
             if (customBindings.Count > 0)
@@ -612,94 +688,54 @@ public sealed class WonderStreamDeckAddon : IWidgetAddon
                 for (int i = 0; i < customBindings.Count; i++)
                 {
                     var cb = customBindings[i];
-                    int r = i / 3;
-                    int c = i % 3;
-                    int x = padX + c * (tileW + tileGap);
-                    int y = dy + r * (tileH + 8);
-                    Bitmap? ico = _flyout?.GetIcon(cb.Icon);
-
-                    var tile = new DeckKeyTile(cb.KeyName, string.IsNullOrWhiteSpace(cb.Label) ? cb.Action : cb.Label, cb.Action, ico,
+                    int r = i / 3, c = i % 3;
+                    var tile = new DeckKeyTile(cb.KeyName, string.IsNullOrWhiteSpace(cb.Label) ? cb.Action : cb.Label, cb.Action, _flyout?.GetIcon(cb.Icon),
                         selected: cb.KeyName.Equals(_selectedKeyName, StringComparison.OrdinalIgnoreCase), tileW, tileH)
-                    {
-                        Location = new Point(x, y)
-                    };
+                    { Location = new Point(c * (tileW + tileGap), dy + r * (tileH + 8)) };
                     string capName = cb.KeyName;
-                    tile.Click += (_, _) =>
-                    {
-                        _selectedKeyName = capName;
-                        RebuildCards(preserveScroll: true);
-                    };
-                    deckCtrls.Add(tile);
+                    tile.Click += (_, _) => { _selectedKeyName = capName; RebuildDeck(); };
+                    host.Controls.Add(tile);
                 }
-                int customRows = (customBindings.Count + 2) / 3;
-                dy += customRows * (tileH + 8) + 10;
+                dy += ((customBindings.Count + 2) / 3) * (tileH + 8) + 8;
             }
 
-            // Selected Button Editor Header
             var sel = FindBinding(_selectedKeyName);
-            if (sel == null)
-            {
-                sel = new DeckKeyBinding { KeyName = _selectedKeyName };
-                _cfg.Bindings.Add(sel);
-            }
+            if (sel == null) { sel = new DeckKeyBinding { KeyName = _selectedKeyName }; _cfg.Bindings.Add(sel); }
             bool isCustomKey = !BuiltInDeckKeys.Contains(sel.KeyName);
 
-            string selHeader = sel.KeyName.Equals("AppsKey", StringComparison.OrdinalIgnoreCase)
-                ? "Button Settings:  AppsKey (Context Menu)"
-                : $"Button Settings:  {sel.KeyName}";
-            deckCtrls.Add(new Label
+            host.Controls.Add(new Label
             {
-                Text = selHeader,
-                Location = new Point(padX, dy),
+                Text = $"SELECTED KEY: {sel.KeyName.ToUpperInvariant()}",
+                Location = new Point(0, dy + 5),
                 AutoSize = true,
-                ForeColor = WonderTheme.Brand400,
+                ForeColor = WonderTheme.Accent,
                 BackColor = Color.Transparent,
-                Font = WonderTheme.FontSection
+                Font = WonderTheme.FontMicro
             });
 
-            int rx = cw - padX;
-            var btnTestKey = new WonderButton("Trigger Key", 104, 28, primary: true) { Location = new Point(rx - 104, dy - 4) };
+            int rx = innerW;
+            var btnTestKey = new WonderButton("Trigger", 86, 28, primary: true) { Location = new Point(rx - 86, dy) };
             btnTestKey.Click += (_, _) => ExecuteBinding(sel);
-            rx -= 112;
-
-            var btnPreviewKey = new WonderButton("Preview", 82, 28) { Location = new Point(rx - 82, dy - 4) };
+            rx -= 94;
+            var btnPreviewKey = new WonderButton("Preview", 80, 28) { Location = new Point(rx - 80, dy) };
             btnPreviewKey.Click += (_, _) => PreviewBindingFlyout(sel);
-            rx -= 90;
-
-            deckCtrls.AddRange([btnPreviewKey, btnTestKey]);
+            rx -= 88;
+            host.Controls.AddRange([btnPreviewKey, btnTestKey]);
 
             if (isCustomKey)
             {
-                var btnRemoveKey = new WonderButton("Remove", 74, 28, danger: true) { Location = new Point(rx - 74, dy - 4) };
-                btnRemoveKey.Click += (_, _) =>
-                {
-                    _cfg.Bindings.Remove(sel);
-                    _selectedKeyName = "Numpad2";
-                    SaveConfig();
-                    RebuildCards(preserveScroll: true);
-                };
+                var btnRemoveKey = new WonderButton("Remove", 74, 28, danger: true) { Location = new Point(rx - 74, dy) };
+                btnRemoveKey.Click += (_, _) => { _cfg.Bindings.Remove(sel); _selectedKeyName = "Numpad2"; SaveConfig(); RebuildDeck(); };
                 rx -= 82;
-
                 bool rebindingNow = _captureMode == "rebind";
-                int rbW = rebindingNow ? 150 : 78;
-                var btnRebind = new WonderButton(rebindingNow ? "Press key..." : "Rebind", rbW, 28, danger: rebindingNow)
-                {
-                    Location = new Point(rx - rbW, dy - 4)
-                };
+                int rbW = rebindingNow ? 140 : 76;
+                var btnRebind = new WonderButton(rebindingNow ? "Press key..." : "Rebind", rbW, 28, danger: rebindingNow) { Location = new Point(rx - rbW, dy) };
                 btnRebind.Click += (_, _) =>
                 {
-                    if (_captureMode == "rebind")
-                    {
-                        _captureMode = null;
-                        _hook?.CancelCapture();
-                        RebuildCards(preserveScroll: true);
-                        return;
-                    }
-                    if (_hook == null || !_hook.IsInstalled)
-                        Start();
-
+                    if (_captureMode == "rebind") { _captureMode = null; _hook?.CancelCapture(); RebuildDeck(); return; }
+                    if (_hook == null || !_hook.IsInstalled) Start();
                     _captureMode = "rebind";
-                    RebuildCards(preserveScroll: true);
+                    RebuildDeck();
                     _hook?.BeginCapture(_uiMarshal, capturedKey =>
                     {
                         _captureMode = null;
@@ -709,26 +745,23 @@ public sealed class WonderStreamDeckAddon : IWidgetAddon
                             _selectedKeyName = capturedKey;
                             SaveConfig();
                         }
-                        RebuildCards(preserveScroll: true);
+                        RebuildDeck();
                     });
                 };
-                deckCtrls.AddRange([btnRemoveKey, btnRebind]);
+                host.Controls.AddRange([btnRemoveKey, btnRebind]);
             }
-            dy += 34;
+            dy += 36;
 
-            // Action + Label row
-            int halfW = (innerW - 12) / 2;
-            deckCtrls.Add(MakeFieldLabel("Button Action", padX, dy));
-            deckCtrls.Add(MakeFieldLabel("Display Label", padX + halfW + 12, dy));
+            host.Controls.Add(MakeFieldLabel("BUTTON ACTION", 0, dy));
+            host.Controls.Add(MakeFieldLabel("DISPLAY LABEL", halfW + 12, dy));
             dy += 18;
 
-            var ddAct = new WonderDropdown(AllActions, sel.Action, halfW, 32) { Location = new Point(padX, dy) };
-            ddAct.SelectionChanged += v => { sel.Action = v; SaveConfig(); RebuildCards(preserveScroll: true); };
-
+            var ddAct = new WonderDropdown(AllActions, sel.Action, halfW, 32) { Location = new Point(0, dy) };
+            ddAct.SelectionChanged += v => { sel.Action = v; SaveConfig(); RebuildDeck(); };
             var tbLabel = MakeDarkTextBox(sel.Label, halfW, v => { sel.Label = v; SaveConfig(); });
-            tbLabel.Location = new Point(padX + halfW + 12, dy);
-            deckCtrls.AddRange([ddAct, tbLabel]);
-            dy += 44;
+            tbLabel.Location = new Point(halfW + 12, dy);
+            host.Controls.AddRange([ddAct, tbLabel]);
+            dy += 42;
 
             if (sel.Action != "Disabled")
             {
@@ -738,60 +771,51 @@ public sealed class WonderStreamDeckAddon : IWidgetAddon
 
                 if (isToggleAction)
                 {
-                    deckCtrls.Add(MakeFieldLabel("When Window Is Already Focused", padX, dy));
+                    host.Controls.Add(MakeFieldLabel("WHEN ALREADY FOCUSED", 0, dy));
                     if (needsProc)
-                        deckCtrls.Add(MakeFieldLabel(sel.Action == "Toggle Chrome PWA" ? "Window Title Match (e.g. Gemini, Notion)" : "Process Name (.exe or PWA Title)", padX + halfW + 12, dy));
+                        host.Controls.Add(MakeFieldLabel(sel.Action == "Toggle Chrome PWA" ? "WINDOW TITLE MATCH" : "PROCESS NAME (.EXE)", halfW + 12, dy));
                     dy += 18;
-
                     string curBeh = string.IsNullOrWhiteSpace(sel.ActiveBehavior) ? "Default" : sel.ActiveBehavior;
-                    var ddBeh = new WonderDropdown(["Default", "Close & Restore Prev", "Minimize"], curBeh, needsProc ? halfW : innerW, 32)
-                    {
-                        Location = new Point(padX, dy)
-                    };
-                    ddBeh.SelectionChanged += v => { sel.ActiveBehavior = v; SaveConfig(); };
-                    deckCtrls.Add(ddBeh);
-
+                    var pBeh = new WonderPillSelector(["Default", "Close & Restore Prev", "Minimize"], curBeh, needsProc ? halfW : innerW, 32) { Location = new Point(0, dy) };
+                    pBeh.SelectionChanged += v => { sel.ActiveBehavior = v; SaveConfig(); };
+                    host.Controls.Add(pBeh);
                     if (needsProc)
                     {
                         var tbProc = MakeDarkTextBox(sel.ProcessOrMatch, halfW, v => { sel.ProcessOrMatch = v; SaveConfig(); });
-                        tbProc.Location = new Point(padX + halfW + 12, dy);
-                        deckCtrls.Add(tbProc);
+                        tbProc.Location = new Point(halfW + 12, dy);
+                        host.Controls.Add(tbProc);
                     }
-                    dy += 44;
+                    dy += 42;
                 }
                 else if (needsProc)
                 {
-                    deckCtrls.Add(MakeFieldLabel("Shortcut Combo (e.g. Ctrl+Shift+M, Win+D, Alt+F4)", padX, dy));
+                    host.Controls.Add(MakeFieldLabel("SHORTCUT COMBO (E.G. CTRL+SHIFT+M, WIN+D)", 0, dy));
                     dy += 18;
                     var tbProc = MakeDarkTextBox(sel.ProcessOrMatch, innerW, v => { sel.ProcessOrMatch = v; SaveConfig(); });
-                    tbProc.Location = new Point(padX, dy);
-                    deckCtrls.Add(tbProc);
-                    dy += 44;
+                    tbProc.Location = new Point(0, dy);
+                    host.Controls.Add(tbProc);
+                    dy += 42;
                 }
 
                 if (needsTarget)
                 {
-                    string targetTitle = sel.Action == "Run Command"
-                        ? "Command Line (executed via cmd /c)"
-                        : "Launch Target (exe path, shell:AppsFolder\\..., .lnk, URL, or 1–9 taskbar pin)";
-                    deckCtrls.Add(MakeFieldLabel(targetTitle, padX, dy));
+                    host.Controls.Add(MakeFieldLabel(sel.Action == "Run Command" ? "COMMAND LINE" : "LAUNCH TARGET (.EXE / .LNK / URL / 1-9 PIN)", 0, dy));
                     dy += 18;
-
                     if (sel.Action == "Run Command")
                     {
                         var tbTarget = MakeDarkTextBox(sel.LaunchTarget, innerW, v => { sel.LaunchTarget = v; SaveConfig(); });
-                        tbTarget.Location = new Point(padX, dy);
-                        deckCtrls.Add(tbTarget);
+                        tbTarget.Location = new Point(0, dy);
+                        host.Controls.Add(tbTarget);
                     }
                     else
                     {
                         var tbTarget = MakeDarkTextBox(sel.LaunchTarget, innerW - 86, v => { sel.LaunchTarget = v; SaveConfig(); });
-                        tbTarget.Location = new Point(padX, dy);
-                        var btnBrowseExe = new WonderButton("Browse", 78, 32) { Location = new Point(cw - padX - 78, dy) };
+                        tbTarget.Location = new Point(0, dy);
+                        var btnBrowseExe = new WonderButton("Browse", 78, 32) { Location = new Point(innerW - 78, dy) };
                         btnBrowseExe.Click += (_, _) =>
                         {
                             using var dlg = new OpenFileDialog { Title = "Choose Application or Shortcut", Filter = "Programs & Shortcuts (*.exe;*.lnk)|*.exe;*.lnk|All Files (*.*)|*.*" };
-                            if (dlg.ShowDialog(scroll.FindForm()) == DialogResult.OK)
+                            if (dlg.ShowDialog() == DialogResult.OK)
                             {
                                 sel.LaunchTarget = dlg.FileName;
                                 if (string.IsNullOrWhiteSpace(sel.ProcessOrMatch) && dlg.FileName.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))
@@ -799,355 +823,67 @@ public sealed class WonderStreamDeckAddon : IWidgetAddon
                                 if (string.IsNullOrWhiteSpace(sel.Label))
                                     sel.Label = Path.GetFileNameWithoutExtension(dlg.FileName);
                                 SaveConfig();
-                                RebuildCards(preserveScroll: true);
+                                RebuildDeck();
                             }
                         };
-                        deckCtrls.AddRange([tbTarget, btnBrowseExe]);
+                        host.Controls.AddRange([tbTarget, btnBrowseExe]);
                     }
-                    dy += 44;
+                    dy += 42;
                 }
 
-                // Per-Button Flyout Customization Sub-section
-                deckCtrls.Add(new Label
-                {
-                    Text = $"Notification Settings for {sel.KeyName}",
-                    Location = new Point(padX, dy + 2),
-                    AutoSize = true,
-                    ForeColor = WonderTheme.Brand400,
-                    BackColor = Color.Transparent,
-                    Font = WonderTheme.FontSmall
-                });
-                dy += 22;
-
-                var tKeyFly = new WonderToggle("Show Notification", sel.ShowFlyout, halfW) { Location = new Point(padX, dy) };
-                tKeyFly.Toggled += v => { sel.ShowFlyout = v; SaveConfig(); RebuildCards(preserveScroll: true); };
-
-                var tKeyAc = new WonderToggle("Custom Accent Color", sel.UseCustomAccent, halfW) { Location = new Point(padX + halfW + 12, dy) };
-                tKeyAc.Toggled += v => { sel.UseCustomAccent = v; SaveConfig(); RebuildCards(preserveScroll: true); };
-                deckCtrls.AddRange([tKeyFly, tKeyAc]);
-                dy += 38;
+                var tKeyFly = new WonderToggle("Show Notification for This Key", sel.ShowFlyout, innerW) { Location = new Point(0, dy) };
+                tKeyFly.Toggled += v => { sel.ShowFlyout = v; SaveConfig(); RebuildDeck(); };
+                host.Controls.Add(tKeyFly);
+                dy += 34;
 
                 if (sel.ShowFlyout)
                 {
-                    // Icon + Flyout Type Override
-                    deckCtrls.Add(MakeFieldLabel("Notification Icon", padX, dy));
-                    deckCtrls.Add(MakeFieldLabel("Style Override", padX + halfW + 12, dy));
+                    host.Controls.Add(MakeFieldLabel("ICON", 0, dy));
+                    host.Controls.Add(MakeFieldLabel("STYLE OVERRIDE", halfW + 12, dy));
                     dy += 18;
-
                     string curIconSel = string.IsNullOrWhiteSpace(sel.Icon) ? "(None)"
                         : (iconNames.Contains(sel.Icon, StringComparer.OrdinalIgnoreCase) ? sel.Icon : Path.GetFileName(sel.Icon));
                     string[] ddIconItems = iconNames.Contains(curIconSel, StringComparer.OrdinalIgnoreCase) ? iconNames : [.. iconNames, curIconSel];
-                    var ddIcon = new WonderDropdown(ddIconItems, curIconSel, halfW - 84, 32) { Location = new Point(padX, dy) };
-                    ddIcon.SelectionChanged += v => { sel.Icon = v == "(None)" ? "" : v; SaveConfig(); RebuildCards(preserveScroll: true); };
-
-                    var btnBrowseIco = new WonderButton("PNG...", 76, 32) { Location = new Point(padX + halfW - 76, dy) };
+                    var ddIcon = new WonderDropdown(ddIconItems, curIconSel, halfW - 84, 32) { Location = new Point(0, dy) };
+                    ddIcon.SelectionChanged += v => { sel.Icon = v == "(None)" ? "" : v; SaveConfig(); RebuildDeck(); };
+                    var btnBrowseIco = new WonderButton("PNG...", 76, 32) { Location = new Point(halfW - 76, dy) };
                     btnBrowseIco.Click += (_, _) =>
                     {
                         using var dlg = new OpenFileDialog { Title = "Choose Icon PNG", Filter = "PNG Icon (*.png)|*.png|All Images (*.png;*.ico)|*.png;*.ico" };
-                        if (dlg.ShowDialog(scroll.FindForm()) == DialogResult.OK)
-                        {
-                            sel.Icon = dlg.FileName;
-                            SaveConfig();
-                            RebuildCards(preserveScroll: true);
-                        }
+                        if (dlg.ShowDialog() == DialogResult.OK) { sel.Icon = dlg.FileName; SaveConfig(); RebuildDeck(); }
                     };
-
                     var ddKeyType = new WonderDropdown(SeelenFlyoutOverlay.PerKeyFlyoutTypes,
                         string.IsNullOrWhiteSpace(sel.FlyoutTypeOverride) ? "Inherit" : sel.FlyoutTypeOverride, halfW, 32)
-                    {
-                        Location = new Point(padX + halfW + 12, dy)
-                    };
+                    { Location = new Point(halfW + 12, dy) };
                     ddKeyType.SelectionChanged += v => { sel.FlyoutTypeOverride = v; SaveConfig(); PreviewBindingFlyout(sel); };
-                    deckCtrls.AddRange([ddIcon, btnBrowseIco, ddKeyType]);
-                    dy += 44;
+                    host.Controls.AddRange([ddIcon, btnBrowseIco, ddKeyType]);
+                    dy += 42;
 
-                    // Per-button Font Size (0 = Global) + Icon Size (0 = Global) + optional Accent Color Chip
-                    int sliderCols = sel.UseCustomAccent ? 3 : 2;
-                    int sW = sliderCols == 3 ? colW : halfW;
-                    int sStep = sliderCols == 3 ? colStep : (halfW + 12);
-
-                    var sKeyFont = new WonderSlider("Font Size (0=Global)", 0f, 28f, sel.FlyoutFontSize, " px", 1, sW) { Location = new Point(padX, dy) };
-                    sKeyFont.ValueChanged += v => sel.FlyoutFontSize = v is > 0f and < 10f ? 10f : v;
-                    sKeyFont.ValueCommitted += _ => { SaveConfig(); PreviewBindingFlyout(sel); };
-
-                    var sKeyIco = new WonderSlider("Icon Size (0=Global)", 0f, 36f, sel.FlyoutIconSize, " px", 0, sW) { Location = new Point(padX + sStep, dy) };
-                    sKeyIco.ValueChanged += v => sel.FlyoutIconSize = v is > 0f and < 12f ? 12f : v;
-                    sKeyIco.ValueCommitted += _ => { SaveConfig(); PreviewBindingFlyout(sel); };
-
-                    deckCtrls.AddRange([sKeyFont, sKeyIco]);
-
-                    if (sel.UseCustomAccent)
-                    {
-                        var cKeyAc = new WonderColorChip("Button Accent", sel.FlyoutAccentColor, colW) { Location = new Point(padX + colStep * 2, dy + 14) };
-                        cKeyAc.ColorPicked += h => { sel.FlyoutAccentColor = h; SaveConfig(); PreviewBindingFlyout(sel); };
-                        deckCtrls.Add(cKeyAc);
-                    }
-                    dy += 58;
-
-                    deckCtrls.Add(MakeFieldLabel("Custom Notification Text (optional)", padX, dy));
+                    host.Controls.Add(MakeFieldLabel("CUSTOM NOTIFICATION TEXT (OPTIONAL)", 0, dy));
                     dy += 18;
-                    var tbCustomFly = MakeDarkTextBox(sel.CustomFlyoutText, innerW, v => { sel.CustomFlyoutText = v; SaveConfig(); });
-                    tbCustomFly.Location = new Point(padX, dy);
-                    deckCtrls.Add(tbCustomFly);
-                    dy += 44;
+                    var tbCustomFly = MakeDarkTextBox(sel.CustomFlyoutText, halfW, v => { sel.CustomFlyoutText = v; SaveConfig(); });
+                    tbCustomFly.Location = new Point(0, dy);
+                    var cKeyAc = new WonderColorChip("Accent", sel.FlyoutAccentColor, halfW) { Location = new Point(halfW + 12, dy) };
+                    cKeyAc.ColorPicked += h => { sel.FlyoutAccentColor = h; sel.UseCustomAccent = true; SaveConfig(); PreviewBindingFlyout(sel); };
+                    host.Controls.AddRange([tbCustomFly, cKeyAc]);
+                    dy += 40;
                 }
             }
 
-            var cDeck = new WonderCard("Macro Deck & Button Editor", cw, dy + 8);
-            cDeck.Controls.AddRange([.. deckCtrls]);
-            cards.Add(cDeck);
+            int oldH = host.Height;
+            host.Height = dy;
+            host.ResumeLayout(true);
 
-            // =====================================================================
-            // Card 2: Behavior & Volume Control
-            // =====================================================================
-            var behCtrls = new List<Control>();
-            int by = 50;
-
-            var tNumLock = new WonderToggle("Require NumLock", _cfg.RequireNumLock, colW) { Location = new Point(padX, by) };
-            tNumLock.Toggled += v => { _cfg.RequireNumLock = v; SaveConfig(); };
-
-            var tRotate = new WonderToggle("Auto-Rotate 180°", _cfg.AutoRotateInverted, colW) { Location = new Point(padX + colStep, by) };
-            tRotate.Toggled += v => { _cfg.AutoRotateInverted = v; SaveConfig(); };
-
-            var tFly = new WonderToggle("Show Notifications", _cfg.ShowFlyouts, colW) { Location = new Point(padX + colStep * 2, by) };
-            tFly.Toggled += v => { _cfg.ShowFlyouts = v; SyncFlyoutOptions(); SaveConfig(); RebuildCards(preserveScroll: true); };
-
-            behCtrls.AddRange([tNumLock, tRotate, tFly]);
-            by += 42;
-
-            var pVolMode = new WonderPillSelector(["Local App Mixer", "Spotify API"], _cfg.VolumeMode, innerW - colW - 14, 34) { Location = new Point(padX, by + 6) };
-            pVolMode.SelectionChanged += v => { _cfg.VolumeMode = v; SyncSpotifyOptions(); SaveConfig(); RebuildCards(preserveScroll: true); };
-
-            var sVolStep = new WonderSlider("Volume Step", 1, 20, _cfg.VolumeStep, "%", 0, colW) { Location = new Point(cw - padX - colW, by - 4) };
-            sVolStep.ValueChanged += v => _cfg.VolumeStep = (int)v;
-            sVolStep.ValueCommitted += _ => SaveConfig();
-
-            behCtrls.AddRange([pVolMode, sVolStep]);
-            by += 56;
-
-            if (_cfg.VolumeMode == "Spotify API")
+            if (oldH != dy && host.Parent is Panel card && card.Parent is Panel inner)
             {
-                behCtrls.Add(MakeFieldLabel("Spotify Client ID", padX, by));
-                behCtrls.Add(MakeFieldLabel("Spotify Client Secret (legacy)", padX + halfW + 12, by));
-                by += 18;
-
-                var tbCid = MakeDarkTextBox(_cfg.SpotifyClientId, halfW, v => { _cfg.SpotifyClientId = v; SyncSpotifyOptions(); SaveConfig(); });
-                tbCid.Location = new Point(padX, by);
-                var tbCsec = MakeDarkTextBox(_cfg.SpotifyClientSecret, halfW, v => { _cfg.SpotifyClientSecret = v; SyncSpotifyOptions(); SaveConfig(); }, password: true);
-                tbCsec.Location = new Point(padX + halfW + 12, by);
-                behCtrls.AddRange([tbCid, tbCsec]);
-                by += 44;
-
-                behCtrls.Add(MakeFieldLabel("Spotify Refresh Token", padX, by));
-                by += 18;
-                var tbRef = MakeDarkTextBox(_cfg.SpotifyRefreshToken, innerW, v => { _cfg.SpotifyRefreshToken = v; SyncSpotifyOptions(); SaveConfig(); }, password: true);
-                tbRef.Location = new Point(padX, by);
-                behCtrls.Add(tbRef);
-                by += 44;
-
-                behCtrls.Add(MakeFieldLabel("Spotify Redirect URI (must match Spotify Developer Dashboard)", padX, by));
-                by += 18;
-                var tbRedirect = MakeDarkTextBox(
-                    string.IsNullOrWhiteSpace(_cfg.SpotifyRedirectUri) ? SpotifyOAuthFlow.DefaultRedirectUri : _cfg.SpotifyRedirectUri,
-                    innerW,
-                    v => { _cfg.SpotifyRedirectUri = string.IsNullOrWhiteSpace(v) ? SpotifyOAuthFlow.DefaultRedirectUri : v.Trim(); SaveConfig(); });
-                tbRedirect.Location = new Point(padX, by);
-                behCtrls.Add(tbRedirect);
-                by += 44;
-
-                var btnGetToken = new WonderButton("Get Refresh Token", 168, 30, primary: true) { Location = new Point(padX, by) };
-                btnGetToken.Click += async (_, _) =>
-                {
-                    if (string.IsNullOrWhiteSpace(_cfg.SpotifyClientId))
-                    {
-                        MessageBox.Show("Enter your Spotify Client ID first.", "Spotify Setup", MessageBoxButtons.OK, MessageBoxIcon.Information);
-                        return;
-                    }
-
-                    string activeRedirectUri = string.IsNullOrWhiteSpace(_cfg.SpotifyRedirectUri)
-                        ? SpotifyOAuthFlow.DefaultRedirectUri
-                        : _cfg.SpotifyRedirectUri.Trim();
-
-                    MessageBox.Show(
-                        $"In the Spotify Developer Dashboard, add this exact Redirect URI to your app and save it:\n\n{activeRedirectUri}\n\nThen approve Wonder Widgets in the browser that opens. A Client Secret is not needed for this PKCE flow.",
-                        "Spotify Setup",
-                        MessageBoxButtons.OK,
-                        MessageBoxIcon.Information);
-
-                    btnGetToken.Enabled = false;
-                    try
-                    {
-                        using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(3));
-                        _cfg.SpotifyRefreshToken = await SpotifyOAuthFlow.GetRefreshTokenAsync(_cfg.SpotifyClientId, activeRedirectUri, timeout.Token);
-                        _cfg.SpotifyUsePkce = true;
-                        SaveConfig();
-                        SyncSpotifyOptions();
-                        MessageBox.Show("Spotify is connected. Your refresh token has been saved in the local Wonder Widgets configuration.", "Spotify Setup", MessageBoxButtons.OK, MessageBoxIcon.Information);
-                        RebuildCards(preserveScroll: true);
-                    }
-                    catch (OperationCanceledException)
-                    {
-                        MessageBox.Show("Spotify authorization timed out. Please try again.", "Spotify Setup", MessageBoxButtons.OK, MessageBoxIcon.Warning);
-                    }
-                    catch (Exception ex)
-                    {
-                        MessageBox.Show($"Could not get a Spotify refresh token:\n\n{ex.Message}", "Spotify Setup", MessageBoxButtons.OK, MessageBoxIcon.Error);
-                    }
-                    finally
-                    {
-                        if (!btnGetToken.IsDisposed) btnGetToken.Enabled = true;
-                    }
-                };
-                behCtrls.Add(btnGetToken);
-                by += 38;
+                int delta = dy - oldH;
+                card.Height += delta;
+                inner.Height += delta;
             }
-
-            var cBehavior = new WonderCard("Behavior & Volume Control", cw, by + 8);
-            cBehavior.Controls.AddRange([.. behCtrls]);
-            cards.Add(cBehavior);
-
-            // =====================================================================
-            // Card 3: Flyout Presets & Appearance
-            // =====================================================================
-            if (_cfg.ShowFlyouts)
-            {
-                var flyCtrls = new List<Control>();
-                int fy = 48;
-
-                flyCtrls.Add(MakeFieldLabel("Notification Preset", padX, fy));
-                fy += 18;
-                var pPreset = new WonderPillSelector(SeelenFlyoutOverlay.Presets, _cfg.FlyoutPreset, innerW, 34) { Location = new Point(padX, fy) };
-                pPreset.SelectionChanged += v =>
-                {
-                    SeelenFlyoutOverlay.ApplyPresetToConfig(_cfg, v);
-                    SyncFlyoutOptions();
-                    SaveConfig();
-                    RebuildCards(preserveScroll: true);
-                    _flyout?.ShowVolume(75, false, $"{v} Preset");
-                };
-                flyCtrls.Add(pPreset);
-                fy += 44;
-
-                flyCtrls.Add(MakeFieldLabel("Notification Style", padX, fy));
-                fy += 18;
-                var pType = new WonderPillSelector(SeelenFlyoutOverlay.FlyoutTypes, _cfg.FlyoutType, innerW, 32) { Location = new Point(padX, fy) };
-                pType.SelectionChanged += v =>
-                {
-                    _cfg.FlyoutType = v;
-                    SyncFlyoutOptions();
-                    SaveConfig();
-                    _flyout?.ShowVolume(75, false, $"Style: {v}");
-                };
-                flyCtrls.Add(pType);
-                fy += 42;
-
-                flyCtrls.Add(MakeFieldLabel("Screen Placement", padX, fy));
-                fy += 18;
-                var pPlace = new WonderPillSelector(["Top Center", "Bottom Center", "Top Left", "Top Right", "Bottom Left", "Bottom Right"], _cfg.FlyoutPlacement, innerW, 32)
-                {
-                    Location = new Point(padX, fy)
-                };
-                pPlace.SelectionChanged += v => { _cfg.FlyoutPlacement = v; SyncFlyoutOptions(); SaveConfig(); _flyout?.ShowLabel("Stream Deck • Position", "spotify.png", 1800); };
-                flyCtrls.Add(pPlace);
-                fy += 44;
-
-                int themeW = innerW - 236;
-                string normalizedTheme = _cfg.FlyoutTheme == "Seelen Auto" ? "Auto (Windows)" : _cfg.FlyoutTheme;
-                var pTheme = new WonderPillSelector(["Auto (Windows)", "Custom"], normalizedTheme, themeW, 32) { Location = new Point(padX, fy) };
-                pTheme.SelectionChanged += v => { _cfg.FlyoutTheme = v; SyncFlyoutOptions(); SaveConfig(); RebuildCards(preserveScroll: true); _flyout?.ShowVolume(75, false, "Spotify"); };
-
-                var btnTestVol = new WonderButton("Test Volume", 108, 32, primary: true) { Location = new Point(padX + themeW + 10, fy) };
-                btnTestVol.Click += (_, _) => _flyout?.ShowVolume(75, false, "Spotify");
-                var btnTestApp = new WonderButton("Test Label", 108, 32) { Location = new Point(cw - padX - 108, fy) };
-                btnTestApp.Click += (_, _) => _flyout?.ShowLabel("Spotify • Focused", "spotify.png", 2000);
-                flyCtrls.AddRange([pTheme, btnTestVol, btnTestApp]);
-                fy += 44;
-
-                // Row 1 sliders: Font Size, Icon Size, Corner Radius
-                var sFont = new WonderSlider("Font Size", 10f, 26f, _cfg.FlyoutFontSize, " px", 1, colW) { Location = new Point(padX, fy) };
-                sFont.ValueChanged += v => { _cfg.FlyoutFontSize = v; SyncFlyoutOptions(); };
-                sFont.ValueCommitted += _ => { SaveConfig(); _flyout?.ShowLabel("Spotify • Font Preview", "spotify.png", 1600); };
-
-                var sIcon = new WonderSlider("Icon Size", 12f, 36f, _cfg.FlyoutIconSize, " px", 0, colW) { Location = new Point(padX + colStep, fy) };
-                sIcon.ValueChanged += v => { _cfg.FlyoutIconSize = v; SyncFlyoutOptions(); };
-                sIcon.ValueCommitted += _ => { SaveConfig(); _flyout?.ShowLabel("Spotify • Icon Preview", "spotify.png", 1600); };
-
-                var sRad = new WonderSlider("Corner Radius", 0, 28, _cfg.FlyoutCornerRadius, " px", 0, colW) { Location = new Point(padX + colStep * 2, fy) };
-                sRad.ValueChanged += v => { _cfg.FlyoutCornerRadius = (int)v; SyncFlyoutOptions(); };
-                sRad.ValueCommitted += _ => { SaveConfig(); _flyout?.ShowVolume(75, false, "Spotify"); };
-                flyCtrls.AddRange([sFont, sIcon, sRad]);
-                fy += 58;
-
-                // Row 2 sliders: Opacity, Side Margin, Scale
-                var sOp = new WonderSlider("Opacity", 40, 100, _cfg.FlyoutOpacityPct, "%", 0, colW) { Location = new Point(padX, fy) };
-                sOp.ValueChanged += v => { _cfg.FlyoutOpacityPct = (int)v; SyncFlyoutOptions(); };
-                sOp.ValueCommitted += _ => { SaveConfig(); _flyout?.ShowVolume(75, false, "Spotify"); };
-
-                var sMarg = new WonderSlider("Side Margin", 4, 90, _cfg.FlyoutMargin, " px", 0, colW) { Location = new Point(padX + colStep, fy) };
-                sMarg.ValueChanged += v => { _cfg.FlyoutMargin = (int)v; SyncFlyoutOptions(); };
-                sMarg.ValueCommitted += _ => { SaveConfig(); _flyout?.ShowLabel("Stream Deck • Margin", "spotify.png", 1200); };
-
-                var sScale = new WonderSlider("Scale", 0.75f, 1.50f, _cfg.FlyoutScale, "x", 2, colW) { Location = new Point(padX + colStep * 2, fy) };
-                sScale.ValueChanged += v => { _cfg.FlyoutScale = v; SyncFlyoutOptions(); };
-                sScale.ValueCommitted += _ => { SaveConfig(); _flyout?.ShowVolume(75, false, "Spotify"); };
-                flyCtrls.AddRange([sOp, sMarg, sScale]);
-                fy += 58;
-
-                // Row 3: Duration + visual toggles
-                var sDur = new WonderSlider("Duration", 1.0f, 8.0f, _cfg.FlyoutDurationSec, " s", 1, colW) { Location = new Point(padX, fy) };
-                sDur.ValueChanged += v => { _cfg.FlyoutDurationSec = v; SyncFlyoutOptions(); };
-                sDur.ValueCommitted += _ => SaveConfig();
-
-                var tShowIco = new WonderToggle("Show Icon", _cfg.FlyoutShowIcon, colW) { Location = new Point(padX + colStep, fy + 10) };
-                tShowIco.Toggled += v => { _cfg.FlyoutShowIcon = v; SyncFlyoutOptions(); SaveConfig(); _flyout?.ShowLabel("Spotify • Focused", "spotify.png", 1400); };
-
-                var tShowBd = new WonderToggle("Show Border", _cfg.FlyoutShowBorder, colW) { Location = new Point(padX + colStep * 2, fy + 10) };
-                tShowBd.Toggled += v => { _cfg.FlyoutShowBorder = v; SyncFlyoutOptions(); SaveConfig(); _flyout?.ShowVolume(75, false, "Spotify"); };
-                flyCtrls.AddRange([sDur, tShowIco, tShowBd]);
-                fy += 56;
-
-                var tShadow = new WonderToggle("Drop Shadow", _cfg.FlyoutShowShadow, colW) { Location = new Point(padX, fy) };
-                tShadow.Toggled += v => { _cfg.FlyoutShowShadow = v; SyncFlyoutOptions(); SaveConfig(); _flyout?.ShowVolume(75, false, "Spotify"); };
-
-                var tMono = new WonderToggle("Monospace Font", _cfg.FlyoutMonospace, colW) { Location = new Point(padX + colStep, fy) };
-                tMono.Toggled += v => { _cfg.FlyoutMonospace = v; SyncFlyoutOptions(); SaveConfig(); _flyout?.ShowLabel("Spotify • Monospace", "spotify.png", 1400); };
-
-                var tSeg = new WonderToggle("Segmented Bar", _cfg.FlyoutSegmentedBar, colW) { Location = new Point(padX + colStep * 2, fy) };
-                tSeg.Toggled += v => { _cfg.FlyoutSegmentedBar = v; SyncFlyoutOptions(); SaveConfig(); _flyout?.ShowVolume(75, false, "Spotify"); };
-                flyCtrls.AddRange([tShadow, tMono, tSeg]);
-                fy += 42;
-
-                if (normalizedTheme == "Custom")
-                {
-                    int cW = (innerW - 12 * 3) / 4;
-                    int cStep = cW + 12;
-
-                    var cBg = new WonderColorChip("Card Bg", _cfg.FlyoutBgColor, cW) { Location = new Point(padX, fy) };
-                    cBg.ColorPicked += h => { _cfg.FlyoutBgColor = h; SyncFlyoutOptions(); SaveConfig(); _flyout?.ShowVolume(75, false, "Spotify"); };
-
-                    var cFg = new WonderColorChip("Text", _cfg.FlyoutFgColor, cW) { Location = new Point(padX + cStep, fy) };
-                    cFg.ColorPicked += h => { _cfg.FlyoutFgColor = h; SyncFlyoutOptions(); SaveConfig(); _flyout?.ShowVolume(75, false, "Spotify"); };
-
-                    var cAc = new WonderColorChip("Accent", _cfg.FlyoutAccentColor, cW) { Location = new Point(padX + cStep * 2, fy) };
-                    cAc.ColorPicked += h => { _cfg.FlyoutAccentColor = h; SyncFlyoutOptions(); SaveConfig(); _flyout?.ShowVolume(75, false, "Spotify"); };
-
-                    var cBd = new WonderColorChip("Border", _cfg.FlyoutBorderColor, cW) { Location = new Point(padX + cStep * 3, fy) };
-                    cBd.ColorPicked += h => { _cfg.FlyoutBorderColor = h; SyncFlyoutOptions(); SaveConfig(); _flyout?.ShowVolume(75, false, "Spotify"); };
-
-                    flyCtrls.AddRange([cBg, cFg, cAc, cBd]);
-                    fy += 46;
-                }
-
-                var cFlyout = new WonderCard("On-Screen Notifications", cw, fy + 8);
-                cFlyout.Controls.AddRange([.. flyCtrls]);
-                cards.Add(cFlyout);
-            }
-
-            scroll.SetContent(cards, gap: 12, preserveScroll: preserveScroll);
         }
 
-        RebuildCards(preserveScroll: false);
-        return scroll;
+        RebuildDeck();
+        return host;
     }
 
     private static Label MakeFieldLabel(string text, int x, int y) => new()

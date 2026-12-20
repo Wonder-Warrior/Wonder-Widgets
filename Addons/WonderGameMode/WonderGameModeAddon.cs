@@ -95,7 +95,6 @@ public sealed class WonderGameModeAddon : IWidgetAddon
         foreach (var (id, _, _) in _host.GetInstalledAddons())
         {
             if (id.Equals(Id, StringComparison.OrdinalIgnoreCase)) continue;
-            if (_cfg.KeepRunningAddonIds.Any(x => x.Equals(id, StringComparison.OrdinalIgnoreCase))) continue;
             result.Add(id);
         }
         return result;
@@ -188,238 +187,116 @@ public sealed class WonderGameModeAddon : IWidgetAddon
 
     public Control CreateSettingsView(int contentWidth)
     {
-        var scroll = new WonderScrollPanel();
-        int cw = Math.Max(480, contentWidth);
-        int innerW = cw - 36;
-        int halfW = (innerW - 12) / 2;
+        return WidgetSettingsRenderer.Render(BuildSettingsSchema, contentWidth);
+    }
 
-        void RebuildCards(bool preserveScroll = false)
+    private WidgetSettingsSchema BuildSettingsSchema()
+    {
+        // Always treat Game Mode as active when the module itself is enabled in the Host
+        if (!_cfg.Enabled) { _cfg.Enabled = true; SaveConfig(); }
+
+        string detectMode = (_cfg.DetectDirect3DFullscreen, _cfg.DetectBorderlessFullscreen) switch
         {
-            var cards = new List<Control>();
+            (true, true)   => "Both",
+            (true, false)  => "Exclusive",
+            (false, true)  => "Borderless",
+            _              => "Both"
+        };
 
-            // Header
-            var hdr = new Panel { Size = new Size(cw, 66), BackColor = Color.Transparent };
-            hdr.Controls.Add(new Label
-            {
-                Text = "Game Mode",
-                Location = new Point(2, 0),
-                AutoSize = true,
-                ForeColor = WonderTheme.TextMain,
-                BackColor = Color.Transparent,
-                Font = WonderTheme.FontTitle
-            });
-            hdr.Controls.Add(new Label
-            {
-                Text = "Automatically pause selected widgets while gaming or running fullscreen apps",
-                Location = new Point(4, 34),
-                AutoSize = true,
-                ForeColor = WonderTheme.TextMuted,
-                BackColor = Color.Transparent,
-                Font = WonderTheme.FontSmall
-            });
-            var btnReset = new WonderButton("Reset Defaults", 124, 32) { Location = new Point(cw - 124, 6) };
-            btnReset.Click += (_, _) => { ResetDefaults(); RebuildCards(preserveScroll: true); };
-            hdr.Controls.Add(btnReset);
-            cards.Add(hdr);
+        string selectedGame = _cfg.GameApps.Count > 0 ? _cfg.GameApps[0] : "(Auto fullscreen only)";
+        string selectedNonGame = _cfg.NonGameApps.Count > 0 ? _cfg.NonGameApps[0] : "(None)";
 
-            // Card 1: Detection & Status
-            int detH = _cfg.Enabled ? 132 : 94;
-            var cDet = new WonderCard("Detection & Status", cw, detH);
+        return new WidgetSettingsSchema
+        {
+            Title = Name,
+            Version = Version,
+            Description = Description,
+            InitialStatusText = $"STATUS: {_statusText.ToUpperInvariant()}",
+            BindStatusUpdater = cb => _statusUiCallback = cb == null ? null : (status, _) => cb($"STATUS: {status.ToUpperInvariant()}"),
+            OnResetDefaults = ResetDefaults,
 
-            var tMaster = new WonderToggle("Pause While Gaming / Fullscreen", _cfg.Enabled, 300) { Location = new Point(18, 50) };
-            tMaster.Toggled += v =>
-            {
-                _cfg.Enabled = v;
-                SaveConfig();
-                EvaluateForegroundApp(forceApply: true);
-                RebuildCards(preserveScroll: true);
-            };
-
-            var lblState = new Label
-            {
-                Text = $"●  {_statusText}",
-                Location = new Point(326, 54),
-                Size = new Size(cw - 344, 22),
-                TextAlign = ContentAlignment.MiddleRight,
-                ForeColor = _isPaused ? WonderTheme.Danger : WonderTheme.Brand400,
-                BackColor = Color.Transparent,
-                Font = WonderTheme.FontSmall
-            };
-            _statusUiCallback = (status, paused) =>
-            {
-                if (lblState.IsDisposed || !lblState.IsHandleCreated) return;
-                try
-                {
-                    lblState.BeginInvoke(() =>
+            Behavior =
+            [
+                new SegmentedItem("Fullscreen Detection", ["Exclusive", "Borderless", "Both"], detectMode,
+                    v =>
                     {
-                        if (lblState.IsDisposed) return;
-                        lblState.Text = $"●  {status}";
-                        lblState.ForeColor = paused ? WonderTheme.Danger : WonderTheme.Brand400;
-                    });
-                }
-                catch { }
-            };
-            cDet.Controls.AddRange([tMaster, lblState]);
-
-            if (_cfg.Enabled)
-            {
-                var tD3d = new WonderToggle("Fullscreen Games", _cfg.DetectDirect3DFullscreen, halfW) { Location = new Point(18, 88) };
-                tD3d.Toggled += v => { _cfg.DetectDirect3DFullscreen = v; SaveConfig(); EvaluateForegroundApp(forceApply: true); };
-
-                var tBorderless = new WonderToggle("Borderless Fullscreen", _cfg.DetectBorderlessFullscreen, halfW) { Location = new Point(18 + halfW + 12, 88) };
-                tBorderless.Toggled += v => { _cfg.DetectBorderlessFullscreen = v; SaveConfig(); EvaluateForegroundApp(forceApply: true); };
-
-                cDet.Controls.AddRange([tD3d, tBorderless]);
-            }
-            cards.Add(cDet);
-
-            if (_cfg.Enabled)
-            {
-                // Card 2: Widgets to Pause
-                var otherAddons = (_host?.GetInstalledAddons() ?? [])
-                    .Where(a => !a.Id.Equals(Id, StringComparison.OrdinalIgnoreCase))
-                    .ToList();
-
-                int rows = Math.Max(1, (otherAddons.Count + 1) / 2);
-                int wCardH = 82 + rows * 36;
-                var cWidgets = new WonderCard("Widgets to Pause", cw, wCardH);
-                cWidgets.Controls.Add(new Label
-                {
-                    Text = "Choose which widgets automatically pause when a game or fullscreen app is active:",
-                    Location = new Point(18, 48),
-                    AutoSize = true,
-                    ForeColor = WonderTheme.TextMuted,
-                    BackColor = Color.Transparent,
-                    Font = WonderTheme.FontSmall
-                });
-
-                int wy = 74;
-                for (int i = 0; i < otherAddons.Count; i++)
-                {
-                    var (aId, aName, _) = otherAddons[i];
-                    bool pauseThis = !_cfg.KeepRunningAddonIds.Any(x => x.Equals(aId, StringComparison.OrdinalIgnoreCase));
-                    int col = i % 2;
-                    int row = i / 2;
-                    var tog = new WonderToggle(aName, pauseThis, halfW)
-                    {
-                        Location = new Point(18 + col * (halfW + 12), wy + row * 36)
-                    };
-                    tog.Toggled += v =>
-                    {
-                        _cfg.KeepRunningAddonIds.RemoveAll(x => x.Equals(aId, StringComparison.OrdinalIgnoreCase));
-                        if (!v) _cfg.KeepRunningAddonIds.Add(aId);
+                        _cfg.DetectDirect3DFullscreen = v is "Exclusive" or "Both";
+                        _cfg.DetectBorderlessFullscreen = v is "Borderless" or "Both";
                         SaveConfig();
                         EvaluateForegroundApp(forceApply: true);
-                    };
-                    cWidgets.Controls.Add(tog);
-                }
-                cards.Add(cWidgets);
+                    },
+                    Span: SettingSpan.Full),
+                new InfoNoteItem("Per-widget pause behavior is configured locally inside each widget's own Behavior settings.")
+            ],
 
-                // Card 3: App Rules
-                var cRules = new WonderCard("App Rules", cw, 194);
-
-                cRules.Controls.Add(new Label
-                {
-                    Text = "Treat as Game (always pause when focused, even windowed):",
-                    Location = new Point(18, 50),
-                    AutoSize = true,
-                    ForeColor = WonderTheme.TextMuted,
-                    BackColor = Color.Transparent,
-                    Font = WonderTheme.FontSmall
-                });
-                string[] gameItems = _cfg.GameApps.Count > 0 ? [.. _cfg.GameApps] : ["(Auto fullscreen only)"];
-                var ddGames = new WonderDropdown(gameItems, gameItems[0], innerW - 224, 32) { Location = new Point(18, 72) };
-
-                cRules.Controls.Add(new Label
-                {
-                    Text = "Ignore / Never Pause (keep widgets running even when fullscreen):",
-                    Location = new Point(18, 118),
-                    AutoSize = true,
-                    ForeColor = WonderTheme.TextMuted,
-                    BackColor = Color.Transparent,
-                    Font = WonderTheme.FontSmall
-                });
-                string[] nonGameItems = _cfg.NonGameApps.Count > 0 ? [.. _cfg.NonGameApps] : ["(None)"];
-                var ddNonGames = new WonderDropdown(nonGameItems, nonGameItems[0], innerW - 224, 32) { Location = new Point(18, 140) };
-
-                void RefreshDropdowns(string? selGame = null, string? selNonGame = null)
-                {
-                    string[] gArr = _cfg.GameApps.Count > 0 ? [.. _cfg.GameApps] : ["(Auto fullscreen only)"];
-                    ddGames.SetItems(gArr, selGame ?? gArr[0]);
-                    string[] ngArr = _cfg.NonGameApps.Count > 0 ? [.. _cfg.NonGameApps] : ["(None)"];
-                    ddNonGames.SetItems(ngArr, selNonGame ?? ngArr[0]);
-                }
-
-                var btnAddGame = new WonderButton("+ Add", 104, 32, primary: true) { Location = new Point(cw - 232, 72) };
-                btnAddGame.Click += (_, _) =>
-                {
-                    using var dlg = new GameAppPickerDialog("Add App to Treat as Game");
-                    if (dlg.ShowDialog(scroll.FindForm()) == DialogResult.OK && !string.IsNullOrWhiteSpace(dlg.SelectedProcess))
+            DataSource =
+            [
+                new DropdownItem("Always Treat as Game (pause even when windowed)",
+                    _cfg.GameApps.Count > 0 ? [.. _cfg.GameApps] : ["(Auto fullscreen only)"],
+                    selectedGame,
+                    v => selectedGame = v,
+                    Span: SettingSpan.Full),
+                new ActionRowItem(null,
+                [
+                    new SettingAction("+ Add Game App", () =>
                     {
-                        string proc = NormalizeProcName(dlg.SelectedProcess);
-                        if (!string.IsNullOrEmpty(proc))
+                        using var dlg = new GameAppPickerDialog("Add App to Treat as Game");
+                        if (dlg.ShowDialog() == DialogResult.OK && !string.IsNullOrWhiteSpace(dlg.SelectedProcess))
                         {
-                            _cfg.NonGameApps.RemoveAll(x => x.Equals(proc, StringComparison.OrdinalIgnoreCase));
-                            if (!_cfg.GameApps.Any(x => x.Equals(proc, StringComparison.OrdinalIgnoreCase)))
-                                _cfg.GameApps.Add(proc);
+                            string proc = NormalizeProcName(dlg.SelectedProcess);
+                            if (!string.IsNullOrEmpty(proc))
+                            {
+                                _cfg.NonGameApps.RemoveAll(x => x.Equals(proc, StringComparison.OrdinalIgnoreCase));
+                                if (!_cfg.GameApps.Any(x => x.Equals(proc, StringComparison.OrdinalIgnoreCase)))
+                                    _cfg.GameApps.Add(proc);
+                                SaveConfig();
+                                EvaluateForegroundApp(forceApply: true);
+                            }
+                        }
+                    }, Primary: true, RebuildOnClick: true),
+                    new SettingAction("Remove Selected", () =>
+                    {
+                        if (_cfg.GameApps.RemoveAll(x => x.Equals(selectedGame, StringComparison.OrdinalIgnoreCase)) > 0)
+                        {
                             SaveConfig();
                             EvaluateForegroundApp(forceApply: true);
-                            RefreshDropdowns(selGame: proc);
                         }
-                    }
-                };
-
-                var btnRemGame = new WonderButton("Remove", 100, 32, danger: true) { Location = new Point(cw - 118, 72) };
-                btnRemGame.Click += (_, _) =>
-                {
-                    if (_cfg.GameApps.RemoveAll(x => x.Equals(ddGames.SelectedItem, StringComparison.OrdinalIgnoreCase)) > 0)
+                    }, Danger: true, RebuildOnClick: true)
+                ]),
+                new DropdownItem("Never Pause (ignore even when fullscreen)",
+                    _cfg.NonGameApps.Count > 0 ? [.. _cfg.NonGameApps] : ["(None)"],
+                    selectedNonGame,
+                    v => selectedNonGame = v,
+                    Span: SettingSpan.Full),
+                new ActionRowItem(null,
+                [
+                    new SettingAction("+ Add Ignored App", () =>
                     {
-                        SaveConfig();
-                        EvaluateForegroundApp(forceApply: true);
-                        RefreshDropdowns();
-                    }
-                };
-
-                var btnAddNonGame = new WonderButton("+ Add", 104, 32, primary: true) { Location = new Point(cw - 232, 140) };
-                btnAddNonGame.Click += (_, _) =>
-                {
-                    using var dlg = new GameAppPickerDialog("Add App to Never Pause");
-                    if (dlg.ShowDialog(scroll.FindForm()) == DialogResult.OK && !string.IsNullOrWhiteSpace(dlg.SelectedProcess))
-                    {
-                        string proc = NormalizeProcName(dlg.SelectedProcess);
-                        if (!string.IsNullOrEmpty(proc))
+                        using var dlg = new GameAppPickerDialog("Add App to Never Pause");
+                        if (dlg.ShowDialog() == DialogResult.OK && !string.IsNullOrWhiteSpace(dlg.SelectedProcess))
                         {
-                            _cfg.GameApps.RemoveAll(x => x.Equals(proc, StringComparison.OrdinalIgnoreCase));
-                            if (!_cfg.NonGameApps.Any(x => x.Equals(proc, StringComparison.OrdinalIgnoreCase)))
-                                _cfg.NonGameApps.Add(proc);
+                            string proc = NormalizeProcName(dlg.SelectedProcess);
+                            if (!string.IsNullOrEmpty(proc))
+                            {
+                                _cfg.GameApps.RemoveAll(x => x.Equals(proc, StringComparison.OrdinalIgnoreCase));
+                                if (!_cfg.NonGameApps.Any(x => x.Equals(proc, StringComparison.OrdinalIgnoreCase)))
+                                    _cfg.NonGameApps.Add(proc);
+                                SaveConfig();
+                                EvaluateForegroundApp(forceApply: true);
+                            }
+                        }
+                    }, Primary: true, RebuildOnClick: true),
+                    new SettingAction("Remove Selected", () =>
+                    {
+                        if (_cfg.NonGameApps.RemoveAll(x => x.Equals(selectedNonGame, StringComparison.OrdinalIgnoreCase)) > 0)
+                        {
                             SaveConfig();
                             EvaluateForegroundApp(forceApply: true);
-                            RefreshDropdowns(selNonGame: proc);
                         }
-                    }
-                };
-
-                var btnRemNonGame = new WonderButton("Remove", 100, 32, danger: true) { Location = new Point(cw - 118, 140) };
-                btnRemNonGame.Click += (_, _) =>
-                {
-                    if (_cfg.NonGameApps.RemoveAll(x => x.Equals(ddNonGames.SelectedItem, StringComparison.OrdinalIgnoreCase)) > 0)
-                    {
-                        SaveConfig();
-                        EvaluateForegroundApp(forceApply: true);
-                        RefreshDropdowns();
-                    }
-                };
-
-                cRules.Controls.AddRange([ddGames, btnAddGame, btnRemGame, ddNonGames, btnAddNonGame, btnRemNonGame]);
-                cards.Add(cRules);
-            }
-
-            scroll.SetContent(cards, gap: 14, preserveScroll: preserveScroll);
-        }
-
-        RebuildCards();
-        scroll.Disposed += (_, _) => _statusUiCallback = null;
-        return scroll;
+                    }, Danger: true, RebuildOnClick: true)
+                ])
+            ]
+        };
     }
 
     private static string NormalizeProcName(string raw)

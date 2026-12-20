@@ -19,6 +19,7 @@ public interface IWidgetAddon : IDisposable
     string IconGlyph { get; }
     bool EnabledByDefault { get; }
     bool IsRunning { get; }
+    bool PauseInGameMode => true;
 
     void Initialize(IWidgetHost host);
     void Start();

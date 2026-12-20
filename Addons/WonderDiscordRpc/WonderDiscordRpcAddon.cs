@@ -458,11 +458,6 @@ public sealed class WonderDiscordRpcAddon : IWidgetAddon
     // =========================================================================
     public Control CreateSettingsView(int contentWidth)
     {
-        var scroll = new WonderScrollPanel();
-        int cw = Math.Max(520, contentWidth);
-        int innerW = cw - 36;
-        int halfW = (innerW - 12) / 2;
-
         List<string> GetAllProfileNames()
         {
             var names = new List<string>(StarterTemplates.Keys);
@@ -503,298 +498,150 @@ public sealed class WonderDiscordRpcAddon : IWidgetAddon
             SaveConfig();
         }
 
-        void RebuildCards(bool preserveScroll = false)
+        return WidgetSettingsRenderer.Render(() =>
         {
-            var cards = new List<Control>();
+            if (!_cfg.Enabled) { _cfg.Enabled = true; SaveConfig(); SchedulePush(immediate: true); }
+
             var p = _cfg.Active;
             RequestPreviewImageLoad(p.LargeImage, isLarge: true);
             RequestPreviewImageLoad(p.SmallImage, isLarge: false);
 
-            // Header
-            var hdr = new Panel { Size = new Size(cw, 66), BackColor = Color.Transparent };
-            hdr.Controls.Add(new Label
-            {
-                Text = "Discord RPC",
-                Location = new Point(2, 0),
-                AutoSize = true,
-                ForeColor = WonderTheme.TextMain,
-                BackColor = Color.Transparent,
-                Font = WonderTheme.FontTitle
-            });
-            hdr.Controls.Add(new Label
-            {
-                Text = "Customize every detail of your Discord Rich Presence status in real time",
-                Location = new Point(4, 34),
-                AutoSize = true,
-                ForeColor = WonderTheme.TextMuted,
-                BackColor = Color.Transparent,
-                Font = WonderTheme.FontSmall
-            });
-            var btnReset = new WonderButton("Reset Defaults", 124, 32) { Location = new Point(cw - 124, 6) };
-            btnReset.Click += (_, _) => { ResetDefaults(); RebuildCards(preserveScroll: true); };
-            hdr.Controls.Add(btnReset);
-            cards.Add(hdr);
-
-            // Card 1: Live Discord Profile Preview
-            var previewCard = new WonderCard("Live Discord Preview", cw, 198);
-            var previewPanel = new DoubleBufferedPanel
-            {
-                Location = new Point(18, 46),
-                Size = new Size(innerW, 136),
-                BackColor = Color.Transparent
-            };
-            previewPanel.Paint += (_, e) => PaintDiscordPreview(e.Graphics, previewPanel.ClientRectangle);
-            _previewRedrawCallback = () =>
-            {
-                if (previewPanel.IsDisposed || !previewPanel.IsHandleCreated) return;
-                try { previewPanel.BeginInvoke(() => { if (!previewPanel.IsDisposed) previewPanel.Invalidate(); }); }
-                catch { }
-            };
-            previewCard.Controls.Add(previewPanel);
-            cards.Add(previewCard);
-
-            // Card 2: Connection & Profiles
-            var cConn = new WonderCard("Connection & Profiles", cw, 224);
-
-            var tEnabled = new WonderToggle("Enable Custom Presence", _cfg.Enabled, 230) { Location = new Point(18, 48) };
-            tEnabled.Toggled += v =>
-            {
-                _cfg.Enabled = v;
-                SaveConfig();
-                SchedulePush(immediate: true);
-            };
-
-            var lblStatus = new Label
-            {
-                Text = $"●  {_ipc.StatusMessage}",
-                Location = new Point(256, 52),
-                Size = new Size(cw - 378, 22),
-                TextAlign = ContentAlignment.MiddleRight,
-                ForeColor = _ipc.IsConnected ? WonderTheme.Brand400 : WonderTheme.TextMuted,
-                BackColor = Color.Transparent,
-                Font = WonderTheme.FontSmall
-            };
-            _statusUiCallback = (connected, msg) =>
-            {
-                if (lblStatus.IsDisposed || !lblStatus.IsHandleCreated) return;
-                try
-                {
-                    lblStatus.BeginInvoke(() =>
-                    {
-                        if (lblStatus.IsDisposed) return;
-                        lblStatus.Text = $"●  {msg}";
-                        lblStatus.ForeColor = connected ? WonderTheme.Brand400 : (msg.StartsWith("Discord error") ? WonderTheme.Danger : WonderTheme.TextMuted);
-                    });
-                }
-                catch { }
-            };
-
-            var btnReconnect = new WonderButton("Reconnect", 96, 30) { Location = new Point(cw - 114, 46) };
-            btnReconnect.Click += (_, _) =>
-            {
-                _lastAppliedClientId = "";
-                _lastReconnectAttemptTick = 0;
-                SchedulePush(immediate: true);
-            };
-            cConn.Controls.AddRange([tEnabled, lblStatus, btnReconnect]);
-
-            // Application ID + Dev Portal link
-            cConn.Controls.Add(MakeFieldLabel("Discord Application ID (your app's name appears as the status title)", 18, 86));
-            var tbClientId = MakeDarkTextBox(p.ClientId, innerW - 186, v =>
-            {
-                p.ClientId = v.Trim();
-                SaveConfig();
-                SchedulePush();
-            });
-            tbClientId.Location = new Point(18, 106);
-
-            var btnPortal = new WonderButton("Discord Dev Portal ↗", 174, 32) { Location = new Point(cw - 192, 106) };
-            btnPortal.Click += (_, _) =>
-            {
-                try { Process.Start(new ProcessStartInfo("https://discord.com/developers/applications") { UseShellExecute = true }); }
-                catch { }
-            };
-            cConn.Controls.AddRange([tbClientId, btnPortal]);
-
-            // Profiles row
-            cConn.Controls.Add(MakeFieldLabel("Saved Profile / Template", 18, 148));
             var profileNames = GetAllProfileNames();
             string selProf = profileNames.Contains(_cfg.ActiveProfileName, StringComparer.OrdinalIgnoreCase)
                 ? _cfg.ActiveProfileName : profileNames[0];
-            var ddProf = new WonderDropdown([.. profileNames], selProf, innerW - 310, 32) { Location = new Point(18, 168) };
-            ddProf.SelectionChanged += name =>
+
+            var behavior = new List<SettingItem>
             {
-                LoadProfileByName(name);
-                RebuildCards(preserveScroll: true);
+                new DropdownItem("Timestamp Mode", ["None", "Session Elapsed", "Local Clock", "Custom Elapsed", "Countdown"], p.TimestampMode,
+                    v =>
+                    {
+                        p.TimestampMode = v;
+                        ResetTimerAnchor();
+                        SaveConfig();
+                        SchedulePush(immediate: true);
+                    },
+                    Span: SettingSpan.Half, RebuildOnChange: true),
+                new ActionRowItem("Timer Control",
+                [
+                    new SettingAction("Reset Timer", () => { ResetTimerAnchor(); SchedulePush(immediate: true); })
+                ], Span: SettingSpan.Half)
             };
 
-            var btnSaveProf = new WonderButton("Save", 86, 32, primary: true) { Location = new Point(cw - 306, 168) };
-            btnSaveProf.Click += (_, _) =>
+            if (p.TimestampMode is "Custom Elapsed" or "Countdown")
             {
-                SaveCurrentProfileAs(string.IsNullOrWhiteSpace(_cfg.ActiveProfileName) ? "Custom Status" : _cfg.ActiveProfileName);
-                ddProf.SetItems([.. GetAllProfileNames()], _cfg.ActiveProfileName);
-            };
+                string label = p.TimestampMode == "Countdown" ? "Countdown Duration" : "Started Ago";
+                behavior.Add(new SliderItem(label, p.TimestampMode == "Countdown" ? 1 : 0, 720, p.CustomMinutes, " min", 0,
+                    v => { p.CustomMinutes = (int)v; ResetTimerAnchor(); SchedulePush(); },
+                    _ => SaveConfig(),
+                    Span: SettingSpan.Full));
+            }
 
-            var btnSaveAs = new WonderButton("Save As", 92, 32) { Location = new Point(cw - 212, 168) };
-            btnSaveAs.Click += (_, _) =>
-            {
-                using var dlg = new RpcProfileNameDialog("Save Status Profile As", _cfg.ActiveProfileName);
-                if (dlg.ShowDialog(scroll.FindForm()) == DialogResult.OK && !string.IsNullOrWhiteSpace(dlg.EnteredName))
-                {
-                    SaveCurrentProfileAs(dlg.EnteredName);
-                    ddProf.SetItems([.. GetAllProfileNames()], _cfg.ActiveProfileName);
-                }
-            };
-
-            var btnDelProf = new WonderButton("Delete", 94, 32, danger: true) { Location = new Point(cw - 112, 168) };
-            btnDelProf.Click += (_, _) =>
-            {
-                if (_cfg.SavedProfiles.RemoveAll(x => x.Name.Equals(_cfg.ActiveProfileName, StringComparison.OrdinalIgnoreCase)) > 0)
-                {
-                    SaveConfig();
-                    LoadProfileByName("Custom Status");
-                    RebuildCards(preserveScroll: true);
-                }
-            };
-            cConn.Controls.AddRange([ddProf, btnSaveProf, btnSaveAs, btnDelProf]);
-            cards.Add(cConn);
-
-            // Card 3: Activity, Text & Party
-            int txtH = p.ShowParty ? 372 : 310;
-            var cText = new WonderCard("Activity, Text & Party", cw, txtH);
-
-            cText.Controls.Add(MakeFieldLabel("Activity Type", 18, 48));
-            var pType = new WonderPillSelector(["Playing", "Listening", "Watching", "Competing"], p.ActivityType, innerW, 32) { Location = new Point(18, 68) };
-            pType.SelectionChanged += v => { p.ActivityType = v; SaveConfig(); SchedulePush(); };
-            cText.Controls.Add(pType);
-
-            cText.Controls.Add(MakeFieldLabel("Details (Line 1 — supports {time}, {date}, {day})", 18, 110));
-            cText.Controls.Add(MakeFieldLabel("State (Line 2)", 18 + halfW + 12, 110));
-            var tbDetails = MakeDarkTextBox(p.Details, halfW, v => { p.Details = v; SaveConfig(); SchedulePush(); });
-            tbDetails.Location = new Point(18, 130);
-            var tbState = MakeDarkTextBox(p.State, halfW, v => { p.State = v; SaveConfig(); SchedulePush(); });
-            tbState.Location = new Point(18 + halfW + 12, 130);
-            cText.Controls.AddRange([tbDetails, tbState]);
-
-            cText.Controls.Add(MakeFieldLabel("Activity Title", 18, 172));
-            cText.Controls.Add(MakeFieldLabel("Member List Display", 18 + halfW + 12, 172));
-            var tbAppName = MakeDarkTextBox(p.PreviewAppName, halfW, v => { p.PreviewAppName = v; SaveConfig(); SchedulePush(); });
-            tbAppName.Location = new Point(18, 192);
-
-            var pDisp = new WonderPillSelector(["App Name", "Details", "State"], string.IsNullOrWhiteSpace(p.StatusDisplay) ? "App Name" : p.StatusDisplay, halfW, 32)
-            {
-                Location = new Point(18 + halfW + 12, 192)
-            };
-            pDisp.SelectionChanged += v => { p.StatusDisplay = v; SaveConfig(); SchedulePush(); };
-            cText.Controls.AddRange([tbAppName, pDisp]);
-
-            var tParty = new WonderToggle("Show Party Size  (e.g. 1 of 4)", p.ShowParty, halfW) { Location = new Point(18, 240) };
-            tParty.Toggled += v => { p.ShowParty = v; SaveConfig(); SchedulePush(); RebuildCards(preserveScroll: true); };
-            cText.Controls.Add(tParty);
+            behavior.Add(new ToggleItem("Show Party Size (e.g. 1 of 4)", p.ShowParty,
+                v => { p.ShowParty = v; SaveConfig(); SchedulePush(); },
+                Span: SettingSpan.Full, RebuildOnChange: true));
 
             if (p.ShowParty)
             {
-                var sCur = new WonderSlider("Party Current", 1, 99, p.PartyCurrent, "", 0, halfW) { Location = new Point(18, 286) };
-                sCur.ValueChanged += v => { p.PartyCurrent = (int)v; if (p.PartyCurrent > p.PartyMax) p.PartyMax = p.PartyCurrent; SchedulePush(); };
-                sCur.ValueCommitted += _ => SaveConfig();
-
-                var sMax = new WonderSlider("Party Max", 1, 99, p.PartyMax, "", 0, halfW) { Location = new Point(18 + halfW + 12, 286) };
-                sMax.ValueChanged += v => { p.PartyMax = (int)v; if (p.PartyCurrent > p.PartyMax) p.PartyCurrent = p.PartyMax; SchedulePush(); };
-                sMax.ValueCommitted += _ => SaveConfig();
-
-                cText.Controls.AddRange([sCur, sMax]);
+                behavior.Add(new StepperItem("Party Current", 1, 99, p.PartyCurrent, 1, "",
+                    v => { p.PartyCurrent = v; if (p.PartyCurrent > p.PartyMax) p.PartyMax = p.PartyCurrent; SaveConfig(); SchedulePush(); },
+                    Span: SettingSpan.Half));
+                behavior.Add(new StepperItem("Party Max", 1, 99, p.PartyMax, 1, "",
+                    v => { p.PartyMax = v; if (p.PartyCurrent > p.PartyMax) p.PartyCurrent = p.PartyMax; SaveConfig(); SchedulePush(); },
+                    Span: SettingSpan.Half));
             }
-            cards.Add(cText);
 
-            // Card 4: Timestamps
-            bool showMinutes = p.TimestampMode is "Custom Elapsed" or "Countdown";
-            int tsH = showMinutes ? 168 : 112;
-            var cTs = new WonderCard("Timestamps", cw, tsH);
-
-            cTs.Controls.Add(MakeFieldLabel("Timestamp Mode", 18, 48));
-            var pTs = new WonderPillSelector(["None", "Session Elapsed", "Local Clock", "Custom Elapsed", "Countdown"], p.TimestampMode, innerW - 116, 32)
+            behavior.Add(new ToggleItem("Button 1", p.Button1Enabled,
+                v => { p.Button1Enabled = v; SaveConfig(); SchedulePush(); },
+                Span: SettingSpan.Full, RebuildOnChange: true));
+            if (p.Button1Enabled)
             {
-                Location = new Point(18, 68)
-            };
-            pTs.SelectionChanged += v =>
-            {
-                p.TimestampMode = v;
-                ResetTimerAnchor();
-                SaveConfig();
-                SchedulePush(immediate: true);
-                RebuildCards(preserveScroll: true);
-            };
-            var btnResetTs = new WonderButton("Reset Timer", 106, 32) { Location = new Point(cw - 124, 68) };
-            btnResetTs.Click += (_, _) => { ResetTimerAnchor(); SchedulePush(immediate: true); };
-            cTs.Controls.AddRange([pTs, btnResetTs]);
-
-            if (showMinutes)
-            {
-                string label = p.TimestampMode == "Countdown" ? "Countdown Duration" : "Started Ago";
-                var sMins = new WonderSlider(label, p.TimestampMode == "Countdown" ? 1 : 0, 720, p.CustomMinutes, " min", 0, innerW)
-                {
-                    Location = new Point(18, 108)
-                };
-                sMins.ValueChanged += v => { p.CustomMinutes = (int)v; ResetTimerAnchor(); SchedulePush(); };
-                sMins.ValueCommitted += _ => SaveConfig();
-                cTs.Controls.Add(sMins);
+                behavior.Add(new TextItem("Button 1 Label", p.Button1Label, v => { p.Button1Label = v; SaveConfig(); SchedulePush(); }, Span: SettingSpan.Half));
+                behavior.Add(new TextItem("Button 1 URL (https://...)", p.Button1Url, v => { p.Button1Url = v.Trim(); SaveConfig(); SchedulePush(); }, Mono: true, Span: SettingSpan.Half));
             }
-            cards.Add(cTs);
 
-            // Card 5: Images & Tooltips
-            var cImg = new WonderCard("Images & Tooltips", cw, 194);
-            cImg.Controls.Add(MakeFieldLabel("Large Image (URL or asset key)", 18, 48));
-            cImg.Controls.Add(MakeFieldLabel("Large Image Hover Tooltip", 18 + halfW + 12, 48));
-            var tbLImg = MakeDarkTextBox(p.LargeImage, halfW, v => { p.LargeImage = v.Trim(); RequestPreviewImageLoad(p.LargeImage, true); SaveConfig(); SchedulePush(); });
-            tbLImg.Location = new Point(18, 68);
-            var tbLTxt = MakeDarkTextBox(p.LargeText, halfW, v => { p.LargeText = v; SaveConfig(); SchedulePush(); });
-            tbLTxt.Location = new Point(18 + halfW + 12, 68);
+            behavior.Add(new ToggleItem("Button 2", p.Button2Enabled,
+                v => { p.Button2Enabled = v; SaveConfig(); SchedulePush(); },
+                Span: SettingSpan.Full, RebuildOnChange: true));
+            if (p.Button2Enabled)
+            {
+                behavior.Add(new TextItem("Button 2 Label", p.Button2Label, v => { p.Button2Label = v; SaveConfig(); SchedulePush(); }, Span: SettingSpan.Half));
+                behavior.Add(new TextItem("Button 2 URL (https://...)", p.Button2Url, v => { p.Button2Url = v.Trim(); SaveConfig(); SchedulePush(); }, Mono: true, Span: SettingSpan.Half));
+            }
 
-            cImg.Controls.Add(MakeFieldLabel("Small Badge Image (URL or asset key)", 18, 114));
-            cImg.Controls.Add(MakeFieldLabel("Small Badge Hover Tooltip", 18 + halfW + 12, 114));
-            var tbSImg = MakeDarkTextBox(p.SmallImage, halfW, v => { p.SmallImage = v.Trim(); RequestPreviewImageLoad(p.SmallImage, false); SaveConfig(); SchedulePush(); });
-            tbSImg.Location = new Point(18, 134);
-            var tbSTxt = MakeDarkTextBox(p.SmallText, halfW, v => { p.SmallText = v; SaveConfig(); SchedulePush(); });
-            tbSTxt.Location = new Point(18 + halfW + 12, 134);
+            return new WidgetSettingsSchema
+            {
+                Title = Name,
+                Version = Version,
+                Description = "Customize your Discord Rich Presence status with live profile preview.",
+                InitialStatusText = $"STATUS: {_ipc.StatusMessage.ToUpperInvariant()}",
+                BindStatusUpdater = cb => _statusUiCallback = cb == null ? null : (_, msg) => cb($"STATUS: {msg.ToUpperInvariant()}"),
+                OnResetDefaults = ResetDefaults,
 
-            cImg.Controls.AddRange([tbLImg, tbLTxt, tbSImg, tbSTxt]);
-            cards.Add(cImg);
+                Appearance =
+                [
+                    new CustomSlotItem("Live Discord Preview", w =>
+                    {
+                        var previewPanel = new DoubleBufferedPanel { Size = new Size(w, 136), BackColor = Color.Transparent };
+                        previewPanel.Paint += (_, e) => PaintDiscordPreview(e.Graphics, previewPanel.ClientRectangle);
+                        _previewRedrawCallback = () =>
+                        {
+                            if (previewPanel.IsDisposed || !previewPanel.IsHandleCreated) return;
+                            try { previewPanel.BeginInvoke(() => { if (!previewPanel.IsDisposed) previewPanel.Invalidate(); }); }
+                            catch { }
+                        };
+                        previewPanel.Disposed += (_, _) => _previewRedrawCallback = null;
+                        return previewPanel;
+                    }),
+                    new SegmentedItem("Activity Type", ["Playing", "Listening", "Watching", "Competing"], p.ActivityType,
+                        v => { p.ActivityType = v; SaveConfig(); SchedulePush(); },
+                        Span: SettingSpan.Full),
+                    new TextItem("Details (supports {time}, {date}, {day})", p.Details, v => { p.Details = v; SaveConfig(); SchedulePush(); }, Span: SettingSpan.Half),
+                    new TextItem("State (Line 2)", p.State, v => { p.State = v; SaveConfig(); SchedulePush(); }, Span: SettingSpan.Half),
+                    new TextItem("Activity Title", p.PreviewAppName, v => { p.PreviewAppName = v; SaveConfig(); SchedulePush(); }, Span: SettingSpan.Half),
+                    new SegmentedItem("Member List Display", ["App Name", "Details", "State"],
+                        string.IsNullOrWhiteSpace(p.StatusDisplay) ? "App Name" : p.StatusDisplay,
+                        v => { p.StatusDisplay = v; SaveConfig(); SchedulePush(); },
+                        Span: SettingSpan.Half),
+                    new TextItem("Large Image (URL or asset key)", p.LargeImage, v => { p.LargeImage = v.Trim(); RequestPreviewImageLoad(p.LargeImage, true); SaveConfig(); SchedulePush(); }, Span: SettingSpan.Half),
+                    new TextItem("Large Image Tooltip", p.LargeText, v => { p.LargeText = v; SaveConfig(); SchedulePush(); }, Span: SettingSpan.Half),
+                    new TextItem("Small Badge Image", p.SmallImage, v => { p.SmallImage = v.Trim(); RequestPreviewImageLoad(p.SmallImage, false); SaveConfig(); SchedulePush(); }, Span: SettingSpan.Half),
+                    new TextItem("Small Badge Tooltip", p.SmallText, v => { p.SmallText = v; SaveConfig(); SchedulePush(); }, Span: SettingSpan.Half)
+                ],
 
-            // Card 6: Clickable Profile Buttons (up to 2)
-            var cBtn = new WonderCard("Profile Buttons (up to 2)", cw, 224);
+                Behavior = behavior,
 
-            var tB1 = new WonderToggle("Button 1", p.Button1Enabled, 112) { Location = new Point(18, 52) };
-            tB1.Toggled += v => { p.Button1Enabled = v; SaveConfig(); SchedulePush(); };
-            cBtn.Controls.Add(MakeFieldLabel("Label (max 32 chars)", 138, 48));
-            cBtn.Controls.Add(MakeFieldLabel("URL (https://...)", 138 + (innerW - 132) / 2 + 12, 48));
-            int bFieldW = (innerW - 132) / 2;
-            var tbB1Lbl = MakeDarkTextBox(p.Button1Label, bFieldW, v => { p.Button1Label = v; SaveConfig(); SchedulePush(); });
-            tbB1Lbl.Location = new Point(138, 68);
-            var tbB1Url = MakeDarkTextBox(p.Button1Url, bFieldW, v => { p.Button1Url = v.Trim(); SaveConfig(); SchedulePush(); });
-            tbB1Url.Location = new Point(138 + bFieldW + 12, 68);
-
-            var tB2 = new WonderToggle("Button 2", p.Button2Enabled, 112) { Location = new Point(18, 130) };
-            tB2.Toggled += v => { p.Button2Enabled = v; SaveConfig(); SchedulePush(); };
-            cBtn.Controls.Add(MakeFieldLabel("Label (max 32 chars)", 138, 126));
-            cBtn.Controls.Add(MakeFieldLabel("URL (https://...)", 138 + bFieldW + 12, 126));
-            var tbB2Lbl = MakeDarkTextBox(p.Button2Label, bFieldW, v => { p.Button2Label = v; SaveConfig(); SchedulePush(); });
-            tbB2Lbl.Location = new Point(138, 146);
-            var tbB2Url = MakeDarkTextBox(p.Button2Url, bFieldW, v => { p.Button2Url = v.Trim(); SaveConfig(); SchedulePush(); });
-            tbB2Url.Location = new Point(138 + bFieldW + 12, 146);
-
-            cBtn.Controls.AddRange([tB1, tbB1Lbl, tbB1Url, tB2, tbB2Lbl, tbB2Url]);
-            cards.Add(cBtn);
-
-            scroll.SetContent(cards, gap: 12, preserveScroll: preserveScroll);
-        }
-
-        RebuildCards();
-        scroll.Disposed += (_, _) =>
-        {
-            _statusUiCallback = null;
-            _previewRedrawCallback = null;
-        };
-        return scroll;
+                DataSource =
+                [
+                    new TextItem("Discord Application ID", p.ClientId, v => { p.ClientId = v.Trim(); SaveConfig(); SchedulePush(); }, Mono: true, Span: SettingSpan.Half),
+                    new ActionRowItem("Connection",
+                    [
+                        new SettingAction("Reconnect", () => { _lastAppliedClientId = ""; _lastReconnectAttemptTick = 0; SchedulePush(immediate: true); }, Primary: true),
+                        new SettingAction("Dev Portal", () => { try { Process.Start(new ProcessStartInfo("https://discord.com/developers/applications") { UseShellExecute = true }); } catch { } })
+                    ], Span: SettingSpan.Half),
+                    new DropdownItem("Saved Profile / Template", [.. profileNames], selProf,
+                        name => LoadProfileByName(name),
+                        Span: SettingSpan.Full, RebuildOnChange: true),
+                    new ActionRowItem(null,
+                    [
+                        new SettingAction("Save", () => SaveCurrentProfileAs(string.IsNullOrWhiteSpace(_cfg.ActiveProfileName) ? "Custom Status" : _cfg.ActiveProfileName), Primary: true, RebuildOnClick: true),
+                        new SettingAction("Save As", () =>
+                        {
+                            using var dlg = new RpcProfileNameDialog("Save Status Profile As", _cfg.ActiveProfileName);
+                            if (dlg.ShowDialog() == DialogResult.OK && !string.IsNullOrWhiteSpace(dlg.EnteredName))
+                                SaveCurrentProfileAs(dlg.EnteredName);
+                        }, RebuildOnClick: true),
+                        new SettingAction("Delete", () =>
+                        {
+                            if (_cfg.SavedProfiles.RemoveAll(x => x.Name.Equals(_cfg.ActiveProfileName, StringComparison.OrdinalIgnoreCase)) > 0)
+                            {
+                                SaveConfig();
+                                LoadProfileByName("Custom Status");
+                            }
+                        }, Danger: true, RebuildOnClick: true)
+                    ])
+                ]
+            };
+        }, contentWidth);
     }
 
     private void PaintDiscordPreview(Graphics g, Rectangle bounds)

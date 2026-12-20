@@ -29,6 +29,7 @@ public sealed class WonderSpotifyConfig
     public string SourceMode { get; set; } = "All Players"; // All Players | Spotify Priority | Spotify Only
     public bool HideWhenIdle { get; set; } = true;
     public bool HideWhenPaused { get; set; } = false;
+    public bool PauseInGameMode { get; set; } = true;
 
     // 2D Composable Layout Builder (add, remove, and drag-reorder modules!)
     public string ArtPosition { get; set; } = "Left";     // Left | Right | Top | Bottom | None
@@ -115,6 +116,7 @@ public sealed class WonderSpotifyAddon : IWidgetAddon
     public string Version => "2.5";
     public string IconGlyph => "♫";
     public bool EnabledByDefault => false;
+    public bool PauseInGameMode => _cfg.PauseInGameMode;
     public bool IsRunning => _window != null && !_window.IsDisposed;
 
     private static readonly string[] AllModules = ["Badge", "Title", "Artist", "Album", "Progress", "Equalizer"];
@@ -606,9 +608,7 @@ public sealed class WonderSpotifyAddon : IWidgetAddon
 
     public void ResetDefaults()
     {
-        bool keepPopup = _cfg.TrackChangePopup;
         _cfg = BuiltInPresets["Sleek Glass"]();
-        _cfg.TrackChangePopup = keepPopup;
         _cfg.LockPosition = true;
         _cfg.HasSavedPosition = false;
         _cfg.HasSavedAnchor = false;
@@ -618,6 +618,7 @@ public sealed class WonderSpotifyAddon : IWidgetAddon
         SaveConfig();
         _reader?.SetSourceMode(_cfg.SourceMode);
         ApplyLive(save: false, keepAnchor: false);
+        _host?.NotifyAddonStateChanged(Id);
     }
 
     private Rectangle GetScreenBounds() =>
@@ -2192,6 +2193,7 @@ public sealed class WonderSpotifyAddon : IWidgetAddon
     {
         string keepLayer = _cfg.LayerMode;
         bool keepLock = _cfg.LockPosition;
+        bool keepPauseGame = _cfg.PauseInGameMode;
         string keepSource = _cfg.SourceMode;
         bool keepPopup = _cfg.TrackChangePopup;
         string keepPStyle = _cfg.PopupStyle, keepPPos = _cfg.PopupPosition, keepPAcc = _cfg.PopupAccentColor, keepPBg = _cfg.PopupBgColor;
@@ -2217,6 +2219,7 @@ public sealed class WonderSpotifyAddon : IWidgetAddon
         next.PresetName = name;
         next.LayerMode = keepLayer;
         next.LockPosition = keepLock;
+        next.PauseInGameMode = keepPauseGame;
         next.SourceMode = keepSource;
         next.TrackChangePopup = keepPopup;
         next.PopupStyle = keepPStyle;
@@ -2243,225 +2246,46 @@ public sealed class WonderSpotifyAddon : IWidgetAddon
 
     public Control CreateSettingsView(int contentWidth)
     {
-        var scroll = new WonderScrollPanel { Dock = DockStyle.Fill };
-        int cw = Math.Max(580, contentWidth);
-        const int padX = 18;
-        int innerW = cw - padX * 2;
-        const int colGap = 14;
-        int colW = (innerW - colGap * 2) / 3;
-        int colStep = colW + colGap;
+        Control? rootHost = null;
+        Action? triggerRebuild = null;
 
-        void RebuildCards(bool preserveScroll)
+        WidgetSettingsSchema BuildSchema()
         {
             _nowPlayingUiCallback = null;
+            _beatMeterUiCallback = null;
+            _posXInput = null;
+            _posYInput = null;
             LoadSharedFonts();
             string[] fonts = GetAvailableFonts();
-            var cards = new List<Control>();
 
-            // Header Info Card
-            var cInfo = new WonderCard("", cw, 92);
-            cInfo.Controls.Add(new Label
+            var appearance = new List<SettingItem>
             {
-                Text = $"{IconGlyph}  {Name}   v{Version}",
-                Location = new Point(padX, 14),
-                AutoSize = true,
-                ForeColor = WonderTheme.Brand400,
-                BackColor = Color.Transparent,
-                Font = WonderTheme.FontTitle
-            });
-            cInfo.Controls.Add(new Label
-            {
-                Text = Description,
-                Location = new Point(padX, 38),
-                Size = new Size(innerW, 46),
-                ForeColor = WonderTheme.TextMuted,
-                BackColor = Color.Transparent,
-                Font = WonderTheme.FontSmall
-            });
-            cards.Add(cInfo);
-
-            var pSection = new WonderPillSelector(["Music Player", "Audio Equalizer"], _activeSection, cw, 36);
-            pSection.SelectionChanged += v => { _activeSection = v; RebuildCards(false); };
-            cards.Add(pSection);
+                new SegmentedItem("Workspace", ["Music Player", "Audio Equalizer"], _activeSection,
+                    v => _activeSection = v, SettingSpan.Full, RebuildOnChange: true)
+            };
+            var behavior = new List<SettingItem>();
+            var dataSource = new List<SettingItem>();
 
             if (_activeSection == "Audio Equalizer")
             {
-                _eq.AppendSettingsCards(cards, cw, scroll, RebuildCards,
-                    isInLayout: () => HasModule("Equalizer"),
-                    setInLayout: enabled =>
-                    {
-                        var list = GetActiveModules().ToList();
-                        list.RemoveAll(x => x.Equals("Equalizer", StringComparison.OrdinalIgnoreCase));
-                        if (enabled) list.Add("Equalizer");
-                        _cfg.ActiveModules = [.. list];
-                        _eq.EnsureCaptureRunning(enabled);
-                        ApplyLive(save: true);
-                        RebuildCards(true);
-                    });
-                scroll.SetContent(cards, gap: 12, preserveScroll: preserveScroll);
-                return;
+                _eq.AppendSchemaItems(appearance, behavior, dataSource);
+                return new WidgetSettingsSchema
+                {
+                    Title = Name,
+                    Version = Version,
+                    Description = Description,
+                    OnResetDefaults = () => _eq.ResetDefaults(),
+                    BindRebuild = r => triggerRebuild = r,
+                    Appearance = appearance,
+                    Behavior = behavior,
+                    DataSource = dataSource
+                };
             }
 
-            // Card 1: Interactive Playback Bar + Vector Controls + Click-to-Seek
-            MediaSnapshot initSnap;
-            lock (_snapLock) { initSnap = _snap; }
-
-            var cNow = new WonderCard("Playback & Controls", cw, 134);
-            var lblTrack = new Label
-            {
-                Text = initSnap.HasSession ? $"{initSnap.Title} — {initSnap.Artist}" : "No active music player detected",
-                Location = new Point(padX, 46),
-                Size = new Size(innerW - 196, 22),
-                ForeColor = WonderTheme.TextMain,
-                BackColor = Color.Transparent,
-                Font = WonderTheme.FontSection
-            };
-            var lblSub = new Label
-            {
-                Text = initSnap.HasSession ? $"{initSnap.SourceApp}  •  {(initSnap.IsPlaying ? "Playing" : "Paused")}" : "Play music in Spotify, YouTube Music, Apple Music, or browser",
-                Location = new Point(padX, 69),
-                Size = new Size(innerW - 196, 18),
-                ForeColor = WonderTheme.Brand400,
-                BackColor = Color.Transparent,
-                Font = WonderTheme.FontSmall
-            };
-
-            var btnPrev = new MediaGlyphButton(MediaGlyph.Previous, 48, 34) { Location = new Point(cw - 196, 50) };
-            btnPrev.Click += (_, _) => _reader?.SendCommand("prev");
-            var btnPlay = new MediaGlyphButton(initSnap.IsPlaying ? MediaGlyph.Pause : MediaGlyph.Play, 58, 34, primary: true) { Location = new Point(cw - 140, 50) };
-            btnPlay.Click += (_, _) => _reader?.SendCommand("playpause");
-            var btnNext = new MediaGlyphButton(MediaGlyph.Next, 48, 34) { Location = new Point(cw - 74, 50) };
-            btnNext.Click += (_, _) => _reader?.SendCommand("next");
-
-            var seekBar = new MediaSeekBar(innerW, 20) { Location = new Point(padX, 98) };
-            var initPos = GetInterpolatedPosition(initSnap);
-            float initFrac = initSnap.Duration.TotalSeconds > 1 ? Math.Clamp((float)(initPos.TotalSeconds / initSnap.Duration.TotalSeconds), 0f, 1f) : 0f;
-            seekBar.SetState(initFrac, FormatTs(initPos), initSnap.Duration.TotalSeconds > 1 ? FormatTs(initSnap.Duration) : "--:--");
-            seekBar.SeekRequested += frac =>
-            {
-                MediaSnapshot cur;
-                lock (_snapLock) { cur = _snap; }
-                if (cur.HasSession && cur.Duration.TotalSeconds > 1)
-                    _reader?.SeekTo(TimeSpan.FromSeconds(cur.Duration.TotalSeconds * frac));
-            };
-
-            cNow.Controls.AddRange([lblTrack, lblSub, btnPrev, btnPlay, btnNext, seekBar]);
-            cards.Add(cNow);
-
-            _nowPlayingUiCallback = snap =>
-            {
-                if (scroll.IsDisposed || !scroll.IsHandleCreated) return;
-                try
-                {
-                    scroll.BeginInvoke(() =>
-                    {
-                        if (lblTrack.IsDisposed) return;
-                        lblTrack.Text = snap.HasSession ? $"{snap.Title} — {snap.Artist}" : "No active music player detected";
-                        lblSub.Text = snap.HasSession ? $"{snap.SourceApp}  •  {(snap.IsPlaying ? "Playing" : "Paused")}" : "Play music in Spotify, YouTube Music, Apple Music, or browser";
-                        btnPlay.Glyph = snap.IsPlaying ? MediaGlyph.Pause : MediaGlyph.Play;
-                        var p = GetInterpolatedPosition(snap);
-                        float fr = snap.Duration.TotalSeconds > 1 ? Math.Clamp((float)(p.TotalSeconds / snap.Duration.TotalSeconds), 0f, 1f) : 0f;
-                        seekBar.SetState(fr, FormatTs(p), snap.Duration.TotalSeconds > 1 ? FormatTs(snap.Duration) : "--:--");
-                    });
-                }
-                catch { }
-            };
-
-            // Card 2: Music Presets (.wws)
-            var cPresets = new WonderCard("Music Presets", cw, 144);
-            int saveBtnW = 108;
-            int ddW = innerW - saveBtnW * 2 - 20;
-            var ddPreset = new WonderDropdown(GetAllPresetNames(), _cfg.PresetName, ddW, 34) { Location = new Point(padX, 50) };
-            ddPreset.SelectionChanged += name => { LoadPresetByName(name); RebuildCards(preserveScroll: true); };
-
-            var btnSave = new WonderButton("Save", saveBtnW, 34, primary: true) { Location = new Point(padX + ddW + 10, 50) };
-            btnSave.Click += (_, _) =>
-            {
-                string target = string.IsNullOrWhiteSpace(_cfg.PresetName) ? "Custom" : _cfg.PresetName;
-                SaveCurrentPresetAs(target);
-                ddPreset.SetItems(GetAllPresetNames(), target);
-            };
-
-            var btnSaveAs = new WonderButton("Save As", saveBtnW, 34) { Location = new Point(padX + ddW + saveBtnW + 20, 50) };
-            btnSaveAs.Click += (_, _) =>
-            {
-                using var dlg = new SpotifyNameDialog("Save Music Preset", _cfg.PresetName);
-                if (dlg.ShowDialog(scroll.FindForm()) == DialogResult.OK && !string.IsNullOrWhiteSpace(dlg.EnteredName))
-                {
-                    SaveCurrentPresetAs(dlg.EnteredName);
-                    ddPreset.SetItems(GetAllPresetNames(), _cfg.PresetName);
-                }
-            };
-
-            int row2Gap = 10;
-            int row2BtnW = (innerW - row2Gap * 3) / 4;
-            var btnRename = new WonderButton("Rename", row2BtnW, 34) { Location = new Point(padX, 94) };
-            btnRename.Click += (_, _) =>
-            {
-                string oldName = _cfg.PresetName;
-                using var dlg = new SpotifyNameDialog("Rename Preset", oldName);
-                if (dlg.ShowDialog(scroll.FindForm()) == DialogResult.OK && !string.IsNullOrWhiteSpace(dlg.EnteredName))
-                {
-                    string newName = SanitizeName(dlg.EnteredName);
-                    if (!string.IsNullOrWhiteSpace(newName) && !newName.Equals(oldName, StringComparison.OrdinalIgnoreCase))
-                    {
-                        SaveCurrentPresetAs(newName);
-                        DeletePreset(oldName);
-                        ddPreset.SetItems(GetAllPresetNames(), newName);
-                    }
-                }
-            };
-
-            var btnDelete = new WonderButton("Delete", row2BtnW, 34, danger: true) { Location = new Point(padX + (row2BtnW + row2Gap), 94) };
-            btnDelete.Click += (_, _) =>
-            {
-                string toDelete = _cfg.PresetName;
-                DeletePreset(toDelete);
-                var rem = GetAllPresetNames();
-                string next = rem.FirstOrDefault(x => !x.Equals(toDelete, StringComparison.OrdinalIgnoreCase)) ?? "Sleek Glass";
-                LoadPresetByName(next);
-                RebuildCards(preserveScroll: true);
-            };
-
-            var btnImport = new WonderButton("Import", row2BtnW, 34) { Location = new Point(padX + (row2BtnW + row2Gap) * 2, 94) };
-            btnImport.Click += (_, _) =>
-            {
-                using var dlg = new OpenFileDialog { Title = "Import Music Preset", Filter = "Music Preset (*.wws)|*.wws|All JSON (*.wws;*.json)|*.wws;*.json" };
-                if (dlg.ShowDialog() == DialogResult.OK)
-                {
-                    try
-                    {
-                        var imp = JsonSerializer.Deserialize<WonderSpotifyConfig>(File.ReadAllText(dlg.FileName));
-                        if (imp != null)
-                        {
-                            string name = SanitizeName(Path.GetFileNameWithoutExtension(dlg.FileName));
-                            imp.PresetName = name;
-                            File.WriteAllText(Path.Combine(_presetsDir, name + ".wws"),
-                                JsonSerializer.Serialize(imp, new JsonSerializerOptions { WriteIndented = true }));
-                            LoadPresetByName(name);
-                            RebuildCards(preserveScroll: true);
-                        }
-                    }
-                    catch { }
-                }
-            };
-
-            var btnExport = new WonderButton("Export", innerW - (row2BtnW + row2Gap) * 3, 34) { Location = new Point(padX + (row2BtnW + row2Gap) * 3, 94) };
-            btnExport.Click += (_, _) =>
-            {
-                using var dlg = new SaveFileDialog { Title = "Export Music Preset", Filter = "Music Preset (*.wws)|*.wws", FileName = $"{_cfg.PresetName}.wws" };
-                if (dlg.ShowDialog() == DialogResult.OK)
-                    File.WriteAllText(dlg.FileName, JsonSerializer.Serialize(_cfg, new JsonSerializerOptions { WriteIndented = true }));
-            };
-
-            cPresets.Controls.AddRange([ddPreset, btnSave, btnSaveAs, btnRename, btnDelete, btnImport, btnExport]);
-            cards.Add(cPresets);
-
-            // Card 3: 2D Composable Layout Builder (Add/Remove/Reorder Modules directly!)
+            // Music Player Appearance
             bool hasArt = _cfg.ArtPosition != "None";
             bool sideArt = _cfg.ArtPosition is "Left" or "Right";
             bool roundedArt = hasArt && _cfg.ArtShape == "Rounded";
-            bool vinylArt = hasArt && _cfg.ArtShape == "Vinyl Disc";
             bool hasTitle = HasModule("Title");
             bool hasArtist = HasModule("Artist");
             bool hasAlbum = HasModule("Album");
@@ -2469,614 +2293,413 @@ public sealed class WonderSpotifyAddon : IWidgetAddon
             bool hasProgress = HasModule("Progress");
             bool hasMetaElement = hasBadge || hasAlbum;
 
-            var layCtrls = new List<Control>();
-            int ly = 50;
+            appearance.Add(new DropdownItem("Preset", GetAllPresetNames(), _cfg.PresetName,
+                LoadPresetByName, SettingSpan.Full, RebuildOnChange: true));
 
-            layCtrls.Add(new Label
-            {
-                Text = "Album Art Position",
-                Location = new Point(padX, ly),
-                AutoSize = true,
-                ForeColor = WonderTheme.TextMuted,
-                BackColor = Color.Transparent,
-                Font = WonderTheme.FontSmall
-            });
-            ly += 18;
+            appearance.Add(new ActionRowItem(null,
+            [
+                new SettingAction("Save", () =>
+                {
+                    string target = string.IsNullOrWhiteSpace(_cfg.PresetName) ? "Custom" : _cfg.PresetName;
+                    SaveCurrentPresetAs(target);
+                }, Primary: true, RebuildOnClick: true),
+                new SettingAction("Save As", () =>
+                {
+                    using var dlg = new SpotifyNameDialog("Save Music Preset", _cfg.PresetName);
+                    if (dlg.ShowDialog(rootHost?.FindForm()) == DialogResult.OK && !string.IsNullOrWhiteSpace(dlg.EnteredName))
+                        SaveCurrentPresetAs(dlg.EnteredName);
+                }, RebuildOnClick: true),
+                new SettingAction("Rename", () =>
+                {
+                    string oldName = _cfg.PresetName;
+                    using var dlg = new SpotifyNameDialog("Rename Preset", oldName);
+                    if (dlg.ShowDialog(rootHost?.FindForm()) == DialogResult.OK && !string.IsNullOrWhiteSpace(dlg.EnteredName))
+                    {
+                        string newName = SanitizeName(dlg.EnteredName);
+                        if (!string.IsNullOrWhiteSpace(newName) && !newName.Equals(oldName, StringComparison.OrdinalIgnoreCase))
+                        {
+                            SaveCurrentPresetAs(newName);
+                            DeletePreset(oldName);
+                        }
+                    }
+                }, RebuildOnClick: true),
+                new SettingAction("Delete", () =>
+                {
+                    string toDelete = _cfg.PresetName;
+                    DeletePreset(toDelete);
+                    var rem = GetAllPresetNames();
+                    string next = rem.FirstOrDefault(x => !x.Equals(toDelete, StringComparison.OrdinalIgnoreCase)) ?? "Sleek Glass";
+                    LoadPresetByName(next);
+                }, Danger: true, RebuildOnClick: true),
+                new SettingAction("Import", () =>
+                {
+                    using var dlg = new OpenFileDialog { Title = "Import Music Preset", Filter = "Music Preset (*.wws)|*.wws|All JSON (*.wws;*.json)|*.wws;*.json" };
+                    if (dlg.ShowDialog(rootHost?.FindForm()) == DialogResult.OK)
+                    {
+                        try
+                        {
+                            var imp = JsonSerializer.Deserialize<WonderSpotifyConfig>(File.ReadAllText(dlg.FileName));
+                            if (imp != null)
+                            {
+                                string name = SanitizeName(Path.GetFileNameWithoutExtension(dlg.FileName));
+                                imp.PresetName = name;
+                                File.WriteAllText(Path.Combine(_presetsDir, name + ".wws"),
+                                    JsonSerializer.Serialize(imp, new JsonSerializerOptions { WriteIndented = true }));
+                                LoadPresetByName(name);
+                            }
+                        }
+                        catch { }
+                    }
+                }, RebuildOnClick: true),
+                new SettingAction("Export", () =>
+                {
+                    using var dlg = new SaveFileDialog { Title = "Export Music Preset", Filter = "Music Preset (*.wws)|*.wws", FileName = $"{_cfg.PresetName}.wws" };
+                    if (dlg.ShowDialog(rootHost?.FindForm()) == DialogResult.OK)
+                        File.WriteAllText(dlg.FileName, JsonSerializer.Serialize(_cfg, new JsonSerializerOptions { WriteIndented = true }));
+                })
+            ]));
 
-            var pArtPos = new WonderPillSelector(["Left", "Right", "Top", "Bottom", "None"], _cfg.ArtPosition, innerW, 34) { Location = new Point(padX, ly) };
-            pArtPos.SelectionChanged += v => { _cfg.ArtPosition = v; ApplyLive(save: true); RebuildCards(preserveScroll: true); };
-            layCtrls.Add(pArtPos);
-            ly += 44;
+            appearance.Add(new DropdownItem("Album Art Position", ["Left", "Right", "Top", "Bottom", "None"], _cfg.ArtPosition,
+                v => { _cfg.ArtPosition = v; ApplyLive(save: true); },
+                Span: hasArt ? SettingSpan.Half : SettingSpan.Full, RebuildOnChange: true));
 
             if (hasArt)
             {
-                int shapeW = sideArt ? (innerW - 14) / 2 : innerW;
-                var pShape = new WonderPillSelector(["Rounded", "Circle", "Vinyl Disc"], _cfg.ArtShape, shapeW, 32) { Location = new Point(padX, ly) };
-                pShape.SelectionChanged += v => { _cfg.ArtShape = v; ApplyLive(save: true); RebuildCards(preserveScroll: true); };
-                layCtrls.Add(pShape);
+                appearance.Add(new SegmentedItem("Art Shape", ["Rounded", "Circle", "Vinyl Disc"], _cfg.ArtShape,
+                    v => { _cfg.ArtShape = v; _cfg.SpinVinyl = v == "Vinyl Disc"; ApplyLive(save: true); },
+                    SettingSpan.Half, RebuildOnChange: true));
 
                 if (sideArt)
                 {
-                    var pVAlign = new WonderPillSelector(["Top", "Center", "Bottom"], _cfg.VerticalAlign, innerW - shapeW - 14, 32) { Location = new Point(padX + shapeW + 14, ly) };
-                    pVAlign.SelectionChanged += v => { _cfg.VerticalAlign = v; ApplyLive(save: true); };
-                    layCtrls.Add(pVAlign);
+                    appearance.Add(new SegmentedItem("Vertical Align", ["Top", "Center", "Bottom"], _cfg.VerticalAlign,
+                        v => { _cfg.VerticalAlign = v; ApplyLive(save: true); }, SettingSpan.Half));
                 }
-                ly += 42;
             }
 
-            layCtrls.Add(new Label
-            {
-                Text = "Visible Elements (drag to reorder, click × to hide)",
-                Location = new Point(padX, ly),
-                AutoSize = true,
-                ForeColor = WonderTheme.TextMuted,
-                BackColor = Color.Transparent,
-                Font = WonderTheme.FontSmall
-            });
-            ly += 18;
+            appearance.Add(new SegmentedItem("Text Alignment", ["Left", "Center", "Right"], _cfg.TextAlignment,
+                v => { _cfg.TextAlignment = v; ApplyLive(save: true); }, sideArt ? SettingSpan.Half : SettingSpan.Full));
 
             var activeMods = GetActiveModules();
-            var modList = new WonderModuleList(AllModules, activeMods, innerW) { Location = new Point(padX, ly) };
-            modList.ModulesChanged += mods => { _cfg.ActiveModules = mods; ApplyLive(save: false); };
-            modList.ModulesCommitted += mods => { _cfg.ActiveModules = mods; ApplyLive(save: true); RebuildCards(preserveScroll: true); };
-            layCtrls.Add(modList);
-            ly += modList.Height + 10;
+            appearance.Add(new CustomSlotItem("Visible Elements (Drag to Reorder, × to Hide)", w =>
+            {
+                var modList = new WonderModuleList(AllModules, activeMods, w);
+                modList.ModulesChanged += mods => { _cfg.ActiveModules = mods; ApplyLive(save: false); };
+                modList.ModulesCommitted += mods =>
+                {
+                    _cfg.ActiveModules = mods;
+                    _eq.EnsureCaptureRunning(HasModule("Equalizer"));
+                    ApplyLive(save: true);
+                    triggerRebuild?.Invoke();
+                };
+                return modList;
+            }));
 
-            // Per-gap spacing sliders between each adjacent pair in the current module order!
             if (activeMods.Length >= 2)
             {
                 int gapCount = activeMods.Length - 1;
-                int gStepGap = 12;
-                int gCols = Math.Min(3, gapCount);
-                int gColW = (innerW - gStepGap * (gCols - 1)) / gCols;
+                var gapSpan = gapCount >= 3 ? SettingSpan.Third : (gapCount == 2 ? SettingSpan.Half : SettingSpan.Full);
                 for (int i = 0; i < gapCount; i++)
                 {
                     string a = activeMods[i];
                     string b = activeMods[i + 1];
                     string key = $"{a}->{b}";
-                    int curGap = GetGapBetween(a, b);
-                    var sPair = new WonderSlider($"{a} ↔ {b}", -4, 32, curGap, " px", 0, gColW)
-                    {
-                        Location = new Point(padX + (i % gCols) * (gColW + gStepGap), ly + (i / gCols) * 52)
-                    };
-                    sPair.ValueChanged += v =>
+                    appearance.Add(new StepperItem($"{a} ↔ {b}", -4, 32, GetGapBetween(a, b), 2, " px", v =>
                     {
                         _cfg.ModuleGaps ??= new(StringComparer.OrdinalIgnoreCase);
-                        _cfg.ModuleGaps[key] = (int)v;
-                        ApplyLive(save: false);
-                    };
-                    sPair.ValueCommitted += _ => SaveConfig();
-                    layCtrls.Add(sPair);
+                        _cfg.ModuleGaps[key] = v;
+                        ApplyLive(save: true);
+                    }, gapSpan));
                 }
-                ly += ((gapCount + gCols - 1) / gCols) * 52 + 8;
             }
 
-            int srcW = innerW - 96;
-            var pSource = new WonderPillSelector(["All Players", "Spotify Priority", "Spotify Only"], _cfg.SourceMode, srcW, 32) { Location = new Point(padX, ly) };
-            pSource.SelectionChanged += v => { _cfg.SourceMode = v; _reader?.SetSourceMode(v); SaveConfig(); };
-            var btnReset = new WonderButton("Reset", 86, 32, danger: true) { Location = new Point(padX + srcW + 10, ly) };
-            btnReset.Click += (_, _) => { ResetDefaults(); RebuildCards(preserveScroll: true); };
-            layCtrls.AddRange([pSource, btnReset]);
-            ly += 44;
-
-            var laySliders = new List<Control>();
             if (hasArt)
             {
-                var sArtSz = new WonderSlider("Cover Size", 44, 240, _cfg.ArtSize, " px", 0, colW);
-                sArtSz.ValueChanged += v => { _cfg.ArtSize = (int)v; ApplyLive(save: false); };
-                sArtSz.ValueCommitted += _ => SaveConfig();
-                laySliders.Add(sArtSz);
+                appearance.Add(new SliderItem("Cover Size", 44, 240, _cfg.ArtSize, " px", 0,
+                    v => { _cfg.ArtSize = (int)v; ApplyLive(save: false); }, _ => SaveConfig(), SettingSpan.Full));
             }
+
+            var dimSteppers = new List<SettingItem>();
             if (roundedArt)
-            {
-                var sArtRad = new WonderSlider("Cover Radius", 0, 48, _cfg.ArtRadius, " px", 0, colW);
-                sArtRad.ValueChanged += v => { _cfg.ArtRadius = (int)v; ApplyLive(save: false); };
-                sArtRad.ValueCommitted += _ => SaveConfig();
-                laySliders.Add(sArtRad);
-            }
-            var sPad = new WonderSlider("Inner Margin", 4, 28, _cfg.InnerPadding, " px", 0, colW);
-            sPad.ValueChanged += v => { _cfg.InnerPadding = (int)v; ApplyLive(save: false); };
-            sPad.ValueCommitted += _ => SaveConfig();
-            laySliders.Add(sPad);
-
+                dimSteppers.Add(new StepperItem("Cover Radius", 0, 48, _cfg.ArtRadius, 2, " px", v => { _cfg.ArtRadius = v; ApplyLive(save: true); }, SettingSpan.Half));
+            dimSteppers.Add(new StepperItem("Inner Margin", 4, 28, _cfg.InnerPadding, 2, " px", v => { _cfg.InnerPadding = v; ApplyLive(save: true); }, SettingSpan.Half));
             if (hasArt)
-            {
-                var sCGap = new WonderSlider("Cover / Text Gap", 4, 28, _cfg.ContentGap, " px", 0, colW);
-                sCGap.ValueChanged += v => { _cfg.ContentGap = (int)v; ApplyLive(save: false); };
-                sCGap.ValueCommitted += _ => SaveConfig();
-                laySliders.Add(sCGap);
-            }
-
-            var sLS = new WonderSlider("Line Spacing", 0, 14, _cfg.LineSpacing, " px", 0, colW);
-            sLS.ValueChanged += v => { _cfg.LineSpacing = (int)v; ApplyLive(save: false); };
-            sLS.ValueCommitted += _ => SaveConfig();
-            laySliders.Add(sLS);
-
+                dimSteppers.Add(new StepperItem("Cover / Text Gap", 4, 28, _cfg.ContentGap, 2, " px", v => { _cfg.ContentGap = v; ApplyLive(save: true); }, SettingSpan.Half));
+            dimSteppers.Add(new StepperItem("Line Spacing", 0, 14, _cfg.LineSpacing, 1, " px", v => { _cfg.LineSpacing = v; ApplyLive(save: true); }, SettingSpan.Half));
             if (hasProgress)
-            {
-                var sProgH = new WonderSlider("Bar Thickness", 2, 8, _cfg.ProgressHeight, " px", 0, colW);
-                sProgH.ValueChanged += v => { _cfg.ProgressHeight = (int)v; ApplyLive(save: false); };
-                sProgH.ValueCommitted += _ => SaveConfig();
-                laySliders.Add(sProgH);
-            }
+                dimSteppers.Add(new StepperItem("Bar Thickness", 2, 8, _cfg.ProgressHeight, 1, " px", v => { _cfg.ProgressHeight = v; ApplyLive(save: true); }, SettingSpan.Half));
+            appearance.AddRange(dimSteppers);
 
-            for (int i = 0; i < laySliders.Count; i++)
-            {
-                laySliders[i].Location = new Point(padX + (i % 3) * colStep, ly + (i / 3) * 54);
-                layCtrls.Add(laySliders[i]);
-            }
-            ly += ((laySliders.Count + 2) / 3) * 54 + 10;
-
-            var toggles = new List<Control>();
-            if (hasProgress)
-            {
-                var tTs = new WonderToggle("Timestamps", _cfg.ShowTimestamps, colW);
-                tTs.Toggled += v => { _cfg.ShowTimestamps = v; ApplyLive(save: true); RebuildCards(preserveScroll: true); };
-                toggles.Add(tTs);
-            }
-            if (vinylArt)
-            {
-                var tSpin = new WonderToggle("Spin Vinyl", _cfg.SpinVinyl, colW);
-                tSpin.Toggled += v => { _cfg.SpinVinyl = v; ApplyLive(save: true); };
-                toggles.Add(tSpin);
-            }
-
-            var tDyn = new WonderToggle("Dynamic Art Color", _cfg.DynamicArtColor, colW);
-            tDyn.Toggled += v => { _cfg.DynamicArtColor = v; ApplyLive(save: true); RebuildCards(preserveScroll: true); };
-            toggles.Add(tDyn);
-
-            var tHideIdle = new WonderToggle("Hide When Closed", _cfg.HideWhenIdle, colW);
-            tHideIdle.Toggled += v => { _cfg.HideWhenIdle = v; ApplyLive(save: true); };
-            toggles.Add(tHideIdle);
-
-            var tHidePause = new WonderToggle("Hide When Paused", _cfg.HideWhenPaused, colW);
-            tHidePause.Toggled += v => { _cfg.HideWhenPaused = v; ApplyLive(save: true); };
-            toggles.Add(tHidePause);
-
-            for (int i = 0; i < toggles.Count; i++)
-            {
-                toggles[i].Location = new Point(padX + (i % 3) * colStep, ly + (i / 3) * 34);
-                layCtrls.Add(toggles[i]);
-            }
-            ly += ((toggles.Count + 2) / 3) * 34 + 14;
-
-            var cLayout = new WonderCard("Layout & Elements", cw, ly);
-            cLayout.Controls.AddRange([.. layCtrls]);
-            cards.Add(cLayout);
-
-            // Card 4: Beat-Responsive Player Effects (Live FFT Beat Meter + Per-Element Targeting!)
-            _beatMeterUiCallback = null;
-            var effCtrls = new List<Control>();
-            int ey = 50;
-            var pEffect = new WonderPillSelector(["None", "Ghost Echo", "Smooth Breath", "Ripple Rings", "Beat Glow"], _cfg.PlayerEffect, innerW, 34)
-            {
-                Location = new Point(padX, ey)
-            };
-            pEffect.SelectionChanged += v => { _cfg.PlayerEffect = v; ApplyLive(save: true); RebuildCards(preserveScroll: true); };
-            effCtrls.Add(pEffect);
-            ey += 44;
+            // Player Effects (Dropdown for 5 options; element targeting uses clean preset defaults)
+            appearance.Add(new DropdownItem("Player Effect", ["None", "Ghost Echo", "Smooth Breath", "Ripple Rings", "Beat Glow"], _cfg.PlayerEffect,
+                v => { _cfg.PlayerEffect = v; ApplyLive(save: true); }, SettingSpan.Full, RebuildOnChange: true));
 
             if (_cfg.PlayerEffect != "None")
             {
+                appearance.Add(new ToggleItem("Beat Responsive (Audio FFT)", _cfg.BeatResponsive,
+                    v => { _cfg.BeatResponsive = v; ApplyLive(save: true); }, SettingSpan.Full, RebuildOnChange: true));
+
                 if (_cfg.BeatResponsive)
                 {
-                    var sBeatSens = new WonderSlider("Beat Sensitivity", 0.40f, 2.50f, _cfg.BeatSensitivity, "x", 2, colW) { Location = new Point(padX, ey) };
-                    sBeatSens.ValueChanged += v =>
-                    {
-                        _cfg.BeatSensitivity = v;
-                        if (_beatDetector != null) _beatDetector.Sensitivity = v;
-                    };
-                    sBeatSens.ValueCommitted += _ => SaveConfig();
-                    effCtrls.Add(sBeatSens);
+                    appearance.Add(new SliderItem("Beat Sensitivity", 0.40f, 2.50f, _cfg.BeatSensitivity, "x", 2,
+                        v => { _cfg.BeatSensitivity = v; if (_beatDetector != null) _beatDetector.Sensitivity = v; },
+                        _ => SaveConfig(), SettingSpan.Half));
                 }
                 else
                 {
-                    var sEffSpd = new WonderSlider("Effect Speed", 0.50f, 2.50f, _cfg.EffectSpeed, "x", 2, colW) { Location = new Point(padX, ey) };
-                    sEffSpd.ValueChanged += v => _cfg.EffectSpeed = v;
-                    sEffSpd.ValueCommitted += _ => SaveConfig();
-                    effCtrls.Add(sEffSpd);
+                    appearance.Add(new SliderItem("Effect Speed", 0.50f, 2.50f, _cfg.EffectSpeed, "x", 2,
+                        v => _cfg.EffectSpeed = v, _ => SaveConfig(), SettingSpan.Half));
                 }
 
-                var sEffStr = new WonderSlider("Effect Strength", 0.25f, 2.00f, _cfg.EffectStrength, "x", 2, colW) { Location = new Point(padX + colStep, ey) };
-                sEffStr.ValueChanged += v => _cfg.EffectStrength = v;
-                sEffStr.ValueCommitted += _ => SaveConfig();
-
-                var tBeat = new WonderToggle("Beat Responsive", _cfg.BeatResponsive, colW) { Location = new Point(padX + colStep * 2, ey + 12) };
-                tBeat.Toggled += v => { _cfg.BeatResponsive = v; ApplyLive(save: true); RebuildCards(preserveScroll: true); };
-
-                effCtrls.AddRange([sEffStr, tBeat]);
-                ey += 56;
+                appearance.Add(new SliderItem("Effect Strength", 0.25f, 2.00f, _cfg.EffectStrength, "x", 2,
+                    v => _cfg.EffectStrength = v, _ => SaveConfig(), SettingSpan.Half));
 
                 if (_cfg.BeatResponsive)
                 {
-                    var beatMeter = new LiveBeatMeter(innerW, 30) { Location = new Point(padX, ey) };
-                    effCtrls.Add(beatMeter);
-                    _beatMeterUiCallback = (bass, pulse, isBeat, bpm) =>
+                    appearance.Add(new CustomSlotItem(null, w =>
                     {
-                        if (!beatMeter.IsDisposed && beatMeter.IsHandleCreated)
-                            beatMeter.UpdateLevel(bass, pulse, isBeat, bpm);
-                    };
-                    ey += 42;
+                        var beatMeter = new LiveBeatMeter(w, 30);
+                        _beatMeterUiCallback = (bass, pulse, isBeat, bpm) =>
+                        {
+                            if (!beatMeter.IsDisposed && beatMeter.IsHandleCreated)
+                                beatMeter.UpdateLevel(bass, pulse, isBeat, bpm);
+                        };
+                        return beatMeter;
+                    }));
                 }
-
-                effCtrls.Add(new Label
-                {
-                    Text = "Apply Effect To Elements",
-                    Location = new Point(padX, ey),
-                    AutoSize = true,
-                    ForeColor = WonderTheme.TextMuted,
-                    BackColor = Color.Transparent,
-                    Font = WonderTheme.FontSmall
-                });
-                ey += 22;
-
-                var effTargets = new List<Control>();
-                if (hasArt)
-                {
-                    var tECov = new WonderToggle("Cover Art", _cfg.EffectOnCover, colW);
-                    tECov.Toggled += v => { _cfg.EffectOnCover = v; ApplyLive(save: true); };
-                    effTargets.Add(tECov);
-                }
-                if (hasTitle)
-                {
-                    var tETitle = new WonderToggle("Song Title", _cfg.EffectOnTitle, colW);
-                    tETitle.Toggled += v => { _cfg.EffectOnTitle = v; ApplyLive(save: true); };
-                    effTargets.Add(tETitle);
-                }
-                if (hasArtist)
-                {
-                    var tEArt = new WonderToggle("Artist Text", _cfg.EffectOnArtist, colW);
-                    tEArt.Toggled += v => { _cfg.EffectOnArtist = v; ApplyLive(save: true); };
-                    effTargets.Add(tEArt);
-                }
-                if (hasMetaElement)
-                {
-                    var tEMeta = new WonderToggle("Album / Badge", _cfg.EffectOnMeta, colW);
-                    tEMeta.Toggled += v => { _cfg.EffectOnMeta = v; ApplyLive(save: true); };
-                    effTargets.Add(tEMeta);
-                }
-                if (hasProgress)
-                {
-                    var tEProg = new WonderToggle("Progress Bar", _cfg.EffectOnProgress, colW);
-                    tEProg.Toggled += v => { _cfg.EffectOnProgress = v; ApplyLive(save: true); };
-                    effTargets.Add(tEProg);
-                }
-                if (_cfg.CardStyle != "None")
-                {
-                    var tECard = new WonderToggle("Card Backdrop", _cfg.EffectOnCard, colW);
-                    tECard.Toggled += v => { _cfg.EffectOnCard = v; ApplyLive(save: true); };
-                    effTargets.Add(tECard);
-                }
-
-                for (int i = 0; i < effTargets.Count; i++)
-                {
-                    effTargets[i].Location = new Point(padX + (i % 3) * colStep, ey + (i / 3) * 34);
-                    effCtrls.Add(effTargets[i]);
-                }
-                ey += ((effTargets.Count + 2) / 3) * 34 + 12;
-            }
-            else
-            {
-                ey += 6;
             }
 
-            var cEffects = new WonderCard("Player Effects", cw, ey);
-            cEffects.Controls.AddRange([.. effCtrls]);
-            cards.Add(cEffects);
-
-            // Card 5: Card & Backdrop (Removable with "None" + fully customizable!)
-            var cardCtrls = new List<Control>();
-            int cy = 50;
-            var pCard = new WonderPillSelector(["None", "Glass Card", "Solid Card", "Outline", "Gradient Card", "Soft Glow"], _cfg.CardStyle, innerW, 34)
-            {
-                Location = new Point(padX, cy)
-            };
-            pCard.SelectionChanged += v => { _cfg.CardStyle = v; ApplyLive(save: true); RebuildCards(preserveScroll: true); };
-            cardCtrls.Add(pCard);
-            cy += 44;
+            // Card & Backdrop
+            appearance.Add(new DropdownItem("Card Backdrop", ["None", "Glass Card", "Solid Card", "Outline", "Gradient Card", "Soft Glow"], _cfg.CardStyle,
+                v => { _cfg.CardStyle = v; ApplyLive(save: true); }, SettingSpan.Full, RebuildOnChange: true));
 
             if (_cfg.CardStyle != "None")
             {
-                bool cardHasRad = _cfg.CardStyle != "Soft Glow";
-                bool cardHasBorder = _cfg.CardStyle != "Soft Glow";
-                bool cardHasFill = _cfg.CardStyle != "Outline";
-                bool cardHasGlow = _cfg.CardStyle != "Soft Glow";
+                bool isSoftGlow = _cfg.CardStyle == "Soft Glow";
+                appearance.Add(new SliderItem(isSoftGlow ? "Glow Strength" : "Card Opacity", 0, 245, _cfg.CardOpacity, "", 0,
+                    v => { _cfg.CardOpacity = (int)v; ApplyLive(save: false); }, _ => SaveConfig(), SettingSpan.Full));
 
-                var cSliders = new List<Control>();
-                var sCOp = new WonderSlider(_cfg.CardStyle == "Soft Glow" ? "Glow Strength" : "Card Opacity", 0, 245, _cfg.CardOpacity, "", 0, colW);
-                sCOp.ValueChanged += v => { _cfg.CardOpacity = (int)v; ApplyLive(save: false); };
-                sCOp.ValueCommitted += _ => SaveConfig();
-                cSliders.Add(sCOp);
-
-                if (cardHasRad)
+                if (!isSoftGlow)
                 {
-                    var sCRad = new WonderSlider("Corner Radius", 0, 44, _cfg.CornerRadius, " px", 0, colW);
-                    sCRad.ValueChanged += v => { _cfg.CornerRadius = (int)v; ApplyLive(save: false); };
-                    sCRad.ValueCommitted += _ => SaveConfig();
-                    cSliders.Add(sCRad);
+                    appearance.Add(new StepperItem("Corner Radius", 0, 44, _cfg.CornerRadius, 2, " px",
+                        v => { _cfg.CornerRadius = v; ApplyLive(save: true); }, SettingSpan.Half));
+                    appearance.Add(new StepperItem("Border Width", 0, 4, _cfg.CardBorderWidth, 1, " px",
+                        v => { _cfg.CardBorderWidth = v; ApplyLive(save: true); }, SettingSpan.Half));
                 }
 
-                if (cardHasBorder)
-                {
-                    var sCBw = new WonderSlider("Border Width", 0, 4, _cfg.CardBorderWidth, " px", 0, colW);
-                    sCBw.ValueChanged += v => { _cfg.CardBorderWidth = (int)v; ApplyLive(save: false); };
-                    sCBw.ValueCommitted += _ => SaveConfig();
-                    cSliders.Add(sCBw);
-                }
-
-                for (int i = 0; i < cSliders.Count; i++)
-                {
-                    cSliders[i].Location = new Point(padX + (i % 3) * colStep, cy + (i / 3) * 54);
-                    cardCtrls.Add(cSliders[i]);
-                }
-                cy += ((cSliders.Count + 2) / 3) * 54 + 8;
-
-                var cRow = new List<Control>();
-                if (cardHasFill)
-                {
-                    var colCard = new WonderColorChip("Card Fill", _cfg.CardColor, colW);
-                    colCard.ColorPicked += h => { _cfg.CardColor = h; ApplyLive(save: true); };
-                    cRow.Add(colCard);
-                }
-                if (!_cfg.DynamicArtColor && _cfg.CardStyle != "Soft Glow")
-                {
-                    var colCardAcc = new WonderColorChip("Card Accent", _cfg.CardAccent, colW);
-                    colCardAcc.ColorPicked += h => { _cfg.CardAccent = h; ApplyLive(save: true); };
-                    cRow.Add(colCardAcc);
-                }
-                if (cardHasGlow)
-                {
-                    var tOGlow = new WonderToggle("Outer Glow", _cfg.OuterGlow, colW);
-                    tOGlow.Toggled += v => { _cfg.OuterGlow = v; ApplyLive(save: true); };
-                    cRow.Add(tOGlow);
-                }
-
-                for (int i = 0; i < cRow.Count; i++)
-                {
-                    int yOff = cRow[i] is WonderToggle ? 4 : 0;
-                    cRow[i].Location = new Point(padX + (i % 3) * colStep, cy + (i / 3) * 44 + yOff);
-                    cardCtrls.Add(cRow[i]);
-                }
-                cy += ((cRow.Count + 2) / 3) * 44 + 12;
-            }
-            else
-            {
-                cy += 6;
+                bool hasCardFill = _cfg.CardStyle != "Outline";
+                bool hasCardAcc = !_cfg.DynamicArtColor && !isSoftGlow;
+                if (hasCardFill)
+                    appearance.Add(new ColorItem("Card Fill", _cfg.CardColor, h => { _cfg.CardColor = h; ApplyLive(save: true); }, hasCardAcc ? SettingSpan.Half : SettingSpan.Full));
+                if (hasCardAcc)
+                    appearance.Add(new ColorItem("Card Accent", _cfg.CardAccent, h => { _cfg.CardAccent = h; ApplyLive(save: true); }, hasCardFill ? SettingSpan.Half : SettingSpan.Full));
             }
 
-            var cBackdrop = new WonderCard("Card & Backdrop", cw, cy);
-            cBackdrop.Controls.AddRange([.. cardCtrls]);
-            cards.Add(cBackdrop);
-
-            // Card 6: Per-Element Fonts, Weights & Colors
-            var typoCtrls = new List<Control>();
-            int ty = 50;
-
-            var pAlign = new WonderPillSelector(["Left", "Center", "Right"], _cfg.TextAlignment, innerW, 32) { Location = new Point(padX, ty) };
-            pAlign.SelectionChanged += v => { _cfg.TextAlignment = v; ApplyLive(save: true); };
-            typoCtrls.Add(pAlign);
-            ty += 42;
-
-            // Per-element Font + Weight rows (clean 2-column paired pickers: Font Family + Weight)
-            var fontRows = new List<(string Label, string FontVal, Action<string> SetFont, string WeightVal, Action<string> SetWeight)>();
+            // Per-Element Typography & Colors
             if (hasTitle)
-                fontRows.Add(("Title", _cfg.FontTitle, v => { _cfg.FontTitle = v; ApplyLive(save: true); }, _cfg.WeightTitle, v => { _cfg.WeightTitle = v; ApplyLive(save: true); }));
+            {
+                appearance.Add(new DropdownItem("Title Font", fonts, _cfg.FontTitle, v => { _cfg.FontTitle = v; ApplyLive(save: true); }, SettingSpan.Half));
+                appearance.Add(new DropdownItem("Title Weight", FontWeights, _cfg.WeightTitle, v => { _cfg.WeightTitle = v; ApplyLive(save: true); }, SettingSpan.Half));
+            }
             if (hasArtist)
-                fontRows.Add(("Artist", _cfg.FontArtist, v => { _cfg.FontArtist = v; ApplyLive(save: true); }, _cfg.WeightArtist, v => { _cfg.WeightArtist = v; ApplyLive(save: true); }));
+            {
+                appearance.Add(new DropdownItem("Artist Font", fonts, _cfg.FontArtist, v => { _cfg.FontArtist = v; ApplyLive(save: true); }, SettingSpan.Half));
+                appearance.Add(new DropdownItem("Artist Weight", FontWeights, _cfg.WeightArtist, v => { _cfg.WeightArtist = v; ApplyLive(save: true); }, SettingSpan.Half));
+            }
             if (hasMetaElement)
-                fontRows.Add(("Album / Badge", _cfg.FontMeta, v => { _cfg.FontMeta = v; ApplyLive(save: true); }, _cfg.WeightMeta, v => { _cfg.WeightMeta = v; ApplyLive(save: true); }));
+            {
+                appearance.Add(new DropdownItem("Album / Badge Font", fonts, _cfg.FontMeta, v => { _cfg.FontMeta = v; ApplyLive(save: true); }, SettingSpan.Half));
+                appearance.Add(new DropdownItem("Album / Badge Weight", FontWeights, _cfg.WeightMeta, v => { _cfg.WeightMeta = v; ApplyLive(save: true); }, SettingSpan.Half));
+            }
             if (hasProgress && _cfg.ShowTimestamps)
-                fontRows.Add(("Timestamp", _cfg.FontTimestamp, v => { _cfg.FontTimestamp = v; ApplyLive(save: true); }, _cfg.WeightTimestamp, v => { _cfg.WeightTimestamp = v; ApplyLive(save: true); }));
-
-            int weightDdW = Math.Clamp(innerW / 3, 140, 210);
-            int fontDdW = innerW - weightDdW - 12;
-
-            foreach (var row in fontRows)
             {
-                typoCtrls.Add(new Label
-                {
-                    Text = $"{row.Label} Font",
-                    Location = new Point(padX, ty),
-                    AutoSize = true,
-                    ForeColor = WonderTheme.TextMuted,
-                    BackColor = Color.Transparent,
-                    Font = WonderTheme.FontSmall
-                });
-                typoCtrls.Add(new Label
-                {
-                    Text = $"{row.Label} Weight",
-                    Location = new Point(padX + fontDdW + 12, ty),
-                    AutoSize = true,
-                    ForeColor = WonderTheme.TextMuted,
-                    BackColor = Color.Transparent,
-                    Font = WonderTheme.FontSmall
-                });
-                var ddF = new WonderDropdown(fonts, row.FontVal, fontDdW, 32) { Location = new Point(padX, ty + 18) };
-                ddF.SelectionChanged += row.SetFont;
-                var ddWt = new WonderDropdown(FontWeights, row.WeightVal, weightDdW, 32) { Location = new Point(padX + fontDdW + 12, ty + 18) };
-                ddWt.SelectionChanged += row.SetWeight;
-                typoCtrls.AddRange([ddF, ddWt]);
-                ty += 58;
+                appearance.Add(new DropdownItem("Timestamp Font", fonts, _cfg.FontTimestamp, v => { _cfg.FontTimestamp = v; ApplyLive(save: true); }, SettingSpan.Half));
+                appearance.Add(new DropdownItem("Timestamp Weight", FontWeights, _cfg.WeightTimestamp, v => { _cfg.WeightTimestamp = v; ApplyLive(save: true); }, SettingSpan.Half));
             }
 
-            var szSliders = new List<Control>();
+            int szCount = (hasTitle ? 1 : 0) + (hasArtist ? 1 : 0) + (hasMetaElement ? 1 : 0);
+            var szSpan = szCount == 3 ? SettingSpan.Third : (szCount == 2 ? SettingSpan.Half : SettingSpan.Full);
             if (hasTitle)
-            {
-                var sTSz = new WonderSlider("Title Size", 11, 32, _cfg.TitleSize, " px", 0, colW);
-                sTSz.ValueChanged += v => { _cfg.TitleSize = (int)v; ApplyLive(save: false); };
-                sTSz.ValueCommitted += _ => SaveConfig();
-                szSliders.Add(sTSz);
-            }
+                appearance.Add(new SliderItem("Title Size", 11, 32, _cfg.TitleSize, " px", 0, v => { _cfg.TitleSize = (int)v; ApplyLive(save: false); }, _ => SaveConfig(), szSpan));
             if (hasArtist)
-            {
-                var sASz = new WonderSlider("Artist Size", 9, 24, _cfg.ArtistSize, " px", 0, colW);
-                sASz.ValueChanged += v => { _cfg.ArtistSize = (int)v; ApplyLive(save: false); };
-                sASz.ValueCommitted += _ => SaveConfig();
-                szSliders.Add(sASz);
-            }
+                appearance.Add(new SliderItem("Artist Size", 9, 24, _cfg.ArtistSize, " px", 0, v => { _cfg.ArtistSize = (int)v; ApplyLive(save: false); }, _ => SaveConfig(), szSpan));
             if (hasMetaElement)
+                appearance.Add(new SliderItem("Info Size", 8, 18, _cfg.MetaSize, " px", 0, v => { _cfg.MetaSize = (int)v; ApplyLive(save: false); }, _ => SaveConfig(), szSpan));
+
+            appearance.Add(new ToggleItem("Dynamic Album Color", _cfg.DynamicArtColor,
+                v => { _cfg.DynamicArtColor = v; ApplyLive(save: true); }, hasProgress ? SettingSpan.Half : SettingSpan.Full, RebuildOnChange: true));
+            if (hasProgress)
             {
-                var sMSz = new WonderSlider("Info Size", 8, 18, _cfg.MetaSize, " px", 0, colW);
-                sMSz.ValueChanged += v => { _cfg.MetaSize = (int)v; ApplyLive(save: false); };
-                sMSz.ValueCommitted += _ => SaveConfig();
-                szSliders.Add(sMSz);
+                appearance.Add(new ToggleItem("Show Timestamps", _cfg.ShowTimestamps,
+                    v => { _cfg.ShowTimestamps = v; ApplyLive(save: true); }, SettingSpan.Half, RebuildOnChange: true));
             }
 
-            for (int i = 0; i < szSliders.Count; i++)
-            {
-                szSliders[i].Location = new Point(padX + (i % 3) * colStep, ty + (i / 3) * 54);
-                typoCtrls.Add(szSliders[i]);
-            }
-            if (szSliders.Count > 0) ty += ((szSliders.Count + 2) / 3) * 54 + 6;
-
-            var chips = new List<Control>();
+            int colorCount = (hasTitle ? 1 : 0) + (hasArtist ? 1 : 0) + (!_cfg.DynamicArtColor ? 1 : 0);
+            var colorSpan = colorCount == 3 ? SettingSpan.Third : (colorCount == 2 ? SettingSpan.Half : SettingSpan.Full);
             if (hasTitle)
-            {
-                var colTxt = new WonderColorChip("Title", _cfg.TitleColor, colW);
-                colTxt.ColorPicked += h => { _cfg.TitleColor = h; ApplyLive(save: true); };
-                chips.Add(colTxt);
-            }
+                appearance.Add(new ColorItem("Title", _cfg.TitleColor, h => { _cfg.TitleColor = h; ApplyLive(save: true); }, colorSpan));
             if (hasArtist)
-            {
-                var colArtTxt = new WonderColorChip("Artist", _cfg.ArtistColor, colW);
-                colArtTxt.ColorPicked += h => { _cfg.ArtistColor = h; ApplyLive(save: true); };
-                chips.Add(colArtTxt);
-            }
+                appearance.Add(new ColorItem("Artist", _cfg.ArtistColor, h => { _cfg.ArtistColor = h; ApplyLive(save: true); }, colorSpan));
             if (!_cfg.DynamicArtColor)
+                appearance.Add(new ColorItem("Accent", _cfg.AccentColor, h => { _cfg.AccentColor = h; ApplyLive(save: true); }, colorSpan));
+
+            // BEHAVIOR
+            string visMode = _cfg.HideWhenPaused ? "Hide Paused" : (_cfg.HideWhenIdle ? "Hide Closed" : "Always");
+            behavior.Add(new SegmentedItem("Desktop Layer", ["Desktop Wallpaper", "Normal Window", "Always on Top"], _cfg.LayerMode,
+                v => { _cfg.LayerMode = v; ApplyLive(save: true); }, SettingSpan.Full));
+            behavior.Add(new SegmentedItem("Visibility", ["Always", "Hide Closed", "Hide Paused"], visMode, v =>
             {
-                var colAcc = new WonderColorChip("Accent", _cfg.AccentColor, colW);
-                colAcc.ColorPicked += h => { _cfg.AccentColor = h; ApplyLive(save: true); };
-                chips.Add(colAcc);
-            }
+                _cfg.HideWhenIdle = v != "Always";
+                _cfg.HideWhenPaused = v == "Hide Paused";
+                ApplyLive(save: true);
+            }, SettingSpan.Full));
 
-            for (int i = 0; i < chips.Count; i++)
+            behavior.Add(new CustomSlotItem("Position", w =>
             {
-                chips[i].Location = new Point(padX + (i % 3) * colStep, ty + (i / 3) * 44);
-                typoCtrls.Add(chips[i]);
-            }
-            ty += Math.Max(1, (chips.Count + 2) / 3) * 44 + 8;
+                var p = new Panel { Size = new Size(w, 34), BackColor = Color.Transparent };
+                int cBtnW = 86;
+                int xyW = (w - cBtnW * 2 - 22) / 2;
 
-            var cTypo = new WonderCard("Fonts, Weights & Colors", cw, ty);
-            cTypo.Controls.AddRange([.. typoCtrls]);
-            cards.Add(cTypo);
+                _posXInput = new WonderPixelInput("X", -3840, 7680, _cfg.PosX, 10, xyW) { Location = new Point(0, 0) };
+                _posXInput.ValueChanged += v => { _cfg.PosX = v; _cfg.HasSavedPosition = true; ApplyLive(save: true, keepAnchor: false); };
 
-            // Card 7: Independent Song Change Popup
-            var popCtrls = new List<Control>();
-            int py = 50;
+                _posYInput = new WonderPixelInput("Y", -2160, 4320, _cfg.PosY, 10, xyW) { Location = new Point(xyW + 8, 0) };
+                _posYInput.ValueChanged += v => { _cfg.PosY = v; _cfg.HasSavedPosition = true; ApplyLive(save: true, keepAnchor: false); };
 
-            var tPopup = new WonderToggle("Enable Song Change Popup", _cfg.TrackChangePopup, 320) { Location = new Point(padX, py) };
-            tPopup.Toggled += v => { _cfg.TrackChangePopup = v; SaveConfig(); RebuildCards(preserveScroll: true); };
-            popCtrls.Add(tPopup);
+                var btnCX = new WonderButton("Center X", cBtnW, 34) { Location = new Point(xyW * 2 + 16, 0) };
+                btnCX.Click += (_, _) => CenterX(save: true);
+
+                var btnCY = new WonderButton("Center Y", w - (xyW * 2 + 16 + cBtnW + 6), 34) { Location = new Point(xyW * 2 + 16 + cBtnW + 6, 0) };
+                btnCY.Click += (_, _) => CenterY(save: true);
+
+                p.Controls.AddRange([_posXInput, _posYInput, btnCX, btnCY]);
+                return p;
+            }));
+
+            behavior.Add(new SliderItem("Width", 180, 760, _cfg.Width, " px", 0, v => { _cfg.Width = (int)v; ApplyLive(save: false); }, _ => SaveConfig(), SettingSpan.Third));
+            behavior.Add(new SliderItem("Scale", 0.70f, 1.75f, _cfg.Scale, "x", 2, v => { _cfg.Scale = v; ApplyLive(save: false); }, _ => SaveConfig(), SettingSpan.Third));
+            behavior.Add(new SliderItem("Opacity", 40, 255, _cfg.Opacity, "", 0, v => { _cfg.Opacity = (int)v; ApplyLive(save: false); }, _ => SaveConfig(), SettingSpan.Third));
+
+            behavior.Add(new ToggleItem("Lock Position", _cfg.LockPosition, v => { _cfg.LockPosition = v; ApplyLive(save: true); }, SettingSpan.Half));
+            behavior.Add(new ToggleItem("Pause in Game Mode", _cfg.PauseInGameMode,
+                v => { _cfg.PauseInGameMode = v; SaveConfig(); _host?.NotifyAddonStateChanged(Id); }, SettingSpan.Half));
+
+            // Song Change Popup
+            behavior.Add(new ToggleItem("Song Change Popup", _cfg.TrackChangePopup,
+                v => { _cfg.TrackChangePopup = v; SaveConfig(); }, SettingSpan.Full, RebuildOnChange: true));
 
             if (_cfg.TrackChangePopup)
             {
-                var btnTestPop = new WonderButton("Test Popup", 118, 30, primary: true) { Location = new Point(cw - padX - 118, py - 2) };
-                btnTestPop.Click += (_, _) => TriggerSongPopup();
-                popCtrls.Add(btnTestPop);
-                py += 40;
+                behavior.Add(new SegmentedItem("Popup Style", ["Sleek Toast", "Compact Pill", "Minimal Banner"], _cfg.PopupStyle,
+                    v => { _cfg.PopupStyle = v; SaveConfig(); TriggerSongPopup(); }, SettingSpan.Half));
+                behavior.Add(new DropdownItem("Popup Position", ["Top Left", "Top Center", "Top Right", "Bottom Left", "Bottom Center", "Bottom Right"], _cfg.PopupPosition,
+                    v => { _cfg.PopupPosition = v; SaveConfig(); TriggerSongPopup(); }, SettingSpan.Half));
 
-                var pPopStyle = new WonderPillSelector(["Sleek Toast", "Compact Pill", "Minimal Banner"], _cfg.PopupStyle, innerW, 32) { Location = new Point(padX, py) };
-                pPopStyle.SelectionChanged += v => { _cfg.PopupStyle = v; SaveConfig(); TriggerSongPopup(); };
-                popCtrls.Add(pPopStyle);
-                py += 42;
+                behavior.Add(new SliderItem("Duration", 2.0f, 8.0f, _cfg.PopupDurationSec, " s", 1, v => _cfg.PopupDurationSec = v, _ => SaveConfig(), SettingSpan.Third));
+                behavior.Add(new SliderItem("Popup Scale", 0.75f, 1.40f, _cfg.PopupScale, "x", 2, v => _cfg.PopupScale = v, _ => { SaveConfig(); TriggerSongPopup(); }, SettingSpan.Third));
+                behavior.Add(new SliderItem("Popup Opacity", 100, 255, _cfg.PopupOpacity, "", 0, v => _cfg.PopupOpacity = (int)v, _ => SaveConfig(), SettingSpan.Third));
 
-                var pPopPos = new WonderPillSelector(["Top Left", "Top Center", "Top Right", "Bottom Left", "Bottom Center", "Bottom Right"], _cfg.PopupPosition, innerW, 32) { Location = new Point(padX, py) };
-                pPopPos.SelectionChanged += v => { _cfg.PopupPosition = v; SaveConfig(); TriggerSongPopup(); };
-                popCtrls.Add(pPopPos);
-                py += 44;
+                behavior.Add(new StepperItem("Edge Margin", 8, 80, _cfg.PopupMargin, 4, " px",
+                    v => { _cfg.PopupMargin = v; SaveConfig(); TriggerSongPopup(); }, SettingSpan.Half));
+                behavior.Add(new ColorItem("Toast Background", _cfg.PopupBgColor,
+                    h => { _cfg.PopupBgColor = h; SaveConfig(); TriggerSongPopup(); }, SettingSpan.Half));
 
-                var sPDur = new WonderSlider("Duration", 2.0f, 8.0f, _cfg.PopupDurationSec, " s", 1, colW) { Location = new Point(padX, py) };
-                sPDur.ValueChanged += v => _cfg.PopupDurationSec = v;
-                sPDur.ValueCommitted += _ => SaveConfig();
-
-                var sPScale = new WonderSlider("Scale", 0.75f, 1.40f, _cfg.PopupScale, "x", 2, colW) { Location = new Point(padX + colStep, py) };
-                sPScale.ValueChanged += v => _cfg.PopupScale = v;
-                sPScale.ValueCommitted += _ => { SaveConfig(); TriggerSongPopup(); };
-
-                var sPOp = new WonderSlider("Opacity", 100, 255, _cfg.PopupOpacity, "", 0, colW) { Location = new Point(padX + colStep * 2, py) };
-                sPOp.ValueChanged += v => _cfg.PopupOpacity = (int)v;
-                sPOp.ValueCommitted += _ => SaveConfig();
-                popCtrls.AddRange([sPDur, sPScale, sPOp]);
-                py += 54;
-
-                var sPMarg = new WonderSlider("Screen Edge Margin", 8, 80, _cfg.PopupMargin, " px", 0, colW) { Location = new Point(padX, py) };
-                sPMarg.ValueChanged += v => _cfg.PopupMargin = (int)v;
-                sPMarg.ValueCommitted += _ => { SaveConfig(); TriggerSongPopup(); };
-
-                var tPArt = new WonderToggle("Show Art", _cfg.PopupShowArt, colW) { Location = new Point(padX + colStep, py + 12) };
-                tPArt.Toggled += v => { _cfg.PopupShowArt = v; SaveConfig(); TriggerSongPopup(); };
-
-                var tPDyn = new WonderToggle("Dynamic Color", _cfg.PopupDynamicColor, colW) { Location = new Point(padX + colStep * 2, py + 12) };
-                tPDyn.Toggled += v => { _cfg.PopupDynamicColor = v; SaveConfig(); RebuildCards(preserveScroll: true); };
-                popCtrls.AddRange([sPMarg, tPArt, tPDyn]);
-                py += 58;
-
-                var colPBg = new WonderColorChip("Toast Bg", _cfg.PopupBgColor, colW) { Location = new Point(padX, py) };
-                colPBg.ColorPicked += h => { _cfg.PopupBgColor = h; SaveConfig(); TriggerSongPopup(); };
-                popCtrls.Add(colPBg);
-
-                if (!_cfg.PopupDynamicColor)
-                {
-                    var colPAcc = new WonderColorChip("Toast Accent", _cfg.PopupAccentColor, colW) { Location = new Point(padX + colStep, py) };
-                    colPAcc.ColorPicked += h => { _cfg.PopupAccentColor = h; SaveConfig(); TriggerSongPopup(); };
-                    popCtrls.Add(colPAcc);
-                }
-                py += 46;
+                behavior.Add(new ActionRowItem(null, [new SettingAction("Test Popup", TriggerSongPopup, Primary: true)]));
             }
-            else
+
+            // DATA / SOURCE
+            dataSource.Add(new CustomSlotItem("Now Playing & Controls", w =>
             {
-                py += 42;
-            }
+                MediaSnapshot initSnap;
+                lock (_snapLock) { initSnap = _snap; }
 
-            var cPopup = new WonderCard("Song Change Popup", cw, py);
-            cPopup.Controls.AddRange([.. popCtrls]);
-            cards.Add(cPopup);
+                var p = new Panel { Size = new Size(w, 78), BackColor = Color.Transparent };
+                var lblTrack = new Label
+                {
+                    Text = initSnap.HasSession ? $"{initSnap.Title} — {initSnap.Artist}" : "No active music player detected",
+                    Location = new Point(0, 0),
+                    Size = new Size(Math.Max(120, w - 180), 22),
+                    ForeColor = WonderTheme.TextPrimary,
+                    BackColor = Color.Transparent,
+                    Font = WonderTheme.FontSection
+                };
+                var lblSub = new Label
+                {
+                    Text = initSnap.HasSession ? $"{initSnap.SourceApp} · {(initSnap.IsPlaying ? "Playing" : "Paused")}" : "Play music in Spotify, YouTube Music, Apple Music, or browser",
+                    Location = new Point(0, 23),
+                    Size = new Size(Math.Max(120, w - 180), 18),
+                    ForeColor = WonderTheme.Accent,
+                    BackColor = Color.Transparent,
+                    Font = WonderTheme.FontSmall
+                };
 
-            // Card 8: Position, Size & Layer
-            var cPos = new WonderCard("Position, Size & Layer", cw, 212);
-            int cBtnW = 92;
-            int xyW = (innerW - cBtnW * 2 - 26) / 2;
+                var btnPrev = new MediaGlyphButton(MediaGlyph.Previous, 46, 34) { Location = new Point(w - 168, 4) };
+                btnPrev.Click += (_, _) => _reader?.SendCommand("prev");
+                var btnPlay = new MediaGlyphButton(initSnap.IsPlaying ? MediaGlyph.Pause : MediaGlyph.Play, 56, 34, primary: true) { Location = new Point(w - 114, 4) };
+                btnPlay.Click += (_, _) => _reader?.SendCommand("playpause");
+                var btnNext = new MediaGlyphButton(MediaGlyph.Next, 46, 34) { Location = new Point(w - 50, 4) };
+                btnNext.Click += (_, _) => _reader?.SendCommand("next");
 
-            _posXInput = new WonderPixelInput("X", -3840, 7680, _cfg.PosX, 10, xyW) { Location = new Point(padX, 50) };
-            _posXInput.ValueChanged += v => { _cfg.PosX = v; _cfg.HasSavedPosition = true; ApplyLive(save: true, keepAnchor: false); };
+                var seekBar = new MediaSeekBar(w, 20) { Location = new Point(0, 52) };
+                var initPos = GetInterpolatedPosition(initSnap);
+                float initFrac = initSnap.Duration.TotalSeconds > 1 ? Math.Clamp((float)(initPos.TotalSeconds / initSnap.Duration.TotalSeconds), 0f, 1f) : 0f;
+                seekBar.SetState(initFrac, FormatTs(initPos), initSnap.Duration.TotalSeconds > 1 ? FormatTs(initSnap.Duration) : "--:--");
+                seekBar.SeekRequested += frac =>
+                {
+                    MediaSnapshot cur;
+                    lock (_snapLock) { cur = _snap; }
+                    if (cur.HasSession && cur.Duration.TotalSeconds > 1)
+                        _reader?.SeekTo(TimeSpan.FromSeconds(cur.Duration.TotalSeconds * frac));
+                };
 
-            _posYInput = new WonderPixelInput("Y", -2160, 4320, _cfg.PosY, 10, xyW) { Location = new Point(padX + xyW + 10, 50) };
-            _posYInput.ValueChanged += v => { _cfg.PosY = v; _cfg.HasSavedPosition = true; ApplyLive(save: true, keepAnchor: false); };
+                p.Controls.AddRange([lblTrack, lblSub, btnPrev, btnPlay, btnNext, seekBar]);
 
-            var btnCX = new WonderButton("Center X", cBtnW, 34, primary: true) { Location = new Point(padX + xyW * 2 + 20, 50) };
-            btnCX.Click += (_, _) => CenterX(save: true);
+                _nowPlayingUiCallback = snap =>
+                {
+                    if (p.IsDisposed || !p.IsHandleCreated) return;
+                    try
+                    {
+                        p.BeginInvoke(() =>
+                        {
+                            if (lblTrack.IsDisposed) return;
+                            lblTrack.Text = snap.HasSession ? $"{snap.Title} — {snap.Artist}" : "No active music player detected";
+                            lblSub.Text = snap.HasSession ? $"{snap.SourceApp} · {(snap.IsPlaying ? "Playing" : "Paused")}" : "Play music in Spotify, YouTube Music, Apple Music, or browser";
+                            btnPlay.Glyph = snap.IsPlaying ? MediaGlyph.Pause : MediaGlyph.Play;
+                            var pos = GetInterpolatedPosition(snap);
+                            float fr = snap.Duration.TotalSeconds > 1 ? Math.Clamp((float)(pos.TotalSeconds / snap.Duration.TotalSeconds), 0f, 1f) : 0f;
+                            seekBar.SetState(fr, FormatTs(pos), snap.Duration.TotalSeconds > 1 ? FormatTs(snap.Duration) : "--:--");
+                        });
+                    }
+                    catch { }
+                };
 
-            var btnCY = new WonderButton("Center Y", innerW - (xyW * 2 + 20 + cBtnW + 6), 34, primary: true) { Location = new Point(padX + xyW * 2 + 20 + cBtnW + 6, 50) };
-            btnCY.Click += (_, _) => CenterY(save: true);
+                return p;
+            }));
 
-            int lockW = 142;
-            int sl3W = (innerW - lockW - 36) / 3;
-            var sW = new WonderSlider("Width", 180, 760, _cfg.Width, " px", 0, sl3W) { Location = new Point(padX, 96) };
-            sW.ValueChanged += v => { _cfg.Width = (int)v; ApplyLive(save: false); };
-            sW.ValueCommitted += _ => SaveConfig();
+            dataSource.Add(new SegmentedItem("Media Source", ["All Players", "Spotify Priority", "Spotify Only"], _cfg.SourceMode,
+                v => { _cfg.SourceMode = v; _reader?.SetSourceMode(v); SaveConfig(); }, SettingSpan.Full));
 
-            var sScale = new WonderSlider("Scale", 0.70f, 1.75f, _cfg.Scale, "x", 2, sl3W) { Location = new Point(padX + sl3W + 12, 96) };
-            sScale.ValueChanged += v => { _cfg.Scale = v; ApplyLive(save: false); };
-            sScale.ValueCommitted += _ => SaveConfig();
-
-            var sOp = new WonderSlider("Opacity", 40, 255, _cfg.Opacity, "", 0, sl3W) { Location = new Point(padX + (sl3W + 12) * 2, 96) };
-            sOp.ValueChanged += v => { _cfg.Opacity = (int)v; ApplyLive(save: false); };
-            sOp.ValueCommitted += _ => SaveConfig();
-
-            var tLock = new WonderToggle("Lock Position", _cfg.LockPosition, lockW) { Location = new Point(cw - padX - lockW, 108) };
-            tLock.Toggled += v => { _cfg.LockPosition = v; ApplyLive(save: true); };
-
-            var pLayer = new WonderPillSelector(["Desktop Wallpaper", "Normal Window", "Always on Top"], _cfg.LayerMode, innerW, 32) { Location = new Point(padX, 160) };
-            pLayer.SelectionChanged += v => { _cfg.LayerMode = v; ApplyLive(save: true); };
-
-            cPos.Controls.AddRange([_posXInput, _posYInput, btnCX, btnCY, sW, sScale, sOp, tLock, pLayer]);
-            cards.Add(cPos);
-
-            scroll.SetContent(cards, gap: 12, preserveScroll: preserveScroll);
+            return new WidgetSettingsSchema
+            {
+                Title = Name,
+                Version = Version,
+                Description = Description,
+                OnResetDefaults = ResetDefaults,
+                BindRebuild = r => triggerRebuild = r,
+                Appearance = appearance,
+                Behavior = behavior,
+                DataSource = dataSource
+            };
         }
 
-        scroll.Disposed += (_, _) => { _nowPlayingUiCallback = null; _beatMeterUiCallback = null; };
-        RebuildCards(preserveScroll: false);
+        var scroll = WidgetSettingsRenderer.Render(BuildSchema, contentWidth);
+        rootHost = scroll;
+        scroll.Disposed += (_, _) =>
+        {
+            _nowPlayingUiCallback = null;
+            _beatMeterUiCallback = null;
+            _posXInput = null;
+            _posYInput = null;
+        };
         return scroll;
     }
 
@@ -3144,24 +2767,22 @@ internal sealed class MediaGlyphButton : Control
         var g = e.Graphics;
         WonderTheme.SetupGfx(g);
         var r = new RectangleF(0.5f, 0.5f, Width - 1.5f, Height - 1.5f);
-        using var p = WonderTheme.RoundRect(r, 11);
+        using var p = WonderTheme.RoundRect(r, WonderTheme.RadiusControl);
 
         if (_primary)
         {
-            using var grad = new LinearGradientBrush(r,
-                _hover ? WonderTheme.Brand500 : WonderTheme.Brand600,
-                _hover ? WonderTheme.Brand300 : WonderTheme.Brand400, 0f);
-            g.FillPath(grad, p);
+            using var bg = new SolidBrush(_hover ? WonderTheme.AccentHover : WonderTheme.Accent);
+            g.FillPath(bg, p);
         }
         else
         {
-            using var bg = new SolidBrush(_hover ? WonderTheme.BgHover : WonderTheme.BgInput);
-            using var bd = new Pen(_hover ? WonderTheme.Brand600 : WonderTheme.Border, 1f);
+            using var bg = new SolidBrush(_hover ? WonderTheme.Surface2 : WonderTheme.Surface1);
+            using var bd = new Pen(_hover ? WonderTheme.BorderHover : WonderTheme.BorderDefault, 1f);
             g.FillPath(bg, p);
             g.DrawPath(bd, p);
         }
 
-        using var br = new SolidBrush(_primary ? WonderTheme.BgWindow : (_hover ? WonderTheme.Brand400 : WonderTheme.TextMain));
+        using var br = new SolidBrush(_primary ? WonderTheme.TextOnAccent : (_hover ? WonderTheme.Accent : WonderTheme.TextPrimary));
         float cx = Width * 0.5f;
         float cy = Height * 0.5f;
 
@@ -3335,7 +2956,6 @@ internal sealed class SpotifyNameDialog : Form
 
 internal sealed class LiveBeatMeter : Control
 {
-    private static readonly Font BeatFont = new("Segoe UI Semibold", 9.5f, FontStyle.Bold, GraphicsUnit.Pixel);
     private float _bass;
     private float _pulse;
     private bool _beatFlash;
@@ -3363,40 +2983,40 @@ internal sealed class LiveBeatMeter : Control
         WonderTheme.SetupGfx(g);
 
         var r = new RectangleF(0.5f, 0.5f, Width - 1.5f, Height - 1.5f);
-        using var bgP = WonderTheme.RoundRect(r, 9);
-        using var bgBr = new SolidBrush(WonderTheme.BgInput);
-        using var bdPen = new Pen(_beatFlash ? WonderTheme.Brand400 : WonderTheme.Border, _beatFlash ? 1.4f : 1f);
+        using var bgP = WonderTheme.RoundRect(r, WonderTheme.RadiusControl);
+        using var bgBr = new SolidBrush(WonderTheme.Surface2);
+        using var bdPen = new Pen(_beatFlash ? WonderTheme.Accent : WonderTheme.BorderDefault, 1f);
         g.FillPath(bgBr, bgP);
         g.DrawPath(bdPen, bgP);
 
-        // Beat + Locked BPM indicator pill on left
+        // Beat + Locked BPM indicator badge on left
         string badgeText = _bpm >= 60f ? $"BEAT  {Math.Round(_bpm):0} BPM" : "BEAT";
         float pillW = _bpm >= 60f ? 104f : 56f;
         var pillR = new RectangleF(6, 5, pillW, Height - 10);
-        using var pillP = WonderTheme.RoundRect(pillR, 6);
-        using var pillBr = new SolidBrush(_beatFlash ? WonderTheme.Brand500 : Color.FromArgb(40, WonderTheme.Brand600));
+        using var pillP = WonderTheme.RoundRect(pillR, WonderTheme.RadiusBadge);
+        using var pillBr = new SolidBrush(_beatFlash ? WonderTheme.Accent : WonderTheme.AccentTint);
         g.FillPath(pillBr, pillP);
         using var fmtC = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center };
-        using var pillTxt = new SolidBrush(_beatFlash ? WonderTheme.BgWindow : (_bpm >= 60f ? WonderTheme.Brand400 : WonderTheme.TextMuted));
-        g.DrawString(badgeText, BeatFont, pillTxt, pillR, fmtC);
+        using var pillTxt = new SolidBrush(_beatFlash ? WonderTheme.TextOnAccent : (_bpm >= 60f ? WonderTheme.Accent : WonderTheme.TextSecondary));
+        g.DrawString(badgeText, WonderTheme.FontMicro, pillTxt, pillR, fmtC);
 
         // Live bass & beat bar
         float bx = pillR.Right + 10f;
         float bw = MathF.Max(20f, Width - bx - 10f);
-        float bh = 8f;
+        float bh = 6f;
         float by = (Height - bh) * 0.5f;
         var trkR = new RectangleF(bx, by, bw, bh);
-        using var trkP = WonderTheme.RoundRect(trkR, 4);
-        using var trkBr = new SolidBrush(Color.FromArgb(30, 255, 255, 255));
+        using var trkP = WonderTheme.RoundRect(trkR, WonderTheme.RadiusBadge);
+        using var trkBr = new SolidBrush(WonderTheme.Surface1);
         g.FillPath(trkBr, trkP);
 
         float level = MathF.Max(_bass, _pulse);
         if (level > 0.01f)
         {
             float fw = MathF.Max(bh, bw * level);
-            using var fillP = WonderTheme.RoundRect(new RectangleF(bx, by, fw, bh), 4);
-            using var grad = new LinearGradientBrush(trkR, WonderTheme.Brand600, WonderTheme.Brand300, 0f);
-            g.FillPath(grad, fillP);
+            using var fillP = WonderTheme.RoundRect(new RectangleF(bx, by, fw, bh), WonderTheme.RadiusBadge);
+            using var fillBr = new SolidBrush(WonderTheme.Accent);
+            g.FillPath(fillBr, fillP);
         }
     }
 }

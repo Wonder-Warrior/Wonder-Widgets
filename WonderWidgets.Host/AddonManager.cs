@@ -171,7 +171,7 @@ public sealed class AddonManager : IWidgetHost, IDisposable
         if (addon == null) return;
 
         _state.EnabledAddons[addon.Id] = enabled;
-        bool isSuspended = IsAddonSuspended(addon.Id);
+        bool isSuspended = IsAddonSuspended(addon);
         if (enabled && !isSuspended && !addon.IsRunning) addon.Start();
         else if (!enabled && addon.IsRunning) addon.Stop();
 
@@ -180,10 +180,17 @@ public sealed class AddonManager : IWidgetHost, IDisposable
         Win32.TrimWorkingSet();
     }
 
-    private bool IsAddonSuspended(string addonId)
+    private bool IsAddonSuspended(IWidgetAddon addon)
     {
-        foreach (var set in _suspendBySource.Values)
-            if (set.Contains(addonId)) return true;
+        foreach (var kv in _suspendBySource)
+        {
+            if (!kv.Value.Contains(addon.Id)) continue;
+            if ((kv.Key.Equals("wonder-gamemode", StringComparison.OrdinalIgnoreCase)
+                 || kv.Key.Equals("game-mode", StringComparison.OrdinalIgnoreCase))
+                && !addon.PauseInGameMode)
+                continue;
+            return true;
+        }
         return false;
     }
 
@@ -213,7 +220,7 @@ public sealed class AddonManager : IWidgetHost, IDisposable
             bool userEnabled = _state.EnabledAddons.TryGetValue(addon.Id, out bool saved) ? saved : addon.EnabledByDefault;
             if (!userEnabled) continue;
 
-            bool shouldSuspend = IsAddonSuspended(addon.Id);
+            bool shouldSuspend = IsAddonSuspended(addon);
             if (shouldSuspend && addon.IsRunning)
             {
                 try { addon.Stop(); } catch { }
@@ -231,7 +238,25 @@ public sealed class AddonManager : IWidgetHost, IDisposable
     }
 
     public void OpenDashboard(string? selectAddonId = null) => _openDashboardAction(selectAddonId);
-    public void NotifyAddonStateChanged(string addonId) => AddonsChanged?.Invoke();
+    public void NotifyAddonStateChanged(string addonId)
+    {
+        // Re-evaluate suspension in case a widget changed its local PauseInGameMode policy
+        if (_suspendBySource.Count > 0)
+        {
+            var addon = _addons.FirstOrDefault(a => a.Id.Equals(addonId, StringComparison.OrdinalIgnoreCase));
+            if (addon != null)
+            {
+                bool userEnabled = _state.EnabledAddons.TryGetValue(addon.Id, out bool saved) ? saved : addon.EnabledByDefault;
+                if (userEnabled)
+                {
+                    bool shouldSuspend = IsAddonSuspended(addon);
+                    if (shouldSuspend && addon.IsRunning) { try { addon.Stop(); } catch { } }
+                    else if (!shouldSuspend && !addon.IsRunning) { try { addon.Start(); } catch { } }
+                }
+            }
+        }
+        AddonsChanged?.Invoke();
+    }
     public void RequestMemoryTrim() => Win32.TrimWorkingSet();
 
     private HostState LoadState()

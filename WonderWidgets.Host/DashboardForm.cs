@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Runtime.InteropServices;
+using Microsoft.Win32;
 using WonderWidgets.SDK;
 
 namespace WonderWidgets.Host;
@@ -341,6 +342,12 @@ public sealed class DashboardForm : Form
         statusBtn.Click += (_, _) => SelectView("status");
         _sidebar.Controls.Add(statusBtn);
         _navButtons["status"] = statusBtn;
+        y += 38;
+
+        var appSettingsBtn = new WonderNavButton("App Settings", btnW, 34) { Location = new Point(12, y) };
+        appSettingsBtn.Click += (_, _) => SelectView("settings");
+        _sidebar.Controls.Add(appSettingsBtn);
+        _navButtons["settings"] = appSettingsBtn;
         y += 46;
 
         var sep = new Panel { Location = new Point(12, y), Size = new Size(btnW, 1), BackColor = WonderTheme.BorderDefaultOpaque };
@@ -445,6 +452,11 @@ public sealed class DashboardForm : Form
                 _contentHost.Controls.Add(newView);
                 StartStatusTimer();
             }
+            else if (id == "settings")
+            {
+                newView = BuildAppSettingsView(cw);
+                _contentHost.Controls.Add(newView);
+            }
             else
             {
                 var addon = _manager.Addons.FirstOrDefault(a => a.Id.Equals(id, StringComparison.OrdinalIgnoreCase));
@@ -496,8 +508,8 @@ public sealed class DashboardForm : Form
             string meta = $"{activeCount} / {_manager.Addons.Count} ACTIVE  —  SELECT ANY MODULE TO CONFIGURE";
             WonderTheme.DrawTrackedString(g, meta, WonderTheme.FontMicro, bMeta, 18f, 45f, WonderTheme.TrackingMicro);
         };
-        var btnStatusQuick = new WonderButton("Status & Updates", 142, 32) { Location = new Point(cw - 158, 22) };
-        btnStatusQuick.Click += (_, _) => SelectView("status");
+        var btnStatusQuick = new WonderButton("App Settings", 124, 32) { Location = new Point(cw - 140, 22) };
+        btnStatusQuick.Click += (_, _) => SelectView("settings");
         headerBand.Controls.Add(btnStatusQuick);
         cards.Add(headerBand);
 
@@ -638,8 +650,8 @@ public sealed class DashboardForm : Form
         var scroll = new WonderScrollPanel { Dock = DockStyle.Fill };
         var cards = new List<Control>();
 
-        // Overview & Updates card
-        var cVer = new WonderCard("System Status & Updates", cw, 134);
+        // Runtime Overview card (strictly telemetry — updates live in App Settings)
+        var cVer = new WonderCard("Runtime Overview", cw, 98);
         cVer.Controls.Add(new Label
         {
             Text = $"VERSION {AppVersion}   /   {_manager.Addons.Count} MODULES   /   {_manager.Addons.Count(a => a.IsRunning)} ACTIVE",
@@ -658,43 +670,7 @@ public sealed class DashboardForm : Form
             BackColor = Color.Transparent,
             Font = WonderTheme.FontMicro
         };
-
-        string initUpdText = _latestUpdate == null
-            ? "Click Check for Updates to query GitHub Releases."
-            : (!string.IsNullOrEmpty(_latestUpdate.ErrorMessage)
-                ? _latestUpdate.ErrorMessage
-                : (_latestUpdate.UpdateAvailable
-                    ? $"Update available: v{_latestUpdate.LatestVersion} (current: v{_latestUpdate.CurrentVersion})"
-                    : $"Up to date (v{_latestUpdate.CurrentVersion})"));
-
-        var lblUpd = new Label
-        {
-            Text = initUpdText,
-            Location = new Point(16, 94),
-            Size = new Size(cw - 320, 22),
-            ForeColor = _latestUpdate is { UpdateAvailable: true } ? WonderTheme.Accent : WonderTheme.TextSecondary,
-            BackColor = Color.Transparent,
-            Font = WonderTheme.FontSmall
-        };
-
-        var btnInstallUpd = new WonderButton("Download & Install", 146, 32, primary: true)
-        {
-            Location = new Point(cw - 314, 88),
-            Visible = _latestUpdate is { UpdateAvailable: true }
-        };
-        btnInstallUpd.Click += (_, _) =>
-        {
-            if (_latestUpdate != null)
-                _ = DownloadAndInstallUpdateAsync(_latestUpdate, lblUpd, btnInstallUpd);
-        };
-
-        var btnCheckUpd = new WonderButton("Check for Updates", 146, 32)
-        {
-            Location = new Point(cw - 160, 88)
-        };
-        btnCheckUpd.Click += (_, _) => _ = RunUpdateCheckAsync(silent: false, statusLabel: lblUpd, installBtn: btnInstallUpd);
-
-        cVer.Controls.AddRange([_uptimeLabel, lblUpd, btnInstallUpd, btnCheckUpd]);
+        cVer.Controls.Add(_uptimeLabel);
         cards.Add(cVer);
 
         // Live Performance Graphs
@@ -716,6 +692,139 @@ public sealed class DashboardForm : Form
 
         scroll.SetContent(cards, gap: 12);
         return scroll;
+    }
+
+    private Control BuildAppSettingsView(int cw)
+    {
+        var scroll = new WonderScrollPanel { Dock = DockStyle.Fill };
+        var cards = new List<Control>();
+        int innerW = cw - 32;
+
+        // 1. General & Startup (strictly app-wide settings)
+        var cGen = new WonderCard("Global Application Settings", cw, 146);
+        var togStartup = new WonderToggle("Launch Wonder Widgets when Windows starts", IsRunAtStartupEnabled(), innerW)
+        {
+            Location = new Point(16, 50)
+        };
+        togStartup.Toggled += SetRunAtStartup;
+        cGen.Controls.Add(togStartup);
+
+        cGen.Controls.Add(new Label
+        {
+            Text = "GLOBAL DASHBOARD SHORTCUT",
+            Location = new Point(16, 90),
+            AutoSize = true,
+            ForeColor = WonderTheme.TextMetadata,
+            BackColor = Color.Transparent,
+            Font = WonderTheme.FontMicro
+        });
+        cGen.Controls.Add(new WonderBadge("CTRL + ALT + M", WonderBadgeTone.Accent, 118, 22)
+        {
+            Location = new Point(16, 110)
+        });
+        cGen.Controls.Add(new Label
+        {
+            Text = "Toggles the dashboard window from anywhere. Individual widget settings are isolated inside each module tab.",
+            Location = new Point(144, 112),
+            Size = new Size(Math.Max(180, innerW - 128), 20),
+            ForeColor = WonderTheme.TextSecondary,
+            BackColor = Color.Transparent,
+            Font = WonderTheme.FontSmall
+        });
+        cards.Add(cGen);
+
+        // 2. Updates
+        var cUpd = new WonderCard("Software Updates", cw, 112);
+        string initUpdText = _latestUpdate == null
+            ? "Click Check for Updates to query GitHub Releases."
+            : (!string.IsNullOrEmpty(_latestUpdate.ErrorMessage)
+                ? _latestUpdate.ErrorMessage
+                : (_latestUpdate.UpdateAvailable
+                    ? $"Update available: v{_latestUpdate.LatestVersion} (current: v{_latestUpdate.CurrentVersion})"
+                    : $"Up to date (v{_latestUpdate.CurrentVersion})"));
+
+        var lblUpd = new Label
+        {
+            Text = initUpdText,
+            Location = new Point(16, 56),
+            Size = new Size(Math.Max(180, cw - 332), 22),
+            ForeColor = _latestUpdate is { UpdateAvailable: true } ? WonderTheme.Accent : WonderTheme.TextSecondary,
+            BackColor = Color.Transparent,
+            Font = WonderTheme.FontSmall
+        };
+
+        var btnInstallUpd = new WonderButton("Download & Install", 146, 32, primary: true)
+        {
+            Location = new Point(cw - 314, 52),
+            Visible = _latestUpdate is { UpdateAvailable: true }
+        };
+        btnInstallUpd.Click += (_, _) =>
+        {
+            if (_latestUpdate != null)
+                _ = DownloadAndInstallUpdateAsync(_latestUpdate, lblUpd, btnInstallUpd);
+        };
+
+        var btnCheckUpd = new WonderButton("Check for Updates", 146, 32)
+        {
+            Location = new Point(cw - 160, 52)
+        };
+        btnCheckUpd.Click += (_, _) => _ = RunUpdateCheckAsync(silent: false, statusLabel: lblUpd, installBtn: btnInstallUpd);
+
+        cUpd.Controls.AddRange([lblUpd, btnInstallUpd, btnCheckUpd]);
+        cards.Add(cUpd);
+
+        // 3. Storage & Packages
+        var cPaths = new WonderCard("Packages & Local Storage", cw, 96);
+        int btnW = (innerW - 16) / 3;
+        var bInst = new WonderButton("+ Install Addon (.wwa)", btnW, 32, primary: true) { Location = new Point(16, 50) };
+        bInst.Click += (_, _) => BrowseInstallAddon();
+
+        var bAddons = new WonderButton("Open Addons Folder", btnW, 32) { Location = new Point(16 + btnW + 8, 50) };
+        bAddons.Click += (_, _) => { try { Process.Start(new ProcessStartInfo(_manager.AddonsDirectory) { UseShellExecute = true }); } catch { } };
+
+        var bCfg = new WonderButton("Open Config Folder", innerW - (btnW + 8) * 2, 32) { Location = new Point(16 + (btnW + 8) * 2, 50) };
+        bCfg.Click += (_, _) => { try { Process.Start(new ProcessStartInfo(_manager.ConfigDirectory) { UseShellExecute = true }); } catch { } };
+
+        cPaths.Controls.AddRange([bInst, bAddons, bCfg]);
+        cards.Add(cPaths);
+
+        scroll.SetContent(cards, gap: 12);
+        return scroll;
+    }
+
+    private static bool IsRunAtStartupEnabled()
+    {
+        try
+        {
+            using var runKey = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Run", false);
+            if (runKey?.GetValue("WonderWidgets") is string val && !string.IsNullOrWhiteSpace(val))
+                return true;
+            string lnk = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Startup), "Wonder Widgets.lnk");
+            return File.Exists(lnk);
+        }
+        catch { return false; }
+    }
+
+    private static void SetRunAtStartup(bool enabled)
+    {
+        try
+        {
+            using var runKey = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Run", writable: true);
+            string? exe = Environment.ProcessPath;
+            if (runKey != null)
+            {
+                if (enabled && !string.IsNullOrEmpty(exe))
+                    runKey.SetValue("WonderWidgets", $"\"{exe}\"");
+                else
+                    runKey.DeleteValue("WonderWidgets", throwOnMissingValue: false);
+            }
+            if (!enabled)
+            {
+                string lnk = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Startup), "Wonder Widgets.lnk");
+                if (File.Exists(lnk)) File.Delete(lnk);
+            }
+        }
+        catch { }
     }
 
     private void StartStatusTimer()
