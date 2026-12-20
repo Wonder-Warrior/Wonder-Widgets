@@ -626,19 +626,88 @@ internal sealed class DockWindowTracker : IDisposable
             }
             finally { target.UnlockBits(data); }
 
-            // Sample inner ring at 14% inset (inside any 1-3px border outline, outside centered glyph)
+            // Sample inner ring at 14% inset (inside any 1-4px outer shell border, outside centered glyph)
             int insetX = Math.Max(4, (int)(w * 0.14f));
             int insetY = Math.Max(4, (int)(h * 0.14f));
+            int ringTotal = 0, ringTransparent = 0;
+
+            for (int x = insetX; x < w - insetX; x += 2)
+            {
+                foreach (int y in new[] { insetY, h - 1 - insetY })
+                {
+                    ringTotal++;
+                    if (buf[y * stride + x * 4 + 3] < 32) ringTransparent++;
+                }
+            }
+            for (int y = insetY; y < h - insetY; y += 2)
+            {
+                foreach (int x in new[] { insetX, w - 1 - insetX })
+                {
+                    ringTotal++;
+                    if (buf[y * stride + x * 4 + 3] < 32) ringTransparent++;
+                }
+            }
+
+            // CASE A: Windows Shell 1-4px gray border frame around a TRANSPARENT interior with a tiny centered icon!
+            if (ringTotal > 0 && ringTransparent >= ringTotal * 0.85f)
+            {
+                int padXA = Math.Max(6, (int)(w * 0.08f));
+                int padYA = Math.Max(6, (int)(h * 0.08f));
+                int tMinX = w, tMinY = h, tMaxX = -1, tMaxY = -1;
+                for (int y = padYA; y < h - padYA; y++)
+                {
+                    int row = y * stride;
+                    for (int x = padXA; x < w - padXA; x++)
+                    {
+                        if (buf[row + x * 4 + 3] > 24)
+                        {
+                            if (x < tMinX) tMinX = x;
+                            if (x > tMaxX) tMaxX = x;
+                            if (y < tMinY) tMinY = y;
+                            if (y > tMaxY) tMaxY = y;
+                        }
+                    }
+                }
+                if (tMaxX > tMinX && tMaxY > tMinY)
+                {
+                    int iw = tMaxX - tMinX + 1;
+                    int ih = tMaxY - tMinY + 1;
+                    if (iw >= w * 0.08f && ih >= h * 0.08f && iw <= w * 0.72f && ih <= h * 0.72f)
+                    {
+                        tMinX = Math.Max(padXA, tMinX - 1);
+                        tMinY = Math.Max(padYA, tMinY - 1);
+                        tMaxX = Math.Min(w - padXA - 1, tMaxX + 1);
+                        tMaxY = Math.Min(h - padYA - 1, tMaxY + 1);
+                        int cwA = tMaxX - tMinX + 1;
+                        int chA = tMaxY - tMinY + 1;
+                        var cleanA = new Bitmap(cwA, chA, PixelFormat.Format32bppArgb);
+                        var outDataA = cleanA.LockBits(new Rectangle(0, 0, cwA, chA), ImageLockMode.WriteOnly, PixelFormat.Format32bppArgb);
+                        try
+                        {
+                            int outStrideA = Math.Abs(outDataA.Stride);
+                            byte[] outBufA = new byte[outStrideA * chA];
+                            for (int y = 0; y < chA; y++)
+                                Buffer.BlockCopy(buf, (tMinY + y) * stride + tMinX * 4, outBufA, y * outStrideA, cwA * 4);
+                            Marshal.Copy(outBufA, 0, outDataA.Scan0, outBufA.Length);
+                        }
+                        finally { cleanA.UnlockBits(outDataA); }
+                        return cleanA;
+                    }
+                }
+                return null;
+            }
+
+            // CASE B: Opaque flat dark/neutral tile plate wrapping a tiny centered icon
             int refOff = insetY * stride + insetX * 4;
             byte refB = buf[refOff], refG = buf[refOff + 1], refR = buf[refOff + 2], refA = buf[refOff + 3];
-            if (refA < 100) return null; // Already transparent background; regular alpha trim handles it!
+            if (refA < 100) return null;
 
-            // Must be a dark or low-saturation neutral plate (not a vibrant full-bleed app icon)
             int maxC = Math.Max(refR, Math.Max(refG, refB));
             int minC = Math.Min(refR, Math.Min(refG, refB));
             if (maxC - minC > 24 || maxC > 90) return null;
 
-            int ringTotal = 0, ringMatch = 0;
+            ringTotal = 0;
+            int ringMatch = 0;
             for (int x = insetX; x < w - insetX; x += 2)
             {
                 foreach (int y in new[] { insetY, h - 1 - insetY })
