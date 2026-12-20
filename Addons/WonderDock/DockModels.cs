@@ -88,6 +88,8 @@ public sealed class WonderDockConfig
     // Pinned Applications
     public bool ImportedTaskbarPins { get; set; } = false;
     public List<DockPinnedApp> PinnedApps { get; set; } = [];
+    public bool HasCustomStartPins { get; set; } = false;
+    public List<DockPinnedApp> StartMenuPinnedApps { get; set; } = [];
 
     public WonderDockConfig Clone() =>
         JsonSerializer.Deserialize<WonderDockConfig>(JsonSerializer.Serialize(this))!;

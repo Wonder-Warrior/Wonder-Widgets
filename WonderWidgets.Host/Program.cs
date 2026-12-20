@@ -90,7 +90,7 @@ internal sealed class HostApplicationContext : ApplicationContext
         _trayIcon.MouseClick += (_, e) =>
         {
             if (e.Button == MouseButtons.Left)
-                OpenDashboard(null);
+                ToggleDashboard();
         };
         _trayIcon.MouseDoubleClick += (_, e) =>
         {

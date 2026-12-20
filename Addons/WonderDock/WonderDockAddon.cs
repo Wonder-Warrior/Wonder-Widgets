@@ -56,6 +56,9 @@ public sealed class WonderDockAddon : IWidgetAddon
                 _cfg.PinnedApps.RemoveAll(p => p.TargetPath.Equals(target, StringComparison.OrdinalIgnoreCase));
                 SaveAndApply();
             },
+            onPinStartApp: PinStartApp,
+            onUnpinStartApp: UnpinStartApp,
+            onMoveStartApp: MoveStartApp,
             onOpenSettings: () => _host?.OpenDashboard(Id));
         _overlay.Show();
         _winKeyHook = new WinKeyInterceptor(() =>
@@ -94,11 +97,72 @@ public sealed class WonderDockAddon : IWidgetAddon
         SaveAndApply();
     }
 
+    private void EnsureStartPinsMaterialized()
+    {
+        _cfg.StartMenuPinnedApps ??= [];
+        if (!_cfg.HasCustomStartPins)
+        {
+            if (_cfg.StartMenuPinnedApps.Count == 0 && _cfg.PinnedApps.Count > 0)
+            {
+                foreach (var p in _cfg.PinnedApps)
+                {
+                    _cfg.StartMenuPinnedApps.Add(new DockPinnedApp
+                    {
+                        Name = p.Name,
+                        TargetPath = p.TargetPath,
+                        ProcessName = p.ProcessName,
+                        Arguments = p.Arguments,
+                        IconPath = p.IconPath
+                    });
+                }
+            }
+            _cfg.HasCustomStartPins = true;
+        }
+    }
+
+    private void PinStartApp(DockPinnedApp app)
+    {
+        EnsureStartPinsMaterialized();
+        if (!_cfg.StartMenuPinnedApps.Any(p =>
+                (!string.IsNullOrWhiteSpace(app.TargetPath) && p.TargetPath.Equals(app.TargetPath, StringComparison.OrdinalIgnoreCase)) ||
+                (!string.IsNullOrWhiteSpace(app.Name) && p.Name.Equals(app.Name, StringComparison.OrdinalIgnoreCase))))
+        {
+            _cfg.StartMenuPinnedApps.Add(app);
+            SaveConfig();
+        }
+    }
+
+    private void UnpinStartApp(string target)
+    {
+        EnsureStartPinsMaterialized();
+        _cfg.StartMenuPinnedApps.RemoveAll(p =>
+            p.TargetPath.Equals(target, StringComparison.OrdinalIgnoreCase) ||
+            p.Name.Equals(target, StringComparison.OrdinalIgnoreCase));
+        SaveConfig();
+    }
+
+    private void MoveStartApp(string target, int delta)
+    {
+        EnsureStartPinsMaterialized();
+        int idx = _cfg.StartMenuPinnedApps.FindIndex(p =>
+            p.TargetPath.Equals(target, StringComparison.OrdinalIgnoreCase) ||
+            p.Name.Equals(target, StringComparison.OrdinalIgnoreCase));
+        if (idx < 0) return;
+        int next = idx + delta;
+        if (next < 0 || next >= _cfg.StartMenuPinnedApps.Count) return;
+        (_cfg.StartMenuPinnedApps[idx], _cfg.StartMenuPinnedApps[next]) = (_cfg.StartMenuPinnedApps[next], _cfg.StartMenuPinnedApps[idx]);
+        SaveConfig();
+    }
+
     public void ResetDefaults()
     {
         var keepPins = _cfg.PinnedApps;
+        var keepStartPins = _cfg.StartMenuPinnedApps;
+        bool keepCustomStart = _cfg.HasCustomStartPins;
         _cfg = DockPresets.All["Wonder Emerald"]();
         _cfg.PinnedApps = keepPins;
+        _cfg.StartMenuPinnedApps = keepStartPins;
+        _cfg.HasCustomStartPins = keepCustomStart;
         _cfg.ImportedTaskbarPins = true;
         SaveAndApply();
     }
@@ -130,10 +194,14 @@ public sealed class WonderDockAddon : IWidgetAddon
                     if (DockPresets.All.TryGetValue(name, out var factory))
                     {
                         var pins = _cfg.PinnedApps;
+                        var startPins = _cfg.StartMenuPinnedApps;
+                        bool hasCustomStart = _cfg.HasCustomStartPins;
                         bool hideTb = _cfg.HideWindowsTaskbar;
                         bool pauseGm = _cfg.PauseInGameMode;
                         _cfg = factory();
                         _cfg.PinnedApps = pins;
+                        _cfg.StartMenuPinnedApps = startPins;
+                        _cfg.HasCustomStartPins = hasCustomStart;
                         _cfg.ImportedTaskbarPins = true;
                         _cfg.HideWindowsTaskbar = hideTb;
                         _cfg.PauseInGameMode = pauseGm;
@@ -233,7 +301,8 @@ public sealed class WonderDockAddon : IWidgetAddon
             DataSource =
             [
                 new CustomSlotItem("Dock Module Manager (Add / Remove / Reorder)", BuildModuleManagerPanel),
-                new CustomSlotItem("Pinned Applications", BuildPinnedAppsPanel)
+                new CustomSlotItem("Dock Pinned Applications", BuildPinnedAppsPanel),
+                new CustomSlotItem("Start Menu Pinned Applications", BuildStartPinnedAppsPanel)
             ]
         };
     }
@@ -448,6 +517,122 @@ public sealed class WonderDockAddon : IWidgetAddon
         return host;
     }
 
+    private Control BuildStartPinnedAppsPanel(int w)
+    {
+        var host = new Panel { Size = new Size(w, 80), BackColor = Color.Transparent };
+
+        void RebuildStartPins()
+        {
+            host.SuspendLayout();
+            foreach (Control c in host.Controls) c.Dispose();
+            host.Controls.Clear();
+
+            _cfg.StartMenuPinnedApps ??= [];
+            int my = 0;
+
+            var btnAddPin = new WonderButton("+ Pin App...", 130, 32, primary: true) { Location = new Point(0, my) };
+            btnAddPin.Click += (_, _) =>
+            {
+                using var dlg = new OpenFileDialog
+                {
+                    Title = "Select App or Shortcut to Pin to Start Menu",
+                    Filter = "Apps & Shortcuts|*.exe;*.lnk|All Files|*.*",
+                    DereferenceLinks = false
+                };
+                if (dlg.ShowDialog() == DialogResult.OK)
+                {
+                    string path = dlg.FileName;
+                    string resolved = path.EndsWith(".lnk", StringComparison.OrdinalIgnoreCase)
+                        ? DockWindowTracker.ResolveShortcutTarget(path) : path;
+                    string name = Path.GetFileNameWithoutExtension(path);
+                    string proc = !string.IsNullOrWhiteSpace(resolved)
+                        ? Path.GetFileNameWithoutExtension(resolved) : name;
+                    PinStartApp(new DockPinnedApp
+                    {
+                        Name = name,
+                        TargetPath = path,
+                        ProcessName = proc,
+                        IconPath = !string.IsNullOrWhiteSpace(resolved) && File.Exists(resolved) ? resolved : path
+                    });
+                    RebuildStartPins();
+                }
+            };
+
+            var btnCopyDock = new WonderButton("Import from Dock", 160, 32) { Location = new Point(138, my) };
+            btnCopyDock.Click += (_, _) =>
+            {
+                foreach (var app in _cfg.PinnedApps)
+                {
+                    PinStartApp(new DockPinnedApp
+                    {
+                        Name = app.Name,
+                        TargetPath = app.TargetPath,
+                        ProcessName = app.ProcessName,
+                        Arguments = app.Arguments,
+                        IconPath = app.IconPath
+                    });
+                }
+                RebuildStartPins();
+            };
+
+            host.Controls.AddRange([btnAddPin, btnCopyDock]);
+            my += 40;
+
+            for (int idx = 0; idx < _cfg.StartMenuPinnedApps.Count; idx++)
+            {
+                int i = idx;
+                var app = _cfg.StartMenuPinnedApps[i];
+                var row = new Panel { Location = new Point(0, my), Size = new Size(w, 32), BackColor = WonderTheme.Surface2 };
+                row.Controls.Add(new Label
+                {
+                    Text = $"{app.Name}  ({app.ProcessName})",
+                    Location = new Point(10, 7),
+                    Size = new Size(Math.Max(80, w - 160), 18),
+                    ForeColor = WonderTheme.TextPrimary,
+                    BackColor = Color.Transparent,
+                    Font = WonderTheme.FontSmall
+                });
+                var bUp = new WonderButton("↑", 26, 24) { Location = new Point(w - 138, 4) };
+                bUp.Click += (_, _) => { if (i > 0) { (_cfg.StartMenuPinnedApps[i - 1], _cfg.StartMenuPinnedApps[i]) = (_cfg.StartMenuPinnedApps[i], _cfg.StartMenuPinnedApps[i - 1]); _cfg.HasCustomStartPins = true; SaveConfig(); RebuildStartPins(); } };
+                var bDn = new WonderButton("↓", 26, 24) { Location = new Point(w - 108, 4) };
+                bDn.Click += (_, _) => { if (i + 1 < _cfg.StartMenuPinnedApps.Count) { (_cfg.StartMenuPinnedApps[i + 1], _cfg.StartMenuPinnedApps[i]) = (_cfg.StartMenuPinnedApps[i], _cfg.StartMenuPinnedApps[i + 1]); _cfg.HasCustomStartPins = true; SaveConfig(); RebuildStartPins(); } };
+                var bRm = new WonderButton("Remove", 68, 24, danger: true) { Location = new Point(w - 74, 4) };
+                bRm.Click += (_, _) => { _cfg.StartMenuPinnedApps.RemoveAt(i); _cfg.HasCustomStartPins = true; SaveConfig(); RebuildStartPins(); };
+                row.Controls.AddRange([bUp, bDn, bRm]);
+                host.Controls.Add(row);
+                my += 36;
+            }
+
+            if (_cfg.StartMenuPinnedApps.Count == 0)
+            {
+                host.Controls.Add(new Label
+                {
+                    Text = "Right-click any app in Start Menu or click + Pin App... to pin apps to Start.",
+                    Location = new Point(0, my + 2),
+                    Size = new Size(w, 20),
+                    ForeColor = WonderTheme.TextSecondary,
+                    BackColor = Color.Transparent,
+                    Font = WonderTheme.FontSmall
+                });
+                my += 24;
+            }
+
+            int oldH = host.Height;
+            host.Height = my;
+            host.ResumeLayout(true);
+
+            if (oldH != my && host.Parent is Panel card && card.Parent is Panel inner)
+            {
+                int delta = my - oldH;
+                card.Height += delta;
+                inner.Height += delta;
+            }
+        }
+
+        RebuildStartPins();
+        return host;
+    }
+
     private static Label MakeFieldLabel(string text, int x, int y) => new()
     {
         Text = text,
@@ -465,6 +650,7 @@ public sealed class WonderDockAddon : IWidgetAddon
             if (File.Exists(_cfgPath))
                 _cfg = JsonSerializer.Deserialize<WonderDockConfig>(File.ReadAllText(_cfgPath)) ?? DockPresets.All["Seelen UI"]();
             _cfg.PinnedApps ??= [];
+            _cfg.StartMenuPinnedApps ??= [];
             if (_cfg.DockModules == null || _cfg.DockModules.Count == 0)
             {
                 _cfg.DockModules = ["start", "search", "taskview", "divider", "pinned", "running", "divider", "player", "recycle-bin", "show-desktop"];

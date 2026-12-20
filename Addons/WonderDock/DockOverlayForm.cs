@@ -20,6 +20,9 @@ internal sealed unsafe class DockOverlayForm : Form
     private readonly DockWindowTracker _tracker;
     private readonly Action<DockPinnedApp> _onPinApp;
     private readonly Action<string> _onUnpinApp;
+    private readonly Action<DockPinnedApp> _onPinStartApp;
+    private readonly Action<string> _onUnpinStartApp;
+    private readonly Action<string, int> _onMoveStartApp;
     private readonly Action _onOpenSettings;
 
     private WonderDockConfig _cfg;
@@ -58,6 +61,9 @@ internal sealed unsafe class DockOverlayForm : Form
     private volatile bool _overlappedByWindow;
     private bool _cursorInDock;
     private bool _menuOpen;
+    private long _lastStartMenuClosedTick;
+    private long _lastContextMenuClosedTick;
+    private bool _startMenuClosedOnMouseDown;
     private DockStartMenuForm? _startMenu;
     private DockPreviewPopup? _previewPopup;
     private long _previewHideTick;
@@ -99,12 +105,18 @@ internal sealed unsafe class DockOverlayForm : Form
         DockWindowTracker tracker,
         Action<DockPinnedApp> onPinApp,
         Action<string> onUnpinApp,
+        Action<DockPinnedApp> onPinStartApp,
+        Action<string> onUnpinStartApp,
+        Action<string, int> onMoveStartApp,
         Action onOpenSettings)
     {
         _cfg = cfg;
         _tracker = tracker;
         _onPinApp = onPinApp;
         _onUnpinApp = onUnpinApp;
+        _onPinStartApp = onPinStartApp;
+        _onUnpinStartApp = onUnpinStartApp;
+        _onMoveStartApp = onMoveStartApp;
         _onOpenSettings = onOpenSettings;
 
         Text = "Wonder Widgets - Dock";
@@ -198,22 +210,46 @@ internal sealed unsafe class DockOverlayForm : Form
     public void PreviewStartMenu()
     {
         if (IsDisposed || !IsHandleCreated) return;
+        if (_startMenu != null && !_startMenu.IsDisposed)
+        {
+            _startMenu.Close();
+            return;
+        }
+        if ((Environment.TickCount64 - _lastStartMenuClosedTick) < 320)
+        {
+            _lastStartMenuClosedTick = 0;
+            return;
+        }
         int ax = Left + Width / 2;
         int ay = _cfg.Position == "Top"
             ? Top + (int)_pillBounds.Bottom + 8
             : Top + (int)_pillBounds.Top;
-        if (_startMenu != null && !_startMenu.IsDisposed)
-        {
-            _startMenu.Close();
-        }
+        OpenStartMenuAt(new Point(ax, ay));
+    }
+
+    private void OpenStartMenuAt(Point anchorScreenPt)
+    {
         _menuOpen = true;
-        _startMenu = new DockStartMenuForm(_cfg, _tracker, new Point(ax, ay), _onPinApp, onClosed: () =>
-        {
-            _menuOpen = false;
-            _startMenu = null;
-            WakeAnimator();
-        });
+        _startMenu = new DockStartMenuForm(
+            _cfg,
+            _tracker,
+            anchorScreenPt,
+            onPinDockApp: _onPinApp,
+            onUnpinDockApp: _onUnpinApp,
+            onPinStartApp: _onPinStartApp,
+            onUnpinStartApp: _onUnpinStartApp,
+            onMoveStartApp: _onMoveStartApp,
+            onClosed: () =>
+            {
+                _menuOpen = false;
+                _startMenu = null;
+                _lastStartMenuClosedTick = Environment.TickCount64;
+                _lastIdleRenderKey = "";
+                WakeAnimator();
+            });
         _startMenu.Show();
+        _lastIdleRenderKey = "";
+        RenderAndCommit(forceFull: false);
     }
 
     private void StartVsyncLoop()
@@ -1242,7 +1278,9 @@ internal sealed unsafe class DockOverlayForm : Form
             // Highlight lifts & zooms seamlessly with the icon (matching Dock Corner Radius).
             // When hovered over a visible dock bar, use a sleek dock-matched elevated surface fill so
             // the lifted portion above the dock edge stays uniform with zero horizontal border seam.
-            if (item.IsFocused || item.HoverGlow > 0.03f)
+            bool isStartOpenHere = _startMenu != null && !_startMenu.IsDisposed && item.Kind == DockEntryKind.StartButton;
+            bool isActiveTile = item.IsFocused || isStartOpenHere;
+            if (isActiveTile || item.HoverGlow > 0.03f)
             {
                 float tileRad = MathF.Min(Math.Clamp(_cfg.CornerRadius, 0, 36), sz * 0.5f);
                 using var gp = WonderTheme.RoundRect(tileRect, tileRad);
@@ -1257,12 +1295,12 @@ internal sealed unsafe class DockOverlayForm : Form
                 }
                 else
                 {
-                    int fillA = Math.Clamp((int)((item.IsFocused ? 16f : 0f) + item.HoverGlow * 24f), 0, 38);
+                    int fillA = Math.Clamp((int)((isActiveTile ? 18f : 0f) + item.HoverGlow * 24f), 0, 38);
                     using var gbr = new SolidBrush(Color.FromArgb(fillA, 255, 255, 255));
                     g.FillPath(gbr, gp);
                 }
 
-                int rimA = Math.Clamp((int)((item.IsFocused ? 18f : 0f) + item.HoverGlow * 34f), 0, 48);
+                int rimA = Math.Clamp((int)((isActiveTile ? 22f : 0f) + item.HoverGlow * 34f), 0, 48);
                 if (rimA > 4)
                 {
                     using var rpen = new Pen(Color.FromArgb(rimA, 255, 255, 255), 1f);
@@ -1692,18 +1730,16 @@ internal sealed unsafe class DockOverlayForm : Form
             _startMenu.Close();
             return;
         }
+        if ((Environment.TickCount64 - _lastStartMenuClosedTick) < 220)
+        {
+            _lastStartMenuClosedTick = 0;
+            return;
+        }
         int ax = Left + Width / 2;
         int ay = _cfg.Position == "Top"
             ? Top + (int)_pillBounds.Bottom + 8
             : Top + (int)_pillBounds.Top;
-        _menuOpen = true;
-        _startMenu = new DockStartMenuForm(_cfg, _tracker, new Point(ax, ay), _onPinApp, onClosed: () =>
-        {
-            _menuOpen = false;
-            _startMenu = null;
-            WakeAnimator();
-        });
-        _startMenu.Show();
+        OpenStartMenuAt(new Point(ax, ay));
     }
 
     private void ToggleCustomStartMenu(DockItemModel startItem)
@@ -1713,26 +1749,34 @@ internal sealed unsafe class DockOverlayForm : Form
             _startMenu.Close();
             return;
         }
+        if (_startMenuClosedOnMouseDown || (Environment.TickCount64 - _lastStartMenuClosedTick) < 320)
+        {
+            _startMenuClosedOnMouseDown = false;
+            _lastStartMenuClosedTick = 0;
+            return;
+        }
 
         int ax = Left + (int)(startItem.LastHitRect.X + startItem.LastHitRect.Width * 0.5f);
         int ay = _cfg.Position == "Top"
             ? Top + (int)_pillBounds.Bottom + 8
             : Top + (int)_pillBounds.Top;
-
-        _menuOpen = true;
-        _startMenu = new DockStartMenuForm(_cfg, _tracker, new Point(ax, ay), _onPinApp, onClosed: () =>
-        {
-            _menuOpen = false;
-            _startMenu = null;
-            WakeAnimator();
-        });
-        _startMenu.Show();
+        OpenStartMenuAt(new Point(ax, ay));
     }
 
     protected override void OnMouseDown(MouseEventArgs e)
     {
         base.OnMouseDown(e);
+        _startMenuClosedOnMouseDown = false;
         var hit = HitTestItem(e.Location);
+
+        if (e.Button == MouseButtons.Left && _startMenu != null && !_startMenu.IsDisposed &&
+            hit != null && hit.Kind is DockEntryKind.StartButton or DockEntryKind.SearchButton)
+        {
+            _startMenuClosedOnMouseDown = true;
+            _startMenu.Close();
+            return;
+        }
+
         if (hit == null)
         {
             if (e.Button == MouseButtons.Right)
@@ -1787,6 +1831,11 @@ internal sealed unsafe class DockOverlayForm : Form
         if (wasPressed >= 0) WakeAnimator();
 
         if (e.Button != MouseButtons.Left) return;
+        if ((Environment.TickCount64 - _lastContextMenuClosedTick) < 220)
+        {
+            _lastContextMenuClosedTick = 0;
+            return;
+        }
         var hit = HitTestItem(e.Location);
         if (hit == null) return;
 
@@ -1871,6 +1920,27 @@ internal sealed unsafe class DockOverlayForm : Form
                 })));
             }
 
+            if (!string.IsNullOrWhiteSpace(item.LaunchPath))
+            {
+                var startList = _cfg.HasCustomStartPins ? _cfg.StartMenuPinnedApps : (_cfg.StartMenuPinnedApps.Count > 0 ? _cfg.StartMenuPinnedApps : _cfg.PinnedApps);
+                bool pinnedStart = startList.Any(p =>
+                    p.TargetPath.Equals(item.LaunchPath, StringComparison.OrdinalIgnoreCase) ||
+                    p.Name.Equals(item.DisplayName, StringComparison.OrdinalIgnoreCase));
+                entries.Add(new WonderMenuEntry(
+                    pinnedStart ? "Unpin from Start Menu" : "Pin to Start Menu",
+                    () =>
+                    {
+                        if (pinnedStart) _onUnpinStartApp(item.LaunchPath);
+                        else _onPinStartApp(new DockPinnedApp
+                        {
+                            Name = item.DisplayName,
+                            TargetPath = item.LaunchPath,
+                            ProcessName = item.ProcessName,
+                            IconPath = string.IsNullOrWhiteSpace(item.IconPath) ? item.LaunchPath : item.IconPath
+                        });
+                    }));
+            }
+
             if (!string.IsNullOrWhiteSpace(item.LaunchPath) && File.Exists(item.LaunchPath))
                 entries.Add(new WonderMenuEntry("Open File Location", () =>
                 {
@@ -1952,6 +2022,7 @@ internal sealed unsafe class DockOverlayForm : Form
         WonderContextMenu.ShowMenu(entries, PointToScreen(localPt), onClosed: () =>
         {
             _menuOpen = false;
+            _lastContextMenuClosedTick = Environment.TickCount64;
             WakeAnimator();
         });
     }

@@ -37,7 +37,11 @@ internal sealed unsafe class DockStartMenuForm : Form
 
     private readonly WonderDockConfig _cfg;
     private readonly DockWindowTracker _tracker;
-    private readonly Action<DockPinnedApp> _onPinApp;
+    private readonly Action<DockPinnedApp> _onPinDockApp;
+    private readonly Action<string> _onUnpinDockApp;
+    private readonly Action<DockPinnedApp> _onPinStartApp;
+    private readonly Action<string> _onUnpinStartApp;
+    private readonly Action<string, int> _onMoveStartApp;
     private readonly Action _onClosed;
 
     private IntPtr _hdcMem, _hDib, _hOldBmp, _pBits;
@@ -91,12 +95,20 @@ internal sealed unsafe class DockStartMenuForm : Form
         WonderDockConfig cfg,
         DockWindowTracker tracker,
         Point anchorScreenPt,
-        Action<DockPinnedApp> onPinApp,
+        Action<DockPinnedApp> onPinDockApp,
+        Action<string> onUnpinDockApp,
+        Action<DockPinnedApp> onPinStartApp,
+        Action<string> onUnpinStartApp,
+        Action<string, int> onMoveStartApp,
         Action onClosed)
     {
         _cfg = cfg;
         _tracker = tracker;
-        _onPinApp = onPinApp;
+        _onPinDockApp = onPinDockApp;
+        _onUnpinDockApp = onUnpinDockApp;
+        _onPinStartApp = onPinStartApp;
+        _onUnpinStartApp = onUnpinStartApp;
+        _onMoveStartApp = onMoveStartApp;
         _onClosed = onClosed;
         _openFromTop = cfg.Position.Equals("Top", StringComparison.OrdinalIgnoreCase);
         _activeTab = cfg.StartMenuDefaultTab.Equals("All", StringComparison.OrdinalIgnoreCase) ? "All" : "Pinned";
@@ -146,7 +158,7 @@ internal sealed unsafe class DockStartMenuForm : Form
                 TargetPath = a.ShortcutPath,
                 IconPath = !string.IsNullOrWhiteSpace(a.ResolvedExe) && File.Exists(a.ResolvedExe) ? a.ResolvedExe : a.ShortcutPath,
                 ProcessName = a.ProcessName,
-                IsPinned = _cfg.PinnedApps.Any(p => p.Name.Equals(a.Name, StringComparison.OrdinalIgnoreCase))
+                IsPinned = IsPinnedToStart(a.Name, a.ShortcutPath)
             }).ToList();
 
             if (!IsDisposed && IsHandleCreated)
@@ -412,6 +424,86 @@ internal sealed unsafe class DockStartMenuForm : Form
             hit?.OnRightClick?.Invoke();
     }
 
+    private bool IsPinnedToStart(string name, string targetPath)
+    {
+        var list = _cfg.HasCustomStartPins ? _cfg.StartMenuPinnedApps : (_cfg.StartMenuPinnedApps.Count > 0 ? _cfg.StartMenuPinnedApps : _cfg.PinnedApps);
+        return list.Any(p =>
+            (!string.IsNullOrWhiteSpace(targetPath) && p.TargetPath.Equals(targetPath, StringComparison.OrdinalIgnoreCase)) ||
+            (!string.IsNullOrWhiteSpace(name) && p.Name.Equals(name, StringComparison.OrdinalIgnoreCase)));
+    }
+
+    private bool IsPinnedToDock(string name, string targetPath) =>
+        _cfg.PinnedApps.Any(p =>
+            (!string.IsNullOrWhiteSpace(targetPath) && p.TargetPath.Equals(targetPath, StringComparison.OrdinalIgnoreCase)) ||
+            (!string.IsNullOrWhiteSpace(name) && p.Name.Equals(name, StringComparison.OrdinalIgnoreCase)));
+
+    private void SyncAllAppsPinnedFlags()
+    {
+        foreach (var a in _allApps)
+            a.IsPinned = IsPinnedToStart(a.Name, a.TargetPath);
+    }
+
+    private void TogglePinToStart(DisplayApp app)
+    {
+        if (IsPinnedToStart(app.Name, app.TargetPath))
+        {
+            _onUnpinStartApp(app.TargetPath);
+        }
+        else
+        {
+            _onPinStartApp(new DockPinnedApp
+            {
+                Name = app.Name,
+                TargetPath = app.TargetPath,
+                ProcessName = app.ProcessName,
+                IconPath = app.IconPath,
+                Arguments = app.Arguments
+            });
+        }
+        SyncAllAppsPinnedFlags();
+        RenderAndCommit();
+    }
+
+    private void BrowseAndPinToStart()
+    {
+        _menuOpen = true;
+        try
+        {
+            using var dlg = new OpenFileDialog
+            {
+                Title = "Select App or Shortcut to Pin to Start Menu",
+                Filter = "Apps & Shortcuts|*.exe;*.lnk|All Files|*.*",
+                DereferenceLinks = false
+            };
+            if (dlg.ShowDialog(this) == DialogResult.OK)
+            {
+                string path = dlg.FileName;
+                string resolved = path.EndsWith(".lnk", StringComparison.OrdinalIgnoreCase)
+                    ? DockWindowTracker.ResolveShortcutTarget(path) : path;
+                string name = Path.GetFileNameWithoutExtension(path);
+                string proc = !string.IsNullOrWhiteSpace(resolved)
+                    ? Path.GetFileNameWithoutExtension(resolved) : name;
+                _onPinStartApp(new DockPinnedApp
+                {
+                    Name = name,
+                    TargetPath = path,
+                    ProcessName = proc,
+                    IconPath = !string.IsNullOrWhiteSpace(resolved) && File.Exists(resolved) ? resolved : path
+                });
+                SyncAllAppsPinnedFlags();
+            }
+        }
+        finally
+        {
+            _menuOpen = false;
+            if (!IsDisposed)
+            {
+                Activate();
+                RenderAndCommit();
+            }
+        }
+    }
+
     private List<DisplayApp> GetVisibleApps()
     {
         if (!string.IsNullOrWhiteSpace(_searchQuery))
@@ -426,8 +518,12 @@ internal sealed unsafe class DockStartMenuForm : Form
         if (_activeTab == "All")
             return _allApps;
 
-        // Pinned tab: user's Dock pinned apps + top installed apps to fill a balanced grid
-        var list = _cfg.PinnedApps.Select(p => new DisplayApp
+        // Pinned tab: dedicated Start Menu pinned apps (falls back to Dock pins + quick apps until user customizes)
+        var sourcePins = _cfg.HasCustomStartPins
+            ? _cfg.StartMenuPinnedApps
+            : (_cfg.StartMenuPinnedApps.Count > 0 ? _cfg.StartMenuPinnedApps : _cfg.PinnedApps);
+
+        var list = sourcePins.Select(p => new DisplayApp
         {
             Name = string.IsNullOrWhiteSpace(p.Name) ? p.ProcessName : p.Name,
             TargetPath = p.TargetPath,
@@ -437,12 +533,12 @@ internal sealed unsafe class DockStartMenuForm : Form
             IsPinned = true
         }).ToList();
 
-        if (list.Count < 20 && _allApps.Count > 0)
+        if (!_cfg.HasCustomStartPins && list.Count < 15 && _allApps.Count > 0)
         {
             var existing = new HashSet<string>(list.Select(x => x.Name), StringComparer.OrdinalIgnoreCase);
             foreach (var app in _allApps)
             {
-                if (list.Count >= 20) break;
+                if (list.Count >= 15) break;
                 if (existing.Add(app.Name))
                     list.Add(app);
             }
@@ -544,20 +640,41 @@ internal sealed unsafe class DockStartMenuForm : Form
                 using var cpen = new Pen(Color.FromArgb((int)(230 * ease), accent), 1.6f);
                 g.DrawLine(cpen, cx, searchR.Y + 9f, cx, searchR.Bottom - 9f);
             }
+
+            if (!string.IsNullOrEmpty(_searchQuery))
+            {
+                var clrR = new RectangleF(searchR.Right - 28f, searchR.Y + 6f, 22f, 24f);
+                bool clrHov = _hoveredId == "search-clear";
+                using var cbr = new SolidBrush(clrHov ? textCol : mutedCol);
+                g.DrawString("×", _titleFont, cbr, clrR, _centerFmt);
+                _hits.Add(new HitBox
+                {
+                    Id = "search-clear",
+                    Tooltip = "Clear search",
+                    Bounds = clrR,
+                    OnLeftClick = () => { _searchQuery = ""; _selectedIndex = 0; _scrollTarget = _scrollOffset = 0; RenderAndCommit(); }
+                });
+            }
             curY += 50f;
         }
 
-        // 4. Header Row (Tabs: Pinned | All Apps)
+        // 4. Header Row (Tabs: + Pin | Pinned | All Apps)
         float headerY = curY;
         bool searching = !string.IsNullOrWhiteSpace(_searchQuery);
-        string sectionTitle = searching ? $"Search Results" : (_activeTab == "Pinned" ? "Pinned & Quick Apps" : "All Installed Apps");
+        string sectionTitle = searching ? "Search Results" : (_activeTab == "Pinned" ? "Pinned Apps" : "All Installed Apps");
         using (var ht = new SolidBrush(textCol))
             g.DrawString(sectionTitle, _titleFont, ht, px + 22f, headerY + 4f);
 
         if (!searching)
         {
-            var tabPinnedR = new RectangleF(px + _panelW - 178f, headerY, 74f, 26f);
-            var tabAllR = new RectangleF(px + _panelW - 98f, headerY, 78f, 26f);
+            var tabAllR = new RectangleF(px + _panelW - 96f, headerY, 74f, 26f);
+            var tabPinnedR = new RectangleF(tabAllR.X - 78f, headerY, 72f, 26f);
+            if (_activeTab == "Pinned")
+            {
+                var addPinR = new RectangleF(tabPinnedR.X - 66f, headerY, 60f, 26f);
+                DrawTabPill(g, addPinR, "+ Pin", false, _hoveredId == "btn-add-pin", accent, textCol, mutedCol, ease);
+                _hits.Add(new HitBox { Id = "btn-add-pin", Tooltip = "Pin an app or shortcut to Start Menu", Bounds = addPinR, OnLeftClick = BrowseAndPinToStart });
+            }
             DrawTabPill(g, tabPinnedR, "Pinned", _activeTab == "Pinned", _hoveredId == "tab-pinned", accent, textCol, mutedCol, ease);
             DrawTabPill(g, tabAllR, "All Apps", _activeTab == "All", _hoveredId == "tab-all", accent, textCol, mutedCol, ease);
 
@@ -575,56 +692,65 @@ internal sealed unsafe class DockStartMenuForm : Form
 
         if (!searching && _activeTab == "Pinned")
         {
-            int cols = Math.Clamp(_cfg.StartMenuColumns, 4, 7);
-            const float gapX = 6f;
-            const float gapY = 6f;
-            float cellW = MathF.Floor((contentR.Width - 4f - gapX * (cols - 1)) / cols);
-            const float cellH = 88f;
-            int rows = (apps.Count + cols - 1) / cols;
-            float totalH = rows * (cellH + gapY);
-            _maxScroll = MathF.Max(0f, totalH - contentR.Height);
-
-            for (int i = 0; i < apps.Count; i++)
+            if (apps.Count == 0)
             {
-                int col = i % cols;
-                int row = i / cols;
-                float cx = contentR.X + 2f + col * (cellW + gapX);
-                float cy = contentR.Y + row * (cellH + gapY) - _scrollOffset;
-                if (cy + cellH < contentR.Top || cy > contentR.Bottom) continue;
+                _maxScroll = 0f;
+                using var mb = new SolidBrush(mutedCol);
+                g.DrawString("No pinned apps yet — click + Pin or pin apps from All Apps.", _listFont, mb, contentR, _centerFmt);
+            }
+            else
+            {
+                int cols = Math.Clamp(_cfg.StartMenuColumns, 4, 7);
+                const float gapX = 6f;
+                const float gapY = 6f;
+                float cellW = MathF.Floor((contentR.Width - 4f - gapX * (cols - 1)) / cols);
+                const float cellH = 88f;
+                int rows = (apps.Count + cols - 1) / cols;
+                float totalH = rows * (cellH + gapY);
+                _maxScroll = MathF.Max(0f, totalH - contentR.Height);
 
-                var app = apps[i];
-                var tileR = new RectangleF(cx, cy, cellW, cellH);
-                string hid = $"app:{i}";
-                bool hov = _hoveredId == hid;
-
-                if (hov)
+                for (int i = 0; i < apps.Count; i++)
                 {
-                    using var tp = WonderTheme.RoundRect(tileR, 9f);
-                    using var tb = new SolidBrush(Color.FromArgb((int)(32 * ease), accent));
-                    using var tpen = new Pen(Color.FromArgb((int)(90 * ease), accent), 1f);
-                    g.FillPath(tb, tp);
-                    g.DrawPath(tpen, tp);
-                }
+                    int col = i % cols;
+                    int row = i / cols;
+                    float cx = contentR.X + 2f + col * (cellW + gapX);
+                    float cy = contentR.Y + row * (cellH + gapY) - _scrollOffset;
+                    if (cy + cellH < contentR.Top || cy > contentR.Bottom) continue;
 
-                var bmp = GetAppIcon(app);
-                float icoSz = hov ? 40f : 36f;
-                var icoR = new RectangleF(MathF.Round(cx + (cellW - icoSz) * 0.5f), MathF.Round(cy + 14f - (hov ? 1.5f : 0f)), icoSz, icoSz);
-                g.DrawImage(bmp, icoR);
+                    var app = apps[i];
+                    var tileR = new RectangleF(cx, cy, cellW, cellH);
+                    string hid = $"app:{i}";
+                    bool hov = _hoveredId == hid;
 
-                using (var nb = new SolidBrush(textCol))
-                    g.DrawString(app.Name, _itemFont, nb, new RectangleF(cx + 4f, cy + 58f, cellW - 8f, 22f), _centerFmt);
-
-                if (tileR.Top >= contentR.Top - 10 && tileR.Bottom <= contentR.Bottom + 10)
-                {
-                    var captured = app;
-                    _hits.Add(new HitBox
+                    if (hov)
                     {
-                        Id = hid,
-                        Tooltip = captured.Name,
-                        Bounds = tileR,
-                        OnLeftClick = () => LaunchAndClose(captured),
-                        OnRightClick = () => ShowAppContextMenu(captured, new Point((int)(tileR.X + tileR.Width * 0.5f), (int)(tileR.Y + tileR.Height * 0.5f)))
-                    });
+                        using var tp = WonderTheme.RoundRect(tileR, 9f);
+                        using var tb = new SolidBrush(Color.FromArgb((int)(32 * ease), accent));
+                        using var tpen = new Pen(Color.FromArgb((int)(90 * ease), accent), 1f);
+                        g.FillPath(tb, tp);
+                        g.DrawPath(tpen, tp);
+                    }
+
+                    var bmp = GetAppIcon(app);
+                    float icoSz = hov ? 40f : 36f;
+                    var icoR = new RectangleF(MathF.Round(cx + (cellW - icoSz) * 0.5f), MathF.Round(cy + 14f - (hov ? 1.5f : 0f)), icoSz, icoSz);
+                    g.DrawImage(bmp, icoR);
+
+                    using (var nb = new SolidBrush(textCol))
+                        g.DrawString(app.Name, _itemFont, nb, new RectangleF(cx + 4f, cy + 58f, cellW - 8f, 22f), _centerFmt);
+
+                    if (tileR.Top >= contentR.Top - 10 && tileR.Bottom <= contentR.Bottom + 10)
+                    {
+                        var captured = app;
+                        _hits.Add(new HitBox
+                        {
+                            Id = hid,
+                            Tooltip = $"{captured.Name}  •  Right-click for options",
+                            Bounds = tileR,
+                            OnLeftClick = () => LaunchAndClose(captured),
+                            OnRightClick = () => ShowAppContextMenu(captured, new Point((int)(tileR.X + tileR.Width * 0.5f), (int)(tileR.Y + tileR.Height * 0.5f)), inPinnedGrid: true)
+                        });
+                    }
                 }
             }
         }
@@ -651,7 +777,9 @@ internal sealed unsafe class DockStartMenuForm : Form
                     var rowR = new RectangleF(contentR.X + 2f, ry + 2f, contentR.Width - 10f, rowH - 4f);
                     var app = apps[i];
                     string hid = $"row:{i}";
-                    bool hov = _hoveredId == hid || (searching && i == _selectedIndex);
+                    string pinId = $"pin:{i}";
+                    bool pinHov = _hoveredId == pinId;
+                    bool hov = _hoveredId == hid || pinHov || (searching && i == _selectedIndex);
 
                     if (hov)
                     {
@@ -666,22 +794,46 @@ internal sealed unsafe class DockStartMenuForm : Form
                     g.DrawImage(bmp, new RectangleF(rowR.X + 10f, rowR.Y + 6f, 26f, 26f));
 
                     using (var nb = new SolidBrush(textCol))
-                        g.DrawString(app.Name, _listFont, nb, new RectangleF(rowR.X + 46f, rowR.Y, rowR.Width - 92f, rowR.Height), _leftFmt);
+                        g.DrawString(app.Name, _listFont, nb, new RectangleF(rowR.X + 46f, rowR.Y, rowR.Width - 116f, rowR.Height), _leftFmt);
 
-                    if (app.IsPinned)
+                    // 1-click Pin / Pinned action pill on every All Apps & Search row
+                    bool pinnedStart = IsPinnedToStart(app.Name, app.TargetPath);
+                    var pinR = new RectangleF(rowR.Right - 64f, rowR.Y + 7f, 56f, rowR.Height - 14f);
+                    if (pinnedStart || hov)
                     {
-                        using var pb = new SolidBrush(Color.FromArgb((int)(180 * ease), accent));
-                        g.DrawString("Pinned", _subFont, pb, new RectangleF(rowR.Right - 52f, rowR.Y, 46f, rowR.Height), _centerFmt);
+                        using var pp = WonderTheme.RoundRect(pinR, 5f);
+                        using var pbg = new SolidBrush(Color.FromArgb((int)((pinHov ? 58 : (pinnedStart ? 30 : 20)) * ease), accent));
+                        g.FillPath(pbg, pp);
+                        if (pinHov || pinnedStart)
+                        {
+                            using var pbd = new Pen(Color.FromArgb((int)((pinHov ? 160 : 85) * ease), accent), 1f);
+                            g.DrawPath(pbd, pp);
+                        }
+                        string pLbl = pinnedStart ? (pinHov ? "Unpin" : "Pinned") : "+ Pin";
+                        using var ptb = new SolidBrush(pinnedStart || pinHov ? Color.FromArgb((int)(250 * ease), accent) : mutedCol);
+                        g.DrawString(pLbl, _subFont, ptb, pinR, _centerFmt);
                     }
 
                     var captured = app;
+                    var pinHitBounds = RectangleF.Intersect(pinR, contentR);
+                    if (pinHitBounds.Width > 4f && pinHitBounds.Height > 4f)
+                    {
+                        _hits.Add(new HitBox
+                        {
+                            Id = pinId,
+                            Tooltip = pinnedStart ? $"Unpin {captured.Name} from Start Menu" : $"Pin {captured.Name} to Start Menu",
+                            Bounds = pinHitBounds,
+                            OnLeftClick = () => TogglePinToStart(captured)
+                        });
+                    }
+
                     _hits.Add(new HitBox
                     {
                         Id = hid,
                         Tooltip = captured.Name,
                         Bounds = RectangleF.Intersect(rowR, contentR),
                         OnLeftClick = () => LaunchAndClose(captured),
-                        OnRightClick = () => ShowAppContextMenu(captured, new Point((int)(rowR.X + 120), (int)(rowR.Y + 18)))
+                        OnRightClick = () => ShowAppContextMenu(captured, new Point((int)(rowR.X + 120), (int)(rowR.Y + 18)), inPinnedGrid: false)
                     });
                 }
 
@@ -855,16 +1007,48 @@ internal sealed unsafe class DockStartMenuForm : Form
         DockWindowTracker.LaunchApp(app.TargetPath, app.Arguments);
     }
 
-    private void ShowAppContextMenu(DisplayApp app, Point pt)
+    private void ShowAppContextMenu(DisplayApp app, Point pt, bool inPinnedGrid = false)
     {
+        bool pinnedStart = IsPinnedToStart(app.Name, app.TargetPath);
+        bool pinnedDock = IsPinnedToDock(app.Name, app.TargetPath);
+
         var entries = new List<WonderMenuEntry>
         {
             new(app.Name, IsHeader: true),
             new("", IsSeparator: true),
             new("Open", () => LaunchAndClose(app)),
-            new("Pin to Dock", () =>
+            new("Run as Administrator", () =>
             {
-                _onPinApp(new DockPinnedApp
+                Close();
+                try
+                {
+                    Process.Start(new ProcessStartInfo(app.TargetPath, app.Arguments)
+                    {
+                        UseShellExecute = true,
+                        Verb = "runas"
+                    });
+                }
+                catch { }
+            }),
+            new("", IsSeparator: true),
+            new(pinnedStart ? "Unpin from Start Menu" : "Pin to Start Menu", () => TogglePinToStart(app), IsDanger: pinnedStart)
+        };
+
+        if (inPinnedGrid && pinnedStart)
+        {
+            entries.Add(new("Move Left", () => { _onMoveStartApp(app.TargetPath, -1); RenderAndCommit(); }));
+            entries.Add(new("Move Right", () => { _onMoveStartApp(app.TargetPath, 1); RenderAndCommit(); }));
+        }
+
+        entries.Add(new(pinnedDock ? "Unpin from Dock" : "Pin to Dock", () =>
+        {
+            if (pinnedDock)
+            {
+                _onUnpinDockApp(app.TargetPath);
+            }
+            else
+            {
+                _onPinDockApp(new DockPinnedApp
                 {
                     Name = app.Name,
                     TargetPath = app.TargetPath,
@@ -872,17 +1056,21 @@ internal sealed unsafe class DockStartMenuForm : Form
                     IconPath = app.IconPath,
                     Arguments = app.Arguments
                 });
-                app.IsPinned = true;
-                RenderAndCommit();
-            })
-        };
+            }
+            RenderAndCommit();
+        }));
+
         if (File.Exists(app.TargetPath))
+        {
+            entries.Add(new("", IsSeparator: true));
             entries.Add(new("Open File Location", () => TryStart("explorer.exe", $"/select,\"{app.TargetPath}\"")));
+        }
 
         _menuOpen = true;
         WonderContextMenu.ShowMenu(entries, PointToScreen(pt), onClosed: () =>
         {
             _menuOpen = false;
+            if (!IsDisposed) Activate();
         });
     }
 

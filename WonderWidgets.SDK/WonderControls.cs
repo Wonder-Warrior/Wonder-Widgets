@@ -1256,6 +1256,7 @@ public sealed class WonderDropdown : Control
     private int _selectedIndex;
     private bool _hover;
     private Form? _popup;
+    private long _lastPopupClosedTick;
     public event Action<string>? SelectionChanged;
 
     [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
@@ -1292,6 +1293,11 @@ public sealed class WonderDropdown : Control
     protected override void OnClick(EventArgs e)
     {
         if (_popup != null && !_popup.IsDisposed) { _popup.Close(); return; }
+        if ((Environment.TickCount64 - _lastPopupClosedTick) < 280)
+        {
+            _lastPopupClosedTick = 0;
+            return;
+        }
         ShowPopup();
     }
 
@@ -1319,7 +1325,7 @@ public sealed class WonderDropdown : Control
             Invalidate();
             SelectionChanged?.Invoke(_items[idx]);
         };
-        popup.FormClosed += (_, _) => { _popup = null; Invalidate(); };
+        popup.FormClosed += (_, _) => { _popup = null; _lastPopupClosedTick = Environment.TickCount64; Invalidate(); };
         _popup = popup;
         Invalidate();
         popup.Show(FindForm());

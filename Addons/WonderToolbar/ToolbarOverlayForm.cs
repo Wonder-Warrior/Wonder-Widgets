@@ -62,6 +62,11 @@ internal sealed unsafe class ToolbarOverlayForm : Form
     private volatile bool _overlappedByWindow;
     private bool _popupOpen;
     private ToolbarFlyoutForm? _activeFlyout;
+    private string _activeFlyoutAnchor = "";
+    private ToolbarFlyoutKind? _lastClosedFlyoutKind;
+    private long _lastFlyoutClosedTick;
+    private long _lastPowerModalClosedTick;
+    private long _lastContextMenuClosedTick;
     private ToolbarPowerModal? _powerModal;
     private ToolbarTooltipPopup? _tooltipPopup;
     private VirtualDesktopState _workspaces = new(0, ["Desktop 1"]);
@@ -1102,11 +1107,15 @@ internal sealed unsafe class ToolbarOverlayForm : Form
             var rect = new RectangleF(MathF.Round(x), itemY, MathF.Round(it.Width), itemH);
             bool hov = it.Clickable && _hoveredId == it.Id;
             bool pressed = it.Clickable && _pressedId == it.Id;
+            bool activeOpen = it.Clickable && (
+                (_activeFlyout != null && !_activeFlyout.IsDisposed && string.Equals(_activeFlyoutAnchor, it.Id, StringComparison.OrdinalIgnoreCase)) ||
+                (_powerModal != null && !_powerModal.IsDisposed && it.Id == "power"));
 
-            if (hov || pressed)
+            if (hov || pressed || activeOpen)
             {
                 using var hp = WonderTheme.RoundRect(rect, 5f);
-                using var hb = new SolidBrush(Color.FromArgb(Math.Clamp((int)((pressed ? 76 : 50) * eased), 0, 90), accent));
+                int bgA = pressed ? 76 : (activeOpen ? 58 : 50);
+                using var hb = new SolidBrush(Color.FromArgb(Math.Clamp((int)(bgA * eased), 0, 90), accent));
                 g.FillPath(hb, hp);
             }
 
@@ -1311,7 +1320,15 @@ internal sealed unsafe class ToolbarOverlayForm : Form
         if (!string.IsNullOrEmpty(_pressedId)) { _pressedId = ""; RenderAndCommit(force: true); }
         var pt = ToLogical(e.Location);
         var hit = _hits.FirstOrDefault(h => h.Bounds.Contains(pt));
-        if (e.Button == MouseButtons.Left) hit?.OnLeftClick?.Invoke();
+        if (e.Button == MouseButtons.Left)
+        {
+            if ((Environment.TickCount64 - _lastContextMenuClosedTick) < 220)
+            {
+                _lastContextMenuClosedTick = 0;
+                return;
+            }
+            hit?.OnLeftClick?.Invoke();
+        }
         else if (e.Button == MouseButtons.Right)
         {
             if (hit?.OnRightClick != null) hit.OnRightClick();
@@ -1345,15 +1362,23 @@ internal sealed unsafe class ToolbarOverlayForm : Form
         _tooltipPopup?.HideTooltip();
         if (_activeFlyout != null && !_activeFlyout.IsDisposed) _activeFlyout.Close();
         if (_powerModal != null && !_powerModal.IsDisposed) { _powerModal.Close(); return; }
+        if ((Environment.TickCount64 - _lastPowerModalClosedTick) < 320)
+        {
+            _lastPowerModalClosedTick = 0;
+            return;
+        }
 
         _popupOpen = true;
         _powerModal = new ToolbarPowerModal(_cfg, _screen, onClosed: () =>
         {
             _popupOpen = false;
             _powerModal = null;
+            _lastPowerModalClosedTick = Environment.TickCount64;
+            RenderAndCommit(force: true);
             WakeAnimator();
         });
         _powerModal.Show();
+        RenderAndCommit(force: true);
     }
 
     private void ToggleFlyout(ToolbarFlyoutKind kind, string anchorId)
@@ -1367,6 +1392,15 @@ internal sealed unsafe class ToolbarOverlayForm : Form
             if (same) return;
         }
 
+        // Pressing the same toolbar module button again after OnDeactivate just closed its flyout
+        // on mouse-down should leave it closed instead of replaying the open animation!
+        if (_lastClosedFlyoutKind == kind && (Environment.TickCount64 - _lastFlyoutClosedTick) < 320)
+        {
+            _lastClosedFlyoutKind = null;
+            _lastFlyoutClosedTick = 0;
+            return;
+        }
+
         var hit = _hits.FirstOrDefault(h => h.Id == anchorId);
         float d = Dpi;
         int ax = hit != null ? Left + (int)((hit.Bounds.X + hit.Bounds.Width * 0.5f) * d) : Left + Width / 2;
@@ -1375,6 +1409,8 @@ internal sealed unsafe class ToolbarOverlayForm : Form
             : Top + (hit != null ? (int)((hit.Bounds.Bottom + 4f) * d) : _surfH);
 
         _popupOpen = true;
+        _activeFlyoutAnchor = anchorId;
+        var openedKind = kind;
         _activeFlyout = new ToolbarFlyoutForm(
             _cfg,
             _monitor,
@@ -1388,9 +1424,14 @@ internal sealed unsafe class ToolbarOverlayForm : Form
             {
                 _popupOpen = false;
                 _activeFlyout = null;
+                _activeFlyoutAnchor = "";
+                _lastClosedFlyoutKind = openedKind;
+                _lastFlyoutClosedTick = Environment.TickCount64;
+                RenderAndCommit(force: true);
                 WakeAnimator();
             });
         _activeFlyout.Show();
+        RenderAndCommit(force: true);
     }
 
     private void ShowContextMenu(Point localPt)
@@ -1415,6 +1456,7 @@ internal sealed unsafe class ToolbarOverlayForm : Form
         WonderContextMenu.ShowMenu(items, PointToScreen(localPt), onClosed: () =>
         {
             _popupOpen = false;
+            _lastContextMenuClosedTick = Environment.TickCount64;
             WakeAnimator();
         });
     }
