@@ -749,7 +749,7 @@ internal sealed unsafe class DockOverlayForm : Form
             float pressScale = (i == _pressedIndex) ? 0.88f : 1.00f;
             float targetSz = (baseSz + (zoomSz - baseSz) * wave + focusBoost) * pressScale;
             float targetLift = maxLift * wave;
-            float targetGlow = (i == newHovered) ? 1f : wave * 0.30f;
+            float targetGlow = (i == newHovered) ? 1f : 0f;
 
             if (item.CurrentSize <= 1f) item.CurrentSize = baseSz;
             StepSpring(ref item.CurrentSize, ref item.SizeVel, targetSz, springOmega, dt);
@@ -1135,17 +1135,17 @@ internal sealed unsafe class DockOverlayForm : Form
                 ? new RectangleF(ix - spacing * 0.5f, MathF.Min(iy - 6f, pillY), sz + spacing, MathF.Max(pillY + pillH, iy + sz) - MathF.Min(iy - 6f, pillY))
                 : new RectangleF(MathF.Min(ix - 6f, pillX), iy - spacing * 0.5f, MathF.Max(pillX + pillW, ix + sz) - MathF.Min(ix - 6f, pillX), sz + spacing);
 
-            // Minimalist soft squircle tile highlight on focus/hover
+            // Clean neutral frosted tile highlight on focus/hover (no weird color shift)
             if (item.IsFocused || item.HoverGlow > 0.03f)
             {
-                int ga = Math.Clamp((int)((item.IsFocused ? 24f : 0f) + item.HoverGlow * 22f), 0, 44);
-                using var gp = WonderTheme.RoundRect(tileRect, sz * 0.28f);
-                using var gbr = new SolidBrush(Color.FromArgb(ga, item.IsFocused ? accentCol : Color.White));
+                int ga = Math.Clamp((int)((item.IsFocused ? 18f : 0f) + item.HoverGlow * 22f), 0, 38);
+                using var gp = WonderTheme.RoundRect(tileRect, sz * 0.24f);
+                using var gbr = new SolidBrush(Color.FromArgb(ga, 255, 255, 255));
                 g.FillPath(gbr, gp);
             }
 
-            // Inner icon inset (~12% padding inside squircle tile for clean uniform framing)
-            float inset = MathF.Round(sz * 0.11f);
+            // Tight uniform inner inset (6%) so all icons feel large & consistent
+            float inset = MathF.Round(sz * 0.06f);
             var iconRect = new RectangleF(ix + inset, iy + inset, sz - inset * 2f, sz - inset * 2f);
 
             if (item.Kind == DockEntryKind.StartButton)
@@ -1257,13 +1257,13 @@ internal sealed unsafe class DockOverlayForm : Form
 
     private static void DrawStartButtonIcon(Graphics g, RectangleF r, Color accent, float hover)
     {
-        // Iconic Windows 11 4-pane square logo
-        var padR = RectangleF.Inflate(r, -r.Width * 0.16f, -r.Height * 0.16f);
+        // Iconic Windows 11 4-pane square logo (pure Windows 11 blue, subtle brightness lift on hover)
+        var padR = RectangleF.Inflate(r, -r.Width * 0.15f, -r.Height * 0.15f);
         float gap = MathF.Max(1.8f, padR.Width * 0.065f);
         float tile = (padR.Width - gap) * 0.5f;
 
-        Color topLeft = Blend(Color.FromArgb(255, 80, 230, 255), Color.White, hover * 0.22f);
-        Color bottomRight = Blend(Color.FromArgb(255, 0, 120, 212), Color.FromArgb(255, 40, 168, 234), hover * 0.35f);
+        Color topLeft = Blend(Color.FromArgb(255, 80, 230, 255), Color.White, hover * 0.12f);
+        Color bottomRight = Blend(Color.FromArgb(255, 0, 120, 212), Color.FromArgb(255, 40, 168, 234), hover * 0.18f);
         using var br = new LinearGradientBrush(padR, topLeft, bottomRight, 45f);
 
         for (int row = 0; row < 2; row++)
@@ -1279,7 +1279,7 @@ internal sealed unsafe class DockOverlayForm : Form
 
     private static void DrawSearchIcon(Graphics g, RectangleF r, Color accent, float hover)
     {
-        Color col = Blend(Color.FromArgb(255, 226, 230, 224), accent, hover * 0.75f);
+        Color col = Blend(Color.FromArgb(255, 214, 218, 212), Color.White, hover);
         float cx = r.X + r.Width * 0.45f;
         float cy = r.Y + r.Height * 0.45f;
         float rad = r.Width * 0.22f;
@@ -1291,7 +1291,7 @@ internal sealed unsafe class DockOverlayForm : Form
 
     private static void DrawTaskViewIcon(Graphics g, RectangleF r, Color accent, float hover)
     {
-        Color fg = Blend(Color.FromArgb(255, 226, 230, 224), accent, hover * 0.7f);
+        Color fg = Blend(Color.FromArgb(255, 214, 218, 212), Color.White, hover);
         Color bg = Color.FromArgb(140, fg);
         float pad = r.Width * 0.20f;
         float w = r.Width * 0.42f;
@@ -1301,14 +1301,14 @@ internal sealed unsafe class DockOverlayForm : Form
         using var backP = WonderTheme.RoundRect(new RectangleF(r.X + pad + r.Width * 0.16f, r.Y + pad, w, h), 3f);
         using var frontP = WonderTheme.RoundRect(new RectangleF(r.X + pad, r.Y + pad + r.Height * 0.22f, w, h), 3f);
         g.DrawPath(backPen, backP);
-        using var fill = new SolidBrush(Color.FromArgb(95, fg));
+        using var fill = new SolidBrush(Color.FromArgb(90, fg));
         g.FillPath(fill, frontP);
         g.DrawPath(frontPen, frontP);
     }
 
     private static void DrawMediaIcon(Graphics g, RectangleF r, DockEntryKind kind, Color accent, float hover)
     {
-        Color col = Blend(Color.FromArgb(255, 226, 230, 224), accent, hover * 0.85f);
+        Color col = Blend(Color.FromArgb(255, 214, 218, 212), Color.White, hover);
         using var br = new SolidBrush(col);
         float cx = r.X + r.Width * 0.5f;
         float cy = r.Y + r.Height * 0.5f;
@@ -1332,7 +1332,7 @@ internal sealed unsafe class DockOverlayForm : Form
 
     private static void DrawRecycleBinIcon(Graphics g, RectangleF r, bool hasItems, Color accent, float hover)
     {
-        Color col = Blend(hasItems ? Color.FromArgb(255, 240, 244, 238) : Color.FromArgb(255, 196, 202, 194), accent, hover * 0.75f);
+        Color col = Blend(hasItems ? Color.FromArgb(255, 232, 236, 230) : Color.FromArgb(255, 196, 202, 194), Color.White, hover);
         float stroke = MathF.Max(1.6f, r.Width * 0.048f);
         using var pen = new Pen(col, stroke) { StartCap = LineCap.Round, EndCap = LineCap.Round, LineJoin = LineJoin.Round };
 
@@ -1353,7 +1353,7 @@ internal sealed unsafe class DockOverlayForm : Form
         };
         if (hasItems)
         {
-            using var fill = new SolidBrush(Color.FromArgb(55, accent));
+            using var fill = new SolidBrush(Color.FromArgb(42, 255, 255, 255));
             g.FillPolygon(fill, pts);
         }
         g.DrawLines(pen, pts);
@@ -1366,7 +1366,7 @@ internal sealed unsafe class DockOverlayForm : Form
 
     private static void DrawShowDesktopIcon(Graphics g, RectangleF r, Color accent, float hover)
     {
-        Color col = Blend(Color.FromArgb(255, 210, 216, 208), accent, hover * 0.85f);
+        Color col = Blend(Color.FromArgb(255, 210, 216, 208), Color.White, hover);
         float stroke = MathF.Max(1.6f, r.Width * 0.048f);
         using var pen = new Pen(col, stroke) { StartCap = LineCap.Round, EndCap = LineCap.Round };
         var box = new RectangleF(r.X + r.Width * 0.22f, r.Y + r.Height * 0.26f, r.Width * 0.56f, r.Height * 0.48f);

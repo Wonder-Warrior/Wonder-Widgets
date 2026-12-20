@@ -45,10 +45,10 @@ internal sealed unsafe class DockStartMenuForm : Form
     private Graphics? _surfaceGfx;
 
     private const int ShadowPad = 18;
-    private const int PanelW = 580;
-    private const int PanelH = 556;
-    private const int SurfW = PanelW + ShadowPad * 2;
-    private const int SurfH = PanelH + ShadowPad * 2 + 16;
+    private readonly int _panelW;
+    private readonly int _panelH;
+    private readonly int _surfW;
+    private readonly int _surfH;
 
     private readonly bool _openFromTop;
     private float _openAnim;
@@ -99,22 +99,33 @@ internal sealed unsafe class DockStartMenuForm : Form
         _onPinApp = onPinApp;
         _onClosed = onClosed;
         _openFromTop = cfg.Position.Equals("Top", StringComparison.OrdinalIgnoreCase);
+        _activeTab = cfg.StartMenuDefaultTab.Equals("All", StringComparison.OrdinalIgnoreCase) ? "All" : "Pinned";
+
+        _panelW = Math.Clamp(cfg.StartMenuWidth, 440, 760);
+        _panelH = Math.Clamp(cfg.StartMenuHeight, 420, 720);
+        _surfW = _panelW + ShadowPad * 2;
+        _surfH = _panelH + ShadowPad * 2 + 16;
 
         Text = "Wonder Widgets - Start Menu";
         FormBorderStyle = FormBorderStyle.None;
         ShowInTaskbar = false;
         StartPosition = FormStartPosition.Manual;
-        Size = new Size(SurfW, SurfH);
+        Size = new Size(_surfW, _surfH);
         KeyPreview = true;
 
         var scr = Screen.FromPoint(anchorScreenPt).Bounds;
-        int x = scr.Left + (scr.Width - SurfW) / 2;
+        int x = cfg.StartMenuAlignment switch
+        {
+            "Left"        => scr.Left + 8,
+            "Above Start" => Math.Clamp(anchorScreenPt.X - _surfW / 2, scr.Left + 4, scr.Right - _surfW - 4),
+            _             => scr.Left + (scr.Width - _surfW) / 2
+        };
         int y = _openFromTop
-            ? Math.Min(scr.Bottom - SurfH - 4, anchorScreenPt.Y - ShadowPad + 4)
-            : Math.Max(scr.Top + 4, anchorScreenPt.Y - PanelH - ShadowPad - 10);
+            ? Math.Min(scr.Bottom - _surfH - 4, anchorScreenPt.Y - ShadowPad + 4)
+            : Math.Max(scr.Top + 4, anchorScreenPt.Y - _panelH - ShadowPad - 10);
         Location = new Point(x, y);
 
-        CreateSurface(SurfW, SurfH);
+        CreateSurface(_surfW, _surfH);
 
         _caretTimer = new System.Windows.Forms.Timer { Interval = 520 };
         _caretTimer.Tick += (_, _) =>
@@ -463,7 +474,7 @@ internal sealed unsafe class DockStartMenuForm : Form
     {
         if (_surfaceGfx == null || _pBits == IntPtr.Zero || IsDisposed || !IsHandleCreated) return;
 
-        new Span<byte>((void*)_pBits, SurfW * SurfH * 4).Clear();
+        new Span<byte>((void*)_pBits, _surfW * _surfH * 4).Clear();
         _hits.Clear();
 
         var g = _surfaceGfx;
@@ -477,71 +488,67 @@ internal sealed unsafe class DockStartMenuForm : Form
         float slideY = (1f - ease) * (_openFromTop ? -14f : 14f);
         float px = ShadowPad;
         float py = ShadowPad + 8f + slideY;
-        var panelR = new RectangleF(px, py, PanelW, PanelH);
+        var panelR = new RectangleF(px, py, _panelW, _panelH);
 
-        Color bgBase = WonderTheme.FromHex(_cfg.BgColor, 255);
+        string bgHex = string.IsNullOrWhiteSpace(_cfg.StartMenuBgColor) ? _cfg.BgColor : _cfg.StartMenuBgColor;
+        Color bgBase = WonderTheme.FromHex(bgHex, 255);
         Color bdBase = WonderTheme.FromHex(_cfg.BorderColor, 255);
         Color accent = WonderTheme.FromHex(_cfg.AccentColor, 255);
         Color textCol = Color.FromArgb((int)(246 * ease), 238, 246, 241);
         Color mutedCol = Color.FromArgb((int)(210 * ease), 146, 168, 154);
+        float cardRad = Math.Clamp(_cfg.StartMenuCornerRadius, 4, 24);
 
         // 1. Soft multi-layer anti-aliased drop shadow
         for (int s = 4; s >= 1; s--)
         {
             float sp = s * 3.5f;
             int sa = Math.Clamp((int)(34 * ease * (1f - s / 5f)), 2, 34);
-            using var spath = WonderTheme.RoundRect(new RectangleF(px - sp, py - sp + 3f, PanelW + sp * 2f, PanelH + sp * 2f), 20f + sp * 0.5f);
+            using var spath = WonderTheme.RoundRect(new RectangleF(px - sp, py - sp + 3f, _panelW + sp * 2f, _panelH + sp * 2f), cardRad + 4f + sp * 0.5f);
             using var sbr = new SolidBrush(Color.FromArgb(sa, 0, 0, 0));
             g.FillPath(sbr, spath);
         }
 
-        // 2. Main Fluent acrylic glass card (14px radius, subtle top sheen, crisp 1px edge)
-        int bgA = Math.Clamp((int)(Math.Max(_cfg.BgOpacity, 232) * ease), 0, 248);
-        using (var path = WonderTheme.RoundRect(panelR, 14f))
+        // 2. Main Start Menu Card (customizable background, opacity, radius)
+        int bgA = Math.Clamp((int)(Math.Clamp(_cfg.StartMenuOpacity, 160, 255) * ease), 0, 255);
+        using (var path = WonderTheme.RoundRect(panelR, cardRad))
         {
-            var topCol = Color.FromArgb(bgA, Math.Min(255, bgBase.R + 8), Math.Min(255, bgBase.G + 11), Math.Min(255, bgBase.B + 9));
-            var botCol = Color.FromArgb(bgA, bgBase.R, bgBase.G, bgBase.B);
-            using (var grad = new LinearGradientBrush(panelR, topCol, botCol, 90f))
-                g.FillPath(grad, path);
+            using (var bgBr = new SolidBrush(Color.FromArgb(bgA, bgBase)))
+                g.FillPath(bgBr, path);
 
-            var sheenR = new RectangleF(px + 1, py + 1, PanelW - 2, 72f);
-            using (var sheen = new LinearGradientBrush(sheenR, Color.FromArgb((int)(14 * ease), 255, 255, 255), Color.FromArgb(0, 255, 255, 255), 90f))
-            {
-                var oldClip = g.Clip;
-                g.SetClip(path, CombineMode.Intersect);
-                g.FillRectangle(sheen, sheenR);
-                g.Clip = oldClip;
-            }
-
-            using var bdPen = new Pen(Color.FromArgb((int)(Math.Max(95, _cfg.BorderOpacity) * ease), bdBase), 1f);
+            using var bdPen = new Pen(Color.FromArgb((int)(Math.Max(52, _cfg.BorderOpacity) * ease), bdBase), 1f);
             g.DrawPath(bdPen, path);
         }
 
-        // 3. Fluent Pill Search Bar with subtle bottom accent highlight
-        var searchR = new RectangleF(px + 22f, py + 18f, PanelW - 44f, 36f);
-        using (var sp = WonderTheme.RoundRect(searchR, 18f))
+        // 3. Optional Search Bar
+        float curY = py + 18f;
+        if (_cfg.StartMenuShowSearch)
         {
-            using var sb = new SolidBrush(Color.FromArgb((int)(175 * ease), 12, 17, 14));
-            using var sbd = new Pen(Color.FromArgb((int)((string.IsNullOrEmpty(_searchQuery) ? 62 : 165) * ease), accent), 1f);
-            g.FillPath(sb, sp);
-            g.DrawPath(sbd, sp);
-        }
-        DrawSearchGlyph(g, searchR.X + 13f, searchR.Y + 12f, Color.FromArgb((int)(210 * ease), accent));
+            var searchR = new RectangleF(px + 22f, curY, _panelW - 44f, 36f);
+            using (var sp = WonderTheme.RoundRect(searchR, MathF.Min(10f, cardRad)))
+            {
+                using var sb = new SolidBrush(Color.FromArgb((int)(190 * ease), 12, 13, 12));
+                using var sbd = new Pen(Color.FromArgb((int)((string.IsNullOrEmpty(_searchQuery) ? 55 : 165) * ease), accent), 1f);
+                g.FillPath(sb, sp);
+                g.DrawPath(sbd, sp);
+            }
+            DrawSearchGlyph(g, searchR.X + 13f, searchR.Y + 12f, Color.FromArgb((int)(210 * ease), accent));
 
-        string displaySearch = string.IsNullOrEmpty(_searchQuery) ? "Type to search apps..." : _searchQuery;
-        var textR = new RectangleF(searchR.X + 36f, searchR.Y, searchR.Width - 48f, searchR.Height);
-        using (var stb = new SolidBrush(string.IsNullOrEmpty(_searchQuery) ? mutedCol : textCol))
-            g.DrawString(displaySearch, _searchFont, stb, textR, _leftFmt);
+            string displaySearch = string.IsNullOrEmpty(_searchQuery) ? "Type to search apps..." : _searchQuery;
+            var textR = new RectangleF(searchR.X + 36f, searchR.Y, searchR.Width - 48f, searchR.Height);
+            using (var stb = new SolidBrush(string.IsNullOrEmpty(_searchQuery) ? mutedCol : textCol))
+                g.DrawString(displaySearch, _searchFont, stb, textR, _leftFmt);
 
-        if (_caretVisible && ease > 0.7f)
-        {
-            float cx = searchR.X + 36f + (string.IsNullOrEmpty(_searchQuery) ? 0f : g.MeasureString(_searchQuery, _searchFont, 420, StringFormat.GenericTypographic).Width + 2f);
-            using var cpen = new Pen(Color.FromArgb((int)(230 * ease), accent), 1.6f);
-            g.DrawLine(cpen, cx, searchR.Y + 9f, cx, searchR.Bottom - 9f);
+            if (_caretVisible && ease > 0.7f)
+            {
+                float cx = searchR.X + 36f + (string.IsNullOrEmpty(_searchQuery) ? 0f : g.MeasureString(_searchQuery, _searchFont, 420, StringFormat.GenericTypographic).Width + 2f);
+                using var cpen = new Pen(Color.FromArgb((int)(230 * ease), accent), 1.6f);
+                g.DrawLine(cpen, cx, searchR.Y + 9f, cx, searchR.Bottom - 9f);
+            }
+            curY += 50f;
         }
 
         // 4. Header Row (Tabs: Pinned | All Apps)
-        float headerY = py + 68f;
+        float headerY = curY;
         bool searching = !string.IsNullOrWhiteSpace(_searchQuery);
         string sectionTitle = searching ? $"Search Results" : (_activeTab == "Pinned" ? "Pinned & Quick Apps" : "All Installed Apps");
         using (var ht = new SolidBrush(textCol))
@@ -549,8 +556,8 @@ internal sealed unsafe class DockStartMenuForm : Form
 
         if (!searching)
         {
-            var tabPinnedR = new RectangleF(px + PanelW - 178f, headerY, 74f, 26f);
-            var tabAllR = new RectangleF(px + PanelW - 98f, headerY, 78f, 26f);
+            var tabPinnedR = new RectangleF(px + _panelW - 178f, headerY, 74f, 26f);
+            var tabAllR = new RectangleF(px + _panelW - 98f, headerY, 78f, 26f);
             DrawTabPill(g, tabPinnedR, "Pinned", _activeTab == "Pinned", _hoveredId == "tab-pinned", accent, textCol, mutedCol, ease);
             DrawTabPill(g, tabAllR, "All Apps", _activeTab == "All", _hoveredId == "tab-all", accent, textCol, mutedCol, ease);
 
@@ -558,20 +565,21 @@ internal sealed unsafe class DockStartMenuForm : Form
             _hits.Add(new HitBox { Id = "tab-all", Bounds = tabAllR, OnLeftClick = () => { _activeTab = "All"; _scrollOffset = _scrollTarget = 0; RenderAndCommit(); } });
         }
 
-        // 5. Content Viewport (Grid for Pinned, List for All Apps / Search)
-        var contentR = new RectangleF(px + 16f, py + 104f, PanelW - 32f, 362f);
+        // 5. Content Viewport (Responsive Grid for Pinned, List for All Apps / Search)
+        float footerReserve = _cfg.StartMenuShowFooter ? 76f : 18f;
+        float contentTop = headerY + 36f;
+        var contentR = new RectangleF(px + 16f, contentTop, _panelW - 32f, MathF.Max(120f, py + _panelH - footerReserve - contentTop));
         var apps = GetVisibleApps();
 
-        var prevClip = g.Clip;
         g.SetClip(contentR);
 
         if (!searching && _activeTab == "Pinned")
         {
-            const int cols = 5;
-            const float cellW = 104f;
-            const float cellH = 88f;
+            int cols = Math.Clamp(_cfg.StartMenuColumns, 4, 7);
             const float gapX = 6f;
             const float gapY = 6f;
+            float cellW = MathF.Floor((contentR.Width - 4f - gapX * (cols - 1)) / cols);
+            const float cellH = 88f;
             int rows = (apps.Count + cols - 1) / cols;
             float totalH = rows * (cellH + gapY);
             _maxScroll = MathF.Max(0f, totalH - contentR.Height);
@@ -689,81 +697,83 @@ internal sealed unsafe class DockStartMenuForm : Form
             }
         }
 
-        g.Clip = prevClip;
+        g.ResetClip();
 
-        // 6. Footer Bar (User + Quick Folders + Power Actions)
-        float footY = py + PanelH - 64f;
-        using (var sep = new Pen(Color.FromArgb((int)(75 * ease), bdBase), 1f))
-            g.DrawLine(sep, px + 18f, footY, px + PanelW - 18f, footY);
-
-        string user = Environment.UserName;
-        string initial = string.IsNullOrWhiteSpace(user) ? "U" : user[..1].ToUpperInvariant();
-        var avR = new RectangleF(px + 20f, footY + 14f, 34f, 34f);
-        using (var avb = new SolidBrush(Color.FromArgb((int)(42 * ease), accent))) g.FillEllipse(avb, avR);
-        using (var avp = new Pen(Color.FromArgb((int)(180 * ease), accent), 1.3f)) g.DrawEllipse(avp, avR);
-        using (var avt = new SolidBrush(Color.FromArgb((int)(255 * ease), accent))) g.DrawString(initial, _avatarFont, avt, avR, _centerFmt);
-
-        using (var ub = new SolidBrush(textCol))
-            g.DrawString(user, _listFont, ub, px + 62f, footY + 14f);
-        using (var hb = new SolidBrush(mutedCol))
-            g.DrawString(string.IsNullOrEmpty(_footerHint) ? "Wonder Start" : _footerHint, _subFont, hb, px + 62f, footY + 32f);
-
-        // Quick action icon buttons on footer right
-        (string id, string tip, bool danger, Action act)[] footBtns =
-        [
-            ("f-files",    "File Explorer", false, () => TryStart("explorer.exe", "")),
-            ("f-settings", "Settings",      false, () => TryStart("ms-settings:", "")),
-            ("f-term",     "Terminal",      false, () => TryStart("wt.exe", "")),
-            ("f-lock",     "Lock PC",       false, () => LockWorkStation()),
-            ("f-sleep",    "Sleep",         false, () => SetSuspendState(false, false, false)),
-            ("f-restart",  "Restart",       false, () => TryStart("shutdown.exe", "/r /t 0")),
-            ("f-shut",     "Shut Down",     true,  () => TryStart("shutdown.exe", "/s /t 0"))
-        ];
-
-        float btnSz = 32f;
-        float btnGap = 6f;
-        float bx = px + PanelW - 20f - (footBtns.Length * btnSz + (footBtns.Length - 1) * btnGap);
-        float by = footY + 15f;
-
-        foreach (var (id, tip, danger, act) in footBtns)
+        // 6. Optional Footer Bar (User + Quick Folders + Power Actions)
+        if (_cfg.StartMenuShowFooter)
         {
-            var br = new RectangleF(bx, by, btnSz, btnSz);
-            bool hov = _hoveredId == id;
-            Color col = danger
-                ? (hov ? Color.FromArgb((int)(255 * ease), 252, 165, 165) : Color.FromArgb((int)(210 * ease), 248, 113, 113))
-                : (hov ? Color.FromArgb((int)(255 * ease), accent) : mutedCol);
+            float footY = py + _panelH - 64f;
+            using (var sep = new Pen(Color.FromArgb((int)(55 * ease), bdBase), 1f))
+                g.DrawLine(sep, px + 18f, footY, px + _panelW - 18f, footY);
 
-            using (var bp = WonderTheme.RoundRect(br, 9f))
+            string user = Environment.UserName;
+            string initial = string.IsNullOrWhiteSpace(user) ? "U" : user[..1].ToUpperInvariant();
+            var avR = new RectangleF(px + 20f, footY + 14f, 34f, 34f);
+            using (var avb = new SolidBrush(Color.FromArgb((int)(42 * ease), accent))) g.FillEllipse(avb, avR);
+            using (var avp = new Pen(Color.FromArgb((int)(180 * ease), accent), 1.3f)) g.DrawEllipse(avp, avR);
+            using (var avt = new SolidBrush(Color.FromArgb((int)(255 * ease), accent))) g.DrawString(initial, _avatarFont, avt, avR, _centerFmt);
+
+            using (var ub = new SolidBrush(textCol))
+                g.DrawString(user, _listFont, ub, px + 62f, footY + 14f);
+            using (var hb = new SolidBrush(mutedCol))
+                g.DrawString(string.IsNullOrEmpty(_footerHint) ? "Wonder Start" : _footerHint, _subFont, hb, px + 62f, footY + 32f);
+
+            (string id, string tip, bool danger, Action act)[] footBtns =
+            [
+                ("f-files",    "File Explorer", false, () => TryStart("explorer.exe", "")),
+                ("f-settings", "Settings",      false, () => TryStart("ms-settings:", "")),
+                ("f-term",     "Terminal",      false, () => TryStart("wt.exe", "")),
+                ("f-lock",     "Lock PC",       false, () => LockWorkStation()),
+                ("f-sleep",    "Sleep",         false, () => SetSuspendState(false, false, false)),
+                ("f-restart",  "Restart",       false, () => TryStart("shutdown.exe", "/r /t 0")),
+                ("f-shut",     "Shut Down",     true,  () => TryStart("shutdown.exe", "/s /t 0"))
+            ];
+
+            float btnSz = 32f;
+            float btnGap = 6f;
+            float bx = px + _panelW - 20f - (footBtns.Length * btnSz + (footBtns.Length - 1) * btnGap);
+            float by = footY + 15f;
+
+            foreach (var (id, tip, danger, act) in footBtns)
             {
-                Color fill = hov
-                    ? (danger ? Color.FromArgb((int)(55 * ease), 240, 72, 72) : Color.FromArgb((int)(38 * ease), accent))
-                    : Color.FromArgb((int)(18 * ease), 255, 255, 255);
-                using var fb = new SolidBrush(fill);
-                g.FillPath(fb, bp);
-                if (hov)
+                var br = new RectangleF(bx, by, btnSz, btnSz);
+                bool hov = _hoveredId == id;
+                Color col = danger
+                    ? (hov ? Color.FromArgb((int)(255 * ease), 252, 165, 165) : Color.FromArgb((int)(210 * ease), 248, 113, 113))
+                    : (hov ? Color.FromArgb((int)(255 * ease), accent) : mutedCol);
+
+                using (var bp = WonderTheme.RoundRect(br, 6f))
                 {
-                    using var fpen = new Pen(Color.FromArgb((int)(120 * ease), danger ? Color.FromArgb(248, 113, 113) : accent), 1f);
-                    g.DrawPath(fpen, bp);
+                    Color fill = hov
+                        ? (danger ? Color.FromArgb((int)(55 * ease), 240, 72, 72) : Color.FromArgb((int)(38 * ease), accent))
+                        : Color.FromArgb((int)(18 * ease), 255, 255, 255);
+                    using var fb = new SolidBrush(fill);
+                    g.FillPath(fb, bp);
+                    if (hov)
+                    {
+                        using var fpen = new Pen(Color.FromArgb((int)(120 * ease), danger ? Color.FromArgb(248, 113, 113) : accent), 1f);
+                        g.DrawPath(fpen, bp);
+                    }
                 }
+
+                DrawFooterGlyph(g, id, new RectangleF(br.X + 9f, br.Y + 9f, 14f, 14f), col);
+
+                var capturedAct = act;
+                _hits.Add(new HitBox
+                {
+                    Id = id,
+                    Tooltip = tip,
+                    Bounds = br,
+                    OnLeftClick = () => { Close(); try { capturedAct(); } catch { } }
+                });
+                bx += btnSz + btnGap;
             }
-
-            DrawFooterGlyph(g, id, new RectangleF(br.X + 9f, br.Y + 9f, 14f, 14f), col);
-
-            var capturedAct = act;
-            _hits.Add(new HitBox
-            {
-                Id = id,
-                Tooltip = tip,
-                Bounds = br,
-                OnLeftClick = () => { Close(); try { capturedAct(); } catch { } }
-            });
-            bx += btnSz + btnGap;
         }
 
         // Commit layered surface
         IntPtr hdcScreen = Win32.GetDC(IntPtr.Zero);
         var ptDst = new Win32.POINT { X = Left, Y = Top };
-        var size = new Win32.SIZE { CX = SurfW, CY = SurfH };
+        var size = new Win32.SIZE { CX = _surfW, CY = _surfH };
         var ptSrc = new Win32.POINT { X = 0, Y = 0 };
         var blend = new Win32.BLENDFUNCTION
         {

@@ -193,7 +193,30 @@ public sealed class WonderDockAddon : IWidgetAddon
                         _cfg.ShowStartButton = v != "Off";
                         _cfg.UseCustomStartMenu = v == "Custom";
                         SaveAndApply();
-                    }, Span: SettingSpan.Half),
+                    }, Span: SettingSpan.Half, RebuildOnChange: true),
+                ..(_cfg.ShowStartButton && _cfg.UseCustomStartMenu ? (SettingItem[])
+                [
+                    new SegmentedItem("Start Alignment", ["Center", "Above Start", "Left"], _cfg.StartMenuAlignment,
+                        v => { _cfg.StartMenuAlignment = v; SaveAndApply(); }, Span: SettingSpan.Half),
+                    new SegmentedItem("Start Default Tab", ["Pinned", "All"], _cfg.StartMenuDefaultTab,
+                        v => { _cfg.StartMenuDefaultTab = v; SaveAndApply(); }, Span: SettingSpan.Half),
+                    new StepperItem("Start Width", 440, 760, _cfg.StartMenuWidth, 20, " px",
+                        v => { _cfg.StartMenuWidth = v; SaveAndApply(); }, Span: SettingSpan.Third),
+                    new StepperItem("Start Height", 420, 720, _cfg.StartMenuHeight, 20, " px",
+                        v => { _cfg.StartMenuHeight = v; SaveAndApply(); }, Span: SettingSpan.Third),
+                    new StepperItem("Grid Columns", 4, 7, _cfg.StartMenuColumns, 1, "",
+                        v => { _cfg.StartMenuColumns = v; SaveAndApply(); }, Span: SettingSpan.Third),
+                    new SliderItem("Start Opacity", 160, 255, _cfg.StartMenuOpacity, "", 0,
+                        v => _cfg.StartMenuOpacity = (int)v, _ => SaveAndApply(), Span: SettingSpan.Third),
+                    new StepperItem("Start Radius", 4, 24, _cfg.StartMenuCornerRadius, 2, " px",
+                        v => { _cfg.StartMenuCornerRadius = v; SaveAndApply(); }, Span: SettingSpan.Third),
+                    new ColorItem("Start Bg Color", string.IsNullOrWhiteSpace(_cfg.StartMenuBgColor) ? _cfg.BgColor : _cfg.StartMenuBgColor,
+                        h => { _cfg.StartMenuBgColor = h; SaveAndApply(); }, Span: SettingSpan.Third),
+                    new ToggleItem("Start Search Bar", _cfg.StartMenuShowSearch,
+                        v => { _cfg.StartMenuShowSearch = v; SaveAndApply(); }, Span: SettingSpan.Half),
+                    new ToggleItem("Start User & Power Bar", _cfg.StartMenuShowFooter,
+                        v => { _cfg.StartMenuShowFooter = v; SaveAndApply(); }, Span: SettingSpan.Half)
+                ] : []),
                 new SegmentedItem("Auto-Hide", ["Never", "OnOverlap", "Always"], _cfg.HideMode,
                     v => { _cfg.HideMode = v; SaveAndApply(); }, Span: SettingSpan.Full),
                 new SliderItem("Reveal Delay", 0, 500, _cfg.DelayToShowMs, " ms", 0,

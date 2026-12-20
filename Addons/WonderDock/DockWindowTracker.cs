@@ -543,6 +543,35 @@ internal sealed class DockWindowTracker : IDisposable
 
     private static Bitmap ResizeToIconBitmap(Bitmap src, int size)
     {
+        // Auto-trim invisible transparent padding so small / legacy / corner icons fill the dock uniformly!
+        Rectangle srcRect = FindVisibleContentBounds(src);
+        int contentSpan = Math.Max(srcRect.Width, srcRect.Height);
+        float fillFrac = contentSpan / (float)Math.Max(1, Math.Max(src.Width, src.Height));
+
+        // Crop & center whenever actual artwork occupies less than 86% of the source frame
+        if (fillFrac > 0.05f && fillFrac < 0.86f)
+        {
+            int dstPad = (int)MathF.Round(size * 0.06f);
+            int avail = Math.Max(8, size - dstPad * 2);
+            float scale = MathF.Min(avail / (float)srcRect.Width, avail / (float)srcRect.Height);
+            int dw = Math.Max(1, (int)MathF.Round(srcRect.Width * scale));
+            int dh = Math.Max(1, (int)MathF.Round(srcRect.Height * scale));
+            int dx = (size - dw) / 2;
+            int dy = (size - dh) / 2;
+
+            var croppedDst = new Bitmap(size, size, PixelFormat.Format32bppPArgb);
+            using var cg = Graphics.FromImage(croppedDst);
+            cg.Clear(Color.Transparent);
+            cg.InterpolationMode = System.Drawing.Drawing2D.InterpolationMode.HighQualityBicubic;
+            cg.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+            cg.PixelOffsetMode = System.Drawing.Drawing2D.PixelOffsetMode.HighQuality;
+            cg.CompositingQuality = System.Drawing.Drawing2D.CompositingQuality.HighQuality;
+            using var cia = new ImageAttributes();
+            cia.SetWrapMode(System.Drawing.Drawing2D.WrapMode.TileFlipXY);
+            cg.DrawImage(src, new Rectangle(dx, dy, dw, dh), srcRect.X, srcRect.Y, srcRect.Width, srcRect.Height, GraphicsUnit.Pixel, cia);
+            return croppedDst;
+        }
+
         var dst = new Bitmap(size, size, PixelFormat.Format32bppPArgb);
         using var g = Graphics.FromImage(dst);
         g.Clear(Color.Transparent);
@@ -554,6 +583,59 @@ internal sealed class DockWindowTracker : IDisposable
         ia.SetWrapMode(System.Drawing.Drawing2D.WrapMode.TileFlipXY);
         g.DrawImage(src, new Rectangle(0, 0, size, size), 0, 0, src.Width, src.Height, GraphicsUnit.Pixel, ia);
         return dst;
+    }
+
+    private static Rectangle FindVisibleContentBounds(Bitmap src)
+    {
+        int w = src.Width, h = src.Height;
+        if (w <= 4 || h <= 4) return new Rectangle(0, 0, w, h);
+
+        int minX = w, minY = h, maxX = -1, maxY = -1;
+        Bitmap? tempArgb = null;
+        Bitmap target = src;
+        if (src.PixelFormat != PixelFormat.Format32bppArgb && src.PixelFormat != PixelFormat.Format32bppPArgb)
+        {
+            tempArgb = new Bitmap(w, h, PixelFormat.Format32bppArgb);
+            using var tg = Graphics.FromImage(tempArgb);
+            tg.DrawImage(src, 0, 0, w, h);
+            target = tempArgb;
+        }
+
+        try
+        {
+            var data = target.LockBits(new Rectangle(0, 0, w, h), ImageLockMode.ReadOnly, PixelFormat.Format32bppArgb);
+            try
+            {
+                int stride = Math.Abs(data.Stride);
+                byte[] buf = new byte[stride * h];
+                Marshal.Copy(data.Scan0, buf, 0, buf.Length);
+                for (int y = 0; y < h; y++)
+                {
+                    int row = y * stride;
+                    for (int x = 0; x < w; x++)
+                    {
+                        if (buf[row + x * 4 + 3] > 20)
+                        {
+                            if (x < minX) minX = x;
+                            if (x > maxX) maxX = x;
+                            if (y < minY) minY = y;
+                            if (y > maxY) maxY = y;
+                        }
+                    }
+                }
+            }
+            finally { target.UnlockBits(data); }
+        }
+        catch { return new Rectangle(0, 0, w, h); }
+        finally { tempArgb?.Dispose(); }
+
+        if (maxX < minX || maxY < minY) return new Rectangle(0, 0, w, h);
+        // Add 1px safety feather so anti-aliased edges never clip
+        minX = Math.Max(0, minX - 1);
+        minY = Math.Max(0, minY - 1);
+        maxX = Math.Min(w - 1, maxX + 1);
+        maxY = Math.Min(h - 1, maxY + 1);
+        return new Rectangle(minX, minY, maxX - minX + 1, maxY - minY + 1);
     }
 
     private static Bitmap CreateFallbackMonogram(string label)

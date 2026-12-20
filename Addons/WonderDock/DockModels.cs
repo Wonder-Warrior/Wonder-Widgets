@@ -62,6 +62,18 @@ public sealed class WonderDockConfig
     public string IconFilter { get; set; } = "Normal";     // Normal | Monochrome | Accent Tint
     public int IconBrightness { get; set; } = 100;         // 60..130 %
 
+    // Custom Start Menu Customization
+    public string StartMenuAlignment { get; set; } = "Center"; // Center | Above Start | Left
+    public string StartMenuDefaultTab { get; set; } = "Pinned"; // Pinned | All
+    public int StartMenuWidth { get; set; } = 580;             // 440..760 px
+    public int StartMenuHeight { get; set; } = 556;            // 420..720 px
+    public int StartMenuColumns { get; set; } = 5;             // 4..7 grid columns
+    public int StartMenuCornerRadius { get; set; } = 12;       // 4..24 px
+    public int StartMenuOpacity { get; set; } = 242;           // 160..255
+    public string StartMenuBgColor { get; set; } = "131513";   // hex color
+    public bool StartMenuShowSearch { get; set; } = true;
+    public bool StartMenuShowFooter { get; set; } = true;
+
     // Pinned Applications
     public bool ImportedTaskbarPins { get; set; } = false;
     public List<DockPinnedApp> PinnedApps { get; set; } = [];
