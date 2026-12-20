@@ -65,9 +65,23 @@
   // =========================================================================
   function createTopoRenderer(canvas, opts) {
     const ctx = canvas.getContext("2d", { alpha: true });
-    const cols = opts.cols || 42;
-    const rows = opts.rows || 24;
+    const cols = opts.cols || 44;
+    const rows = opts.rows || 26;
+    const stride = cols + 1;
     const field = new Float32Array((cols + 1) * (rows + 1));
+    const hEdgeCount = (rows + 1) * cols;
+    const vEdgeCount = rows * (cols + 1);
+    const totalEdges = hEdgeCount + vEdgeCount;
+
+    // Pre-allocated zero-GC buffers for polyline chaining & Bezier smoothing
+    const ptX = new Float32Array(totalEdges);
+    const ptY = new Float32Array(totalEdges);
+    const adj0 = new Int32Array(totalEdges);
+    const adj1 = new Int32Array(totalEdges);
+    const visited = new Uint8Array(totalEdges);
+    const activeEdges = new Int32Array(totalEdges);
+    const chain = new Int32Array(totalEdges);
+
     let w = 0, h = 0, dpr = 1;
 
     function resize() {
@@ -85,16 +99,15 @@
 
     function evalField(nx, ny, t, mx, my) {
       let v =
-        Math.sin(nx * 4.2 + t * 0.42) * Math.cos(ny * 3.6 - t * 0.31) * 0.55 +
-        Math.sin((nx * 2.7 - ny * 3.1) + t * 0.25) * 0.32 +
-        Math.cos((nx * 6.1 + ny * 5.2) - t * 0.19) * 0.18;
+        Math.sin(nx * 3.1 + t * 0.38) * Math.cos(ny * 2.7 - t * 0.29) * 0.62 +
+        Math.sin((nx * 1.9 - ny * 2.2) + t * 0.24) * 0.38;
 
       if (opts.mouseReactive && mx >= 0 && my >= 0) {
         const dx = nx - mx;
         const dy = ny - my;
         const dist2 = dx * dx + dy * dy;
-        if (dist2 < 0.14) {
-          v += Math.exp(-dist2 * 18) * 0.65;
+        if (dist2 < 0.22) {
+          v += Math.exp(-dist2 * 8.5) * 0.48;
         }
       }
       return v;
@@ -106,6 +119,41 @@
       [[0, 3]], [[0, 2]], [[0, 1], [3, 2]], [[0, 1]], [[1, 3]], [[1, 2]], [[2, 3]], []
     ];
 
+    function linkEdge(a, b) {
+      if (adj0[a] === -1) adj0[a] = b;
+      else if (adj1[a] === -1) adj1[a] = b;
+      if (adj0[b] === -1) adj0[b] = a;
+      else if (adj1[b] === -1) adj1[b] = a;
+    }
+
+    function strokeSmoothChain(len, closed) {
+      if (len < 2) return;
+      if (len === 2) {
+        ctx.moveTo(ptX[chain[0]], ptY[chain[0]]);
+        ctx.lineTo(ptX[chain[1]], ptY[chain[1]]);
+        return;
+      }
+      if (closed) {
+        const last = chain[len - 1];
+        const first = chain[0];
+        ctx.moveTo((ptX[last] + ptX[first]) * 0.5, (ptY[last] + ptY[first]) * 0.5);
+        for (let k = 0; k < len; k++) {
+          const cur = chain[k];
+          const nxt = chain[(k + 1) % len];
+          ctx.quadraticCurveTo(ptX[cur], ptY[cur], (ptX[cur] + ptX[nxt]) * 0.5, (ptY[cur] + ptY[nxt]) * 0.5);
+        }
+        ctx.closePath();
+      } else {
+        ctx.moveTo(ptX[chain[0]], ptY[chain[0]]);
+        for (let k = 1; k < len - 1; k++) {
+          const cur = chain[k];
+          const nxt = chain[k + 1];
+          ctx.quadraticCurveTo(ptX[cur], ptY[cur], (ptX[cur] + ptX[nxt]) * 0.5, (ptY[cur] + ptY[nxt]) * 0.5);
+        }
+        ctx.lineTo(ptX[chain[len - 1]], ptY[chain[len - 1]]);
+      }
+    }
+
     function draw(t, mxNorm = -1, myNorm = -1) {
       ctx.clearRect(0, 0, w, h);
       const cw = w / cols;
@@ -113,7 +161,7 @@
 
       for (let j = 0; j <= rows; j++) {
         const ny = j / rows;
-        const rowOff = j * (cols + 1);
+        const rowOff = j * stride;
         for (let i = 0; i <= cols; i++) {
           field[rowOff + i] = evalField(i / cols, ny, t, mxNorm, myNorm);
         }
@@ -127,11 +175,15 @@
           : opts.accentIndex === l;
         ctx.lineWidth = isAccent ? (opts.accentLineWidth || opts.lineWidth || 1.5) : (opts.lineWidth || 1);
         ctx.strokeStyle = isAccent ? opts.accentStroke : opts.stroke;
-        ctx.beginPath();
+
+        adj0.fill(-1);
+        adj1.fill(-1);
+        visited.fill(0);
+        let activeCount = 0;
 
         for (let j = 0; j < rows; j++) {
-          const r0 = j * (cols + 1);
-          const r1 = (j + 1) * (cols + 1);
+          const r0 = j * stride;
+          const r1 = (j + 1) * stride;
           const y0 = j * ch;
           const y1 = y0 + ch;
 
@@ -153,30 +205,89 @@
             const x0 = i * cw;
             const x1 = x0 + cw;
 
-            const edgePt = (e) => {
+            const edgeIdAndPos = (e) => {
+              let id;
               if (e === 0) {
-                const f = (iso - v0) / (v1 - v0 || 1e-6);
-                return [x0 + f * cw, y0];
+                id = j * cols + i;
+                if (adj0[id] === -1) {
+                  const f = (iso - v0) / (v1 - v0 || 1e-6);
+                  ptX[id] = x0 + f * cw;
+                  ptY[id] = y0;
+                  activeEdges[activeCount++] = id;
+                }
+              } else if (e === 1) {
+                id = hEdgeCount + j * stride + (i + 1);
+                if (adj0[id] === -1) {
+                  const f = (iso - v1) / (v2 - v1 || 1e-6);
+                  ptX[id] = x1;
+                  ptY[id] = y0 + f * ch;
+                  activeEdges[activeCount++] = id;
+                }
+              } else if (e === 2) {
+                id = (j + 1) * cols + i;
+                if (adj0[id] === -1) {
+                  const f = (iso - v3) / (v2 - v3 || 1e-6);
+                  ptX[id] = x0 + f * cw;
+                  ptY[id] = y1;
+                  activeEdges[activeCount++] = id;
+                }
+              } else {
+                id = hEdgeCount + j * stride + i;
+                if (adj0[id] === -1) {
+                  const f = (iso - v0) / (v3 - v0 || 1e-6);
+                  ptX[id] = x0;
+                  ptY[id] = y0 + f * ch;
+                  activeEdges[activeCount++] = id;
+                }
               }
-              if (e === 1) {
-                const f = (iso - v1) / (v2 - v1 || 1e-6);
-                return [x1, y0 + f * ch];
-              }
-              if (e === 2) {
-                const f = (iso - v3) / (v2 - v3 || 1e-6);
-                return [x0 + f * cw, y1];
-              }
-              const f = (iso - v0) / (v3 - v0 || 1e-6);
-              return [x0, y0 + f * ch];
+              return id;
             };
 
             for (let s = 0; s < segs.length; s++) {
-              const pA = edgePt(segs[s][0]);
-              const pB = edgePt(segs[s][1]);
-              ctx.moveTo(pA[0], pA[1]);
-              ctx.lineTo(pB[0], pB[1]);
+              const idA = edgeIdAndPos(segs[s][0]);
+              const idB = edgeIdAndPos(segs[s][1]);
+              linkEdge(idA, idB);
             }
           }
+        }
+
+        ctx.beginPath();
+        // Pass 1: open polylines (starting from degree-1 boundary endpoints)
+        for (let a = 0; a < activeCount; a++) {
+          const start = activeEdges[a];
+          if (visited[start] || adj1[start] !== -1 || adj0[start] === -1) continue;
+          let len = 0;
+          let prev = -1;
+          let cur = start;
+          while (cur !== -1 && !visited[cur]) {
+            visited[cur] = 1;
+            chain[len++] = cur;
+            const n0 = adj0[cur];
+            const n1 = adj1[cur];
+            const nxt = n0 !== prev ? n0 : n1;
+            prev = cur;
+            cur = nxt;
+          }
+          strokeSmoothChain(len, false);
+        }
+
+        // Pass 2: closed contour loops
+        for (let a = 0; a < activeCount; a++) {
+          const start = activeEdges[a];
+          if (visited[start] || adj0[start] === -1) continue;
+          let len = 0;
+          let prev = -1;
+          let cur = start;
+          while (cur !== -1 && !visited[cur]) {
+            visited[cur] = 1;
+            chain[len++] = cur;
+            const n0 = adj0[cur];
+            const n1 = adj1[cur];
+            const nxt = n0 !== prev ? n0 : n1;
+            prev = cur;
+            cur = nxt;
+          }
+          strokeSmoothChain(len, true);
         }
         ctx.stroke();
       }
