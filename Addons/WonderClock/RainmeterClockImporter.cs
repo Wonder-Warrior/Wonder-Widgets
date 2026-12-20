@@ -380,7 +380,7 @@ internal static class RainmeterClockImporter
 
             if (mType.Equals("Time", StringComparison.OrdinalIgnoreCase))
             {
-                string fmt = sec.TryGetValue("Format", out var rawFmt) ? ExpandVariables(rawFmt, vars) : "%H:%M:%S";
+                string fmt = sec.TryGetValue("Format", out var rawFmt) ? StripOuterQuotes(ExpandVariables(rawFmt, vars)) : "%H:%M:%S";
                 if (fmt.Contains("%S", StringComparison.Ordinal) || fmt.Contains("%#S", StringComparison.Ordinal)
                     || fmt.Contains("%T", StringComparison.Ordinal) || fmt.Contains("%r", StringComparison.Ordinal)
                     || fmt.Contains("%X", StringComparison.Ordinal))
@@ -424,6 +424,52 @@ internal static class RainmeterClockImporter
 
         if (timeMeasureNames.Count == 0) return null;
 
+        // 1b. Detect meters hidden via [Rainmeter] OnRefreshAction or hover-toggle MouseOverAction / MouseLeaveAction
+        var hiddenMeters = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var hiddenGroups = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        void ScanHideActions(string? actionText)
+        {
+            if (string.IsNullOrWhiteSpace(actionText)) return;
+            foreach (Match hm in Regex.Matches(actionText, @"\[!HideMeter\s+""?([^\""\]\s]+)""?\s*\]", RegexOptions.IgnoreCase))
+                hiddenMeters.Add(hm.Groups[1].Value.Trim());
+            foreach (Match hg in Regex.Matches(actionText, @"\[!HideMeterGroup\s+""?([^\""\]\s]+)""?\s*\]", RegexOptions.IgnoreCase))
+                hiddenGroups.Add(hg.Groups[1].Value.Trim());
+            foreach (Match sm in Regex.Matches(actionText, @"\[!ShowMeter\s+""?([^\""\]\s]+)""?\s*\]", RegexOptions.IgnoreCase))
+                hiddenMeters.Remove(sm.Groups[1].Value.Trim());
+        }
+
+        if (doc.Sections.TryGetValue("Rainmeter", out var rmHeaderSec))
+        {
+            if (rmHeaderSec.TryGetValue("OnRefreshAction", out var ora))
+                ScanHideActions(ExpandVariables(ora, vars));
+            if (rmHeaderSec.TryGetValue("MouseLeaveAction", out var mla))
+                ScanHideActions(ExpandVariables(mla, vars));
+        }
+
+        // Also scan meter-level MouseLeaveAction (restores default visibility -> anything it hides is hover-only!)
+        foreach (var secName in doc.SectionOrder)
+        {
+            var sec = doc.Sections[secName];
+            if (sec.TryGetValue("MouseLeaveAction", out var mla))
+                ScanHideActions(ExpandVariables(mla, vars));
+        }
+
+        // Also evaluate simple static Measure=Calc / IfCondition / IfTrueAction / IfFalseAction hide directives
+        foreach (var secName in doc.SectionOrder)
+        {
+            var sec = doc.Sections[secName];
+            if (!sec.TryGetValue("IfCondition", out var condRaw)) continue;
+            string cond = ExpandVariables(condRaw, vars).Trim();
+            if (TryEvalSimpleCondition(cond, out bool condResult))
+            {
+                if (condResult && sec.TryGetValue("IfTrueAction", out var ta))
+                    ScanHideActions(ExpandVariables(ta, vars));
+                else if (!condResult && sec.TryGetValue("IfFalseAction", out var fa))
+                    ScanHideActions(ExpandVariables(fa, vars));
+            }
+        }
+
         // 2. Collect ALL clock meters in exact .ini Z-order (excluding hidden meters & meters bound to non-clock measures)
         var displayName = BuildClockDisplayName(iniPath, packageBaseName);
         string assetFolder = SanitizeFolderName(displayName);
@@ -444,6 +490,12 @@ internal static class RainmeterClockImporter
             string meterType = meterTypeRaw.Trim();
 
             if (merged.TryGetValue("Hidden", out var hid) && TryEvalDoublePublic(hid, 0) >= 0.5)
+                continue;
+            if (hiddenMeters.Contains(secName))
+                continue;
+            if (merged.TryGetValue("Group", out var grpRaw)
+                && grpRaw.Split('|', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+                         .Any(g => hiddenGroups.Contains(g)))
                 continue;
 
             // Skip any meter referencing a non-clock measure (CPU, RAM, Weather, Media, Plugin, etc.)
@@ -591,9 +643,9 @@ internal static class RainmeterClockImporter
             SolidColorHex = solHex, SolidColorAlpha = solAlpha,
             AngleRad = (float)TryEvalDoublePublic(p.GetValueOrDefault("Angle"), 0),
             MeasureNames = [.. mNames.Select(x => x.Val)],
-            Text = p.GetValueOrDefault("Text") ?? "",
-            Prefix = p.GetValueOrDefault("Prefix") ?? "",
-            Postfix = p.GetValueOrDefault("Postfix") ?? "",
+            Text = StripOuterQuotes(p.GetValueOrDefault("Text") ?? ""),
+            Prefix = StripOuterQuotes(p.GetValueOrDefault("Prefix") ?? ""),
+            Postfix = StripOuterQuotes(p.GetValueOrDefault("Postfix") ?? ""),
             FontFace = CleanFontFace(p.GetValueOrDefault("FontFace") ?? "Segoe UI"),
             FontSize = Math.Clamp((float)TryEvalDoublePublic(p.GetValueOrDefault("FontSize"), 16), 6f, 240f),
             FontWeight = (int)Math.Round(TryEvalDoublePublic(p.GetValueOrDefault("FontWeight"), 400)),
@@ -1010,6 +1062,50 @@ internal static class RainmeterClockImporter
             return ($"{hr:X2}{hg:X2}{hb:X2}", 255);
 
         return ("FFFFFF", 255);
+    }
+
+    internal static string StripOuterQuotes(string s)
+    {
+        if (string.IsNullOrEmpty(s)) return s;
+        string t = s.Trim();
+        if (t.Length >= 2 && t[0] == '"' && t[^1] == '"')
+            return t[1..^1];
+        return s;
+    }
+
+    private static bool TryEvalSimpleCondition(string cond, out bool result)
+    {
+        result = false;
+        if (string.IsNullOrWhiteSpace(cond)) return false;
+        string s = cond.Trim();
+        if (s.StartsWith('(') && s.EndsWith(')')) s = s[1..^1].Trim();
+        foreach (var op in new[] { "==", "<>", "!=", ">=", "<=", "=", ">", "<" })
+        {
+            int idx = s.IndexOf(op, StringComparison.Ordinal);
+            if (idx <= 0) continue;
+            string lhs = s[..idx].Trim().Trim('"');
+            string rhs = s[(idx + op.Length)..].Trim().Trim('"');
+            double l = TryEvalDoublePublic(lhs, double.NaN);
+            double r = TryEvalDoublePublic(rhs, double.NaN);
+            if (double.IsNaN(l) || double.IsNaN(r))
+            {
+                if (op is "=" or "==") { result = lhs.Equals(rhs, StringComparison.OrdinalIgnoreCase); return true; }
+                if (op is "<>" or "!=") { result = !lhs.Equals(rhs, StringComparison.OrdinalIgnoreCase); return true; }
+                return false;
+            }
+            result = op switch
+            {
+                "=" or "=="  => Math.Abs(l - r) < 1e-6,
+                "<>" or "!=" => Math.Abs(l - r) >= 1e-6,
+                ">="         => l >= r,
+                "<="         => l <= r,
+                ">"          => l > r,
+                "<"          => l < r,
+                _            => false
+            };
+            return true;
+        }
+        return false;
     }
 
     private static string CleanFontFace(string raw)

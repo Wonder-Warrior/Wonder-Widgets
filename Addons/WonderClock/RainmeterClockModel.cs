@@ -124,6 +124,14 @@ internal sealed class RainmeterClockRenderer : IDisposable
     private readonly string _assetsRootDir;
     private readonly Dictionary<(string Face, int HalfPt, FontStyle Style), Font> _fontCache = new();
     private readonly Dictionary<string, Bitmap> _imageCache = new(StringComparer.OrdinalIgnoreCase);
+    private SolidBrush? _scratchBrush;
+
+    private SolidBrush GetScratchBrush(Color c)
+    {
+        _scratchBrush ??= new SolidBrush(c);
+        _scratchBrush.Color = c;
+        return _scratchBrush;
+    }
 
     private sealed class ResolvedMeterLayout
     {
@@ -156,7 +164,12 @@ internal sealed class RainmeterClockRenderer : IDisposable
         _imageCache.Clear();
     }
 
-    public void Dispose() => ClearCaches();
+    public void Dispose()
+    {
+        ClearCaches();
+        _scratchBrush?.Dispose();
+        _scratchBrush = null;
+    }
 
     public (int Width, int Height) MeasureSkin(RainmeterClockSpec skin, DateTime now, float scale, Graphics measureGfx)
     {
@@ -271,6 +284,27 @@ internal sealed class RainmeterClockRenderer : IDisposable
                 string text = EvaluateMeterText(m, measureVals);
                 text = ApplyStringCase(text, layout.EffectiveCase);
                 layout.EvaluatedText = text;
+
+                // Guard against Rainmeter hover-toggle / alternate-format meters (e.g. MeterDate + MeterTime12Hr at exact 0r, 0r)
+                // that occupy the exact same anchor & font size on top of the previous String meter.
+                if (hasPrev && items.Count > 0 && items[^1].Spec.Kind.Equals("String", StringComparison.OrdinalIgnoreCase)
+                    && MathF.Abs(ax - prevAnchorX) < 1.5f && MathF.Abs(ay - prevAnchorY) < 1.5f
+                    && MathF.Abs(layout.EffectiveFontSize - items[^1].EffectiveFontSize) < 2f
+                    && layout.EffectiveFontFace.Equals(items[^1].EffectiveFontFace, StringComparison.OrdinalIgnoreCase)
+                    && string.Equals(m.StringAlign, items[^1].Spec.StringAlign, StringComparison.OrdinalIgnoreCase))
+                {
+                    // Keep the primary clock/time meter cleanly instead of overlapping two identical-anchor strings!
+                    bool currIsTime = m.Name.Contains("Time", StringComparison.OrdinalIgnoreCase);
+                    bool prevIsTime = items[^1].Spec.Name.Contains("Time", StringComparison.OrdinalIgnoreCase);
+                    if (currIsTime && !prevIsTime)
+                    {
+                        items.RemoveAt(items.Count - 1);
+                    }
+                    else
+                    {
+                        continue;
+                    }
+                }
 
                 var font = GetCachedFont(layout.EffectiveFontFace, layout.EffectiveFontSize, layout.EffectiveFontStyle);
                 SizeF textSz = MeasureMultiLineText(g, text, font, layout.ExtraCharSpacing);
@@ -558,7 +592,7 @@ internal sealed class RainmeterClockRenderer : IDisposable
         }
     }
 
-    private static void DrawLineText(
+    private void DrawLineText(
         Graphics g,
         string text,
         Font font,
@@ -570,28 +604,20 @@ internal sealed class RainmeterClockRenderer : IDisposable
         StringFormat? customFmt)
     {
         var fmt = customFmt ?? TypoFmt;
-        SolidBrush? owned = overrideBrush == null ? new SolidBrush(color) : null;
-        var br = overrideBrush ?? owned!;
-        try
+        Brush br = overrideBrush ?? GetScratchBrush(color);
+        if (MathF.Abs(extraCharSpace) < 0.1f || text.Length <= 1)
         {
-            if (MathF.Abs(extraCharSpace) < 0.1f || text.Length <= 1)
-            {
-                g.DrawString(text, font, br, x, y, fmt);
-                return;
-            }
-
-            float cx = x;
-            for (int i = 0; i < text.Length; i++)
-            {
-                string ch = text[i].ToString();
-                g.DrawString(ch, font, br, cx, y, fmt);
-                float cw = g.MeasureString(ch, font, 4000, fmt).Width;
-                cx += cw + extraCharSpace;
-            }
+            g.DrawString(text, font, br, x, y, fmt);
+            return;
         }
-        finally
+
+        float cx = x;
+        for (int i = 0; i < text.Length; i++)
         {
-            owned?.Dispose();
+            string ch = text[i].ToString();
+            g.DrawString(ch, font, br, cx, y, fmt);
+            float cw = g.MeasureString(ch, font, 4000, fmt).Width;
+            cx += cw + extraCharSpace;
         }
     }
 
@@ -743,7 +769,7 @@ internal sealed class RainmeterClockRenderer : IDisposable
         int halfPt = Math.Clamp((int)MathF.Round(sizePt * 2f), 12, 480);
         var key = (face, halfPt, style);
         if (_fontCache.TryGetValue(key, out var f)) return f;
-        if (_fontCache.Count > 48)
+        if (_fontCache.Count > 24)
         {
             foreach (var old in _fontCache.Values) old.Dispose();
             _fontCache.Clear();
@@ -764,15 +790,15 @@ internal sealed class RainmeterClockRenderer : IDisposable
 
             if (kind.Equals("CharacterSpacing", StringComparison.OrdinalIgnoreCase))
             {
-                float left = parts.Length >= 2 && float.TryParse(parts[1], NumberStyles.Float, CultureInfo.InvariantCulture, out float l) ? l : 0f;
-                float right = parts.Length >= 3 && float.TryParse(parts[2], NumberStyles.Float, CultureInfo.InvariantCulture, out float r) ? r : 0f;
+                float left = parts.Length >= 2 ? (float)RainmeterClockImporter.TryEvalDoublePublic(parts[1], 0) : 0f;
+                float right = parts.Length >= 3 ? (float)RainmeterClockImporter.TryEvalDoublePublic(parts[2], 0) : 0f;
                 layout.ExtraCharSpacing = Math.Clamp(left + right, -10f, 80f);
             }
             else if (kind.Equals("Shadow", StringComparison.OrdinalIgnoreCase) && parts.Length >= 5)
             {
-                float.TryParse(parts[1], NumberStyles.Float, CultureInfo.InvariantCulture, out float dx);
-                float.TryParse(parts[2], NumberStyles.Float, CultureInfo.InvariantCulture, out float dy);
-                float.TryParse(parts[3], NumberStyles.Float, CultureInfo.InvariantCulture, out float blur);
+                float dx = (float)RainmeterClockImporter.TryEvalDoublePublic(parts[1], 0);
+                float dy = (float)RainmeterClockImporter.TryEvalDoublePublic(parts[2], 0);
+                float blur = (float)RainmeterClockImporter.TryEvalDoublePublic(parts[3], 0);
                 var (hx, al) = RainmeterClockImporter.ParseColorPublic(parts[4]);
                 layout.InlineShadow = (true, dx, dy, blur, WonderTheme.FromHex(hx, al));
             }
@@ -783,20 +809,20 @@ internal sealed class RainmeterClockRenderer : IDisposable
             }
             else if (kind.Equals("GradientColor", StringComparison.OrdinalIgnoreCase) && parts.Length >= 4)
             {
-                float.TryParse(parts[1], NumberStyles.Float, CultureInfo.InvariantCulture, out float ang);
+                float ang = (float)RainmeterClockImporter.TryEvalDoublePublic(parts[1], 0);
                 var (h1, a1) = RainmeterClockImporter.ParseColorPublic(parts[2].Split(';')[0]);
                 var (h2, a2) = RainmeterClockImporter.ParseColorPublic(parts[^1].Split(';')[0]);
                 layout.InlineGradient = (true, ang, WonderTheme.FromHex(h1, a1), WonderTheme.FromHex(h2, a2));
             }
-            else if (kind.Equals("Weight", StringComparison.OrdinalIgnoreCase) && parts.Length >= 2
-                     && float.TryParse(parts[1], NumberStyles.Float, CultureInfo.InvariantCulture, out float wt))
+            else if (kind.Equals("Weight", StringComparison.OrdinalIgnoreCase) && parts.Length >= 2)
             {
+                double wt = RainmeterClockImporter.TryEvalDoublePublic(parts[1], 400);
                 if (wt >= 600) layout.EffectiveFontStyle |= FontStyle.Bold;
                 else layout.EffectiveFontStyle &= ~FontStyle.Bold;
             }
-            else if (kind.Equals("Size", StringComparison.OrdinalIgnoreCase) && parts.Length >= 2
-                     && float.TryParse(parts[1], NumberStyles.Float, CultureInfo.InvariantCulture, out float sz))
+            else if (kind.Equals("Size", StringComparison.OrdinalIgnoreCase) && parts.Length >= 2)
             {
+                float sz = (float)RainmeterClockImporter.TryEvalDoublePublic(parts[1], layout.EffectiveFontSize);
                 layout.EffectiveFontSize = MathF.Max(6f, sz);
             }
             else if (kind.Equals("Face", StringComparison.OrdinalIgnoreCase) && parts.Length >= 2)
@@ -895,8 +921,8 @@ internal sealed class RainmeterClockRenderer : IDisposable
         foreach (var ms in skin.Measures)
         {
             string val = ms.Kind.Equals("String", StringComparison.OrdinalIgnoreCase)
-                ? ms.StaticText
-                : FormatStrftime(now, ms.Format);
+                ? RainmeterClockImporter.StripOuterQuotes(ms.StaticText)
+                : FormatStrftime(now, RainmeterClockImporter.StripOuterQuotes(ms.Format));
 
             if (ms.Substitutes.Count > 0)
             {
@@ -929,7 +955,7 @@ internal sealed class RainmeterClockRenderer : IDisposable
         }
         else
         {
-            body = m.Text;
+            body = RainmeterClockImporter.StripOuterQuotes(m.Text);
             // Replace %1, %2, ... (highest index first so %10 doesn't collide with %1)
             for (int i = m.MeasureNames.Count; i >= 1; i--)
             {
@@ -944,7 +970,7 @@ internal sealed class RainmeterClockRenderer : IDisposable
             });
         }
 
-        return $"{m.Prefix}{body}{m.Postfix}".Replace("#CRLF#", "\n", StringComparison.OrdinalIgnoreCase);
+        return $"{RainmeterClockImporter.StripOuterQuotes(m.Prefix)}{body}{RainmeterClockImporter.StripOuterQuotes(m.Postfix)}".Replace("#CRLF#", "\n", StringComparison.OrdinalIgnoreCase);
     }
 
     private static string ApplyStringCase(string s, string mode)
