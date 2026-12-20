@@ -146,7 +146,7 @@ public sealed class WonderDockAddon : IWidgetAddon
                 v => { _cfg.EnableMagnification = v == "Magnify"; SaveAndApply(); }, Span: SettingSpan.Half, RebuildOnChange: true),
             new SliderItem("Base Icon Size", 28, 68, _cfg.IconSize, " px", 0,
                 v => { _cfg.IconSize = (int)v; _overlay?.UpdateConfig(_cfg); }, _ => SaveAndApply(), Span: SettingSpan.Half),
-            new SliderItem("Glass Opacity", 40, 250, _cfg.BgOpacity, "", 0,
+            new SliderItem("Glass Opacity", 0, 250, _cfg.BgOpacity, "", 0,
                 v => { _cfg.BgOpacity = (int)v; _overlay?.UpdateConfig(_cfg); }, _ => SaveAndApply(), Span: SettingSpan.Half)
         };
 

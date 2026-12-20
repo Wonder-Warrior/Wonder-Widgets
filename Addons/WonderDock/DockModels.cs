@@ -48,7 +48,7 @@ public sealed class WonderDockConfig
 
     // Appearance & Icon Filter (Wonder Emerald default)
     public string BgColor { get; set; } = "090E0B";
-    public int BgOpacity { get; set; } = 224;              // 40..250
+    public int BgOpacity { get; set; } = 0;                // 0..250 (0 = transparent, no background bar)
     public string BorderColor { get; set; } = "3BFF53";
     public int BorderOpacity { get; set; } = 105;
     public string AccentColor { get; set; } = "3BFF53";

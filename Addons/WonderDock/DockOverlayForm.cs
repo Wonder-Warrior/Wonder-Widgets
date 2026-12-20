@@ -914,42 +914,45 @@ internal sealed unsafe class DockOverlayForm : Form
         _pillBounds = new RectangleF(pillX, pillY, pillW, pillH);
         float rad = fullWidth ? Math.Clamp(_cfg.CornerRadius, 0, 16) : MathF.Min(Math.Clamp(_cfg.CornerRadius, 0, 36), MathF.Min(pillW, pillH) * 0.5f);
 
-        // 1. Soft Fluent acrylic ambient drop shadow
-        int bgOp = Math.Clamp(_cfg.BgOpacity, 40, 250);
-        for (int s = 3; s >= 1; s--)
-        {
-            float sp = s * 2.8f;
-            int sa = Math.Clamp((int)(24 * easedReveal * (1f - s / 4.2f)), 2, 28);
-            var sr = new RectangleF(pillX - sp * 0.6f, pillY - sp * 0.3f + 2.5f, pillW + sp * 1.2f, pillH + sp * 0.9f);
-            using var spath = WonderTheme.RoundRect(sr, rad + sp * 0.35f);
-            using var sbr = new SolidBrush(Color.FromArgb(sa, 0, 0, 0));
-            g.FillPath(sbr, spath);
-        }
-
-        // 2. Minimalist Obsidian Frost pill body + delicate top specular edge + crisp hairline border
+        int bgOp = Math.Clamp(_cfg.BgOpacity, 0, 250);
+        // 1. Soft multi-layer elevation shadow + pill body (only when Background Opacity > 0)
         Color bgCol = WonderTheme.FromHex(_cfg.BgColor, (int)(bgOp * easedReveal));
         Color bdCol = WonderTheme.FromHex(_cfg.BorderColor, (int)(Math.Clamp(_cfg.BorderOpacity, 0, 255) * easedReveal));
         Color accentCol = WonderTheme.FromHex(_cfg.AccentColor, 255);
         Color indCol = WonderTheme.FromHex(_cfg.IndicatorColor, 255);
 
-        using (var pillPath = WonderTheme.RoundRect(_pillBounds, rad))
+        if (bgOp > 2)
         {
-            using (var fillBr = new SolidBrush(bgCol))
-                g.FillPath(fillBr, pillPath);
-
-            using (var sheenBr = new LinearGradientBrush(_pillBounds,
-                Color.FromArgb((int)(20 * easedReveal), 255, 255, 255),
-                Color.FromArgb(0, 255, 255, 255), 90f))
-                g.FillPath(sheenBr, pillPath);
-
-            // Ultra-subtle frosted glass hairline border
-            using (var rimPen = new Pen(Color.FromArgb((int)(26 * easedReveal), 255, 255, 255), 1f))
-                g.DrawPath(rimPen, pillPath);
-
-            if (bdCol.A > 2)
+            float bgFactor = bgOp / 255f;
+            for (int s = 3; s >= 1; s--)
             {
-                using var bdPen = new Pen(bdCol, 1f);
-                g.DrawPath(bdPen, pillPath);
+                float sp = s * 2.8f;
+                int sa = Math.Clamp((int)(24 * easedReveal * bgFactor * (1f - s / 4.2f)), 0, 28);
+                if (sa <= 0) continue;
+                var sr = new RectangleF(pillX - sp * 0.6f, pillY - sp * 0.3f + 2.5f, pillW + sp * 1.2f, pillH + sp * 0.9f);
+                using var spath = WonderTheme.RoundRect(sr, rad + sp * 0.35f);
+                using var sbr = new SolidBrush(Color.FromArgb(sa, 0, 0, 0));
+                g.FillPath(sbr, spath);
+            }
+
+            using (var pillPath = WonderTheme.RoundRect(_pillBounds, rad))
+            {
+                using (var fillBr = new SolidBrush(bgCol))
+                    g.FillPath(fillBr, pillPath);
+
+                using (var sheenBr = new LinearGradientBrush(_pillBounds,
+                    Color.FromArgb((int)(20 * easedReveal * bgFactor), 255, 255, 255),
+                    Color.FromArgb(0, 255, 255, 255), 90f))
+                    g.FillPath(sheenBr, pillPath);
+
+                using (var rimPen = new Pen(Color.FromArgb((int)(26 * easedReveal * bgFactor), 255, 255, 255), 1f))
+                    g.DrawPath(rimPen, pillPath);
+
+                if (bdCol.A > 2)
+                {
+                    using var bdPen = new Pen(bdCol, 1f);
+                    g.DrawPath(bdPen, pillPath);
+                }
             }
         }
 
@@ -1033,13 +1036,6 @@ internal sealed unsafe class DockOverlayForm : Form
             else
             {
                 var bmp = _tracker.GetOrExtractIcon(item.Key, item.IconPath, item.PrimaryHwnd, item.DisplayName);
-                if (totalLift > 1.5f)
-                {
-                    int shA = Math.Clamp((int)(totalLift * 2.0f), 0, 38);
-                    using var shBr = new SolidBrush(Color.FromArgb(shA, 0, 0, 0));
-                    g.FillEllipse(shBr, ix + sz * 0.18f, iy + sz - 2f, sz * 0.64f, 5f);
-                }
-
                 g.DrawImage(
                     bmp,
                     new Rectangle((int)iconRect.X, (int)iconRect.Y, (int)MathF.Max(1f, iconRect.Width), (int)MathF.Max(1f, iconRect.Height)),
