@@ -46,7 +46,8 @@ public sealed class WonderEqualizerConfig
     public bool HideWhenSilent { get; set; } = true;
     public bool FlipVertical { get; set; } = false;
 
-    // Audio Source Filter (All Apps | Whitelist | Blacklist)
+    // Audio Output Device & Source Filter
+    public string AudioOutputDevice { get; set; } = "Auto (Active Output)";
     public string AudioFilterMode { get; set; } = "All Apps";
     public List<string> AudioWhitelist { get; set; } = [];
     public List<string> AudioBlacklist { get; set; } = [];
@@ -237,6 +238,7 @@ internal sealed class EqualizerController : IDisposable
             _visibilityAlpha = _visProgress;
             _lastFrameTs = System.Diagnostics.Stopwatch.GetTimestamp();
             _capture = new WasapiLoopbackCapture();
+            _capture.SetPreferredDevice(_cfg.AudioOutputDevice);
             SyncAudioFilter();
             _capture.Start();
         }
@@ -435,6 +437,7 @@ internal sealed class EqualizerController : IDisposable
                 RenderSegmentedLed(g, w, h, n, alpha, glowPower);
                 break;
             case "Mirrored Bars":
+            case "Pulse Outline":
                 RenderBars(g, w, h, n, alpha, mirrored: true, glowPower);
                 break;
             default:
@@ -456,7 +459,7 @@ internal sealed class EqualizerController : IDisposable
         if (n == 0 || artRect.Width < 16f || artRect.Height < 16f) return;
 
         float glowPower = _cfg.SoftGlow ? Math.Clamp(_cfg.GlowIntensity, 0f, 2.2f) : 0f;
-        float maxBarLen = Math.Clamp(_cfg.Height * 0.42f, 12f, 44f);
+        float maxBarLen = Math.Clamp(_cfg.Height * 0.48f, 14f, 48f);
         float gapFromArt = 3.5f + _audioEnergy * 2.5f;
 
         if (isCircle)
@@ -591,15 +594,18 @@ internal sealed class EqualizerController : IDisposable
         const float pad = 4f;
         float usableW = MathF.Max(20f, w - pad * 2f);
         float usableH = MathF.Max(20f, h - pad * 2f);
-        float gap = Math.Clamp(_cfg.BarGap, 1, 12);
-        float barW = MathF.Max(2f, (usableW - gap * (n - 1)) / n);
+        float cfgGap = Math.Clamp(_cfg.BarGap, 1, 12);
+        float gap = n > 1 ? MathF.Min(cfgGap, MathF.Max(0.5f, (usableW - n * 1.5f) / (n - 1))) : 0f;
+        float barW = MathF.Max(1.5f, (usableW - gap * Math.Max(0, n - 1)) / n);
+        float totalW = n * barW + Math.Max(0, n - 1) * gap;
+        float startX = pad + MathF.Max(0f, (usableW - totalW) * 0.5f);
         float rad = MathF.Min(_cfg.BarRadius, barW * 0.5f);
         Color peakBase = WonderTheme.FromHex(_cfg.PeakColor, alpha);
 
         for (int i = 0; i < n; i++)
         {
             float val = _displayBands[i];
-            float x = pad + i * (barW + gap);
+            float x = startX + i * (barW + gap);
             float bh = MathF.Max(3f, val * (mirrored ? usableH * 0.94f : usableH));
             float y = mirrored
                 ? (h - bh) * 0.5f
@@ -636,8 +642,11 @@ internal sealed class EqualizerController : IDisposable
         const float pad = 4f;
         float usableW = MathF.Max(20f, w - pad * 2f);
         float usableH = MathF.Max(20f, h - pad * 2f);
-        float gap = Math.Clamp(_cfg.BarGap, 1, 12);
-        float barW = MathF.Max(3f, (usableW - gap * (n - 1)) / n);
+        float cfgGap = Math.Clamp(_cfg.BarGap, 1, 12);
+        float gap = n > 1 ? MathF.Min(cfgGap, MathF.Max(0.5f, (usableW - n * 2f) / (n - 1))) : 0f;
+        float barW = MathF.Max(2f, (usableW - gap * Math.Max(0, n - 1)) / n);
+        float totalW = n * barW + Math.Max(0, n - 1) * gap;
+        float startX = pad + MathF.Max(0f, (usableW - totalW) * 0.5f);
         const float segH = 5f;
         const float segGap = 3f;
         int maxSegs = Math.Max(4, (int)(usableH / (segH + segGap)));
@@ -647,7 +656,7 @@ internal sealed class EqualizerController : IDisposable
         for (int i = 0; i < n; i++)
         {
             float val = _displayBands[i];
-            float x = pad + i * (barW + gap);
+            float x = startX + i * (barW + gap);
             int lit = Math.Clamp((int)MathF.Round(val * maxSegs), 1, maxSegs);
 
             for (int s = 0; s < lit; s++)
@@ -863,6 +872,7 @@ internal sealed class EqualizerController : IDisposable
     {
         string keepLayer = _cfg.LayerMode;
         bool keepLock = _cfg.LockPosition;
+        string keepAudioDevice = _cfg.AudioOutputDevice;
         string keepAudioMode = _cfg.AudioFilterMode;
         var keepAudioWhite = new List<string>(_cfg.AudioWhitelist);
         var keepAudioBlack = new List<string>(_cfg.AudioBlacklist);
@@ -882,25 +892,34 @@ internal sealed class EqualizerController : IDisposable
         next.PresetName = name;
         next.LayerMode = keepLayer;
         next.LockPosition = keepLock;
+        next.AudioOutputDevice = string.IsNullOrWhiteSpace(keepAudioDevice) ? "Auto (Active Output)" : keepAudioDevice;
         next.AudioFilterMode = keepAudioMode;
         next.AudioWhitelist = keepAudioWhite;
         next.AudioBlacklist = keepAudioBlack;
         _cfg = next;
         if (_cfg.Style.Equals("Pulse Ring", StringComparison.OrdinalIgnoreCase)) _cfg.Style = "Pulse Outline";
         if (_cfg.Height > 160) _cfg.Height = 46;
+        _capture?.SetPreferredDevice(_cfg.AudioOutputDevice);
         SyncAudioFilter();
         ApplyLive(save: true);
     }
 
-    public void AppendSchemaItems(List<SettingItem> appearance, List<SettingItem> behavior, List<SettingItem> dataSource)
+    public void AppendSchemaItems(List<SettingItem> appearance, List<SettingItem> behavior, List<SettingItem> dataSource,
+        bool isModuleEnabled = true, Action<bool>? setModuleEnabled = null)
     {
         bool isBarStyle = _cfg.Style is "Classic Bars" or "Mirrored Bars" or "Segmented LED";
         string countLbl = _cfg.Style == "Smooth Wave" ? "Points" : (_cfg.Style == "Pulse Outline" ? "Spokes" : "Bars");
         string sizeLbl = _cfg.Style == "Pulse Outline" ? "Outline Reach" : "Height";
 
+        if (setModuleEnabled != null)
+        {
+            appearance.Add(new ToggleItem("Show Audio Equalizer", isModuleEnabled,
+                v => setModuleEnabled(v), Span: SettingSpan.Full, RebuildOnChange: true));
+        }
+
         appearance.AddRange([
             new DropdownItem("Visualizer Preset", GetAllPresetNames(), _cfg.PresetName,
-                name => LoadPresetByName(name), Span: SettingSpan.Full, RebuildOnChange: true),
+                name => { if (!isModuleEnabled) setModuleEnabled?.Invoke(true); LoadPresetByName(name); }, Span: SettingSpan.Full, RebuildOnChange: true),
             new ActionRowItem(null,
             [
                 new SettingAction("Save", () => SaveCurrentPresetAs(string.IsNullOrWhiteSpace(_cfg.PresetName) ? "Custom" : _cfg.PresetName), Primary: true, RebuildOnClick: true),
@@ -930,6 +949,7 @@ internal sealed class EqualizerController : IDisposable
                                 string name = SanitizeName(Path.GetFileNameWithoutExtension(dlg.FileName));
                                 imp.PresetName = name;
                                 File.WriteAllText(Path.Combine(_presetsDir, name + ".wwe"), JsonSerializer.Serialize(imp, new JsonSerializerOptions { WriteIndented = true }));
+                                if (!isModuleEnabled) setModuleEnabled?.Invoke(true);
                                 LoadPresetByName(name);
                             }
                         }
@@ -944,7 +964,7 @@ internal sealed class EqualizerController : IDisposable
                 })
             ]),
             new DropdownItem("Visualizer Style", ["Classic Bars", "Mirrored Bars", "Smooth Wave", "Segmented LED", "Pulse Outline"], _cfg.Style,
-                v => { _cfg.Style = v; ApplyLive(save: true); }, Span: SettingSpan.Half, RebuildOnChange: true),
+                v => { _cfg.Style = v; if (!isModuleEnabled) setModuleEnabled?.Invoke(true); ApplyLive(save: true); }, Span: SettingSpan.Half, RebuildOnChange: true),
             new SegmentedItem("Color Mode", ["Gradient", "Solid", "Spectrum"], _cfg.ColorMode,
                 v => { _cfg.ColorMode = v; ApplyLive(save: true); }, Span: SettingSpan.Half, RebuildOnChange: true)
         ]);
@@ -973,6 +993,26 @@ internal sealed class EqualizerController : IDisposable
             new SliderItem("Sensitivity", 0.4f, 3.0f, _cfg.Sensitivity, "x", 2, v => _cfg.Sensitivity = v, _ => SaveConfig(), Span: SettingSpan.Half),
             new SliderItem("Smoothness", 0.15f, 0.90f, _cfg.Smoothness, "", 2, v => _cfg.Smoothness = v, _ => SaveConfig(), Span: SettingSpan.Half)
         ]);
+
+        var outputDevices = new List<string> { "Auto (Active Output)" };
+        foreach (var devName in WasapiLoopbackCapture.GetActiveOutputDeviceNames())
+            if (!outputDevices.Contains(devName, StringComparer.OrdinalIgnoreCase))
+                outputDevices.Add(devName);
+        if (!string.IsNullOrWhiteSpace(_cfg.AudioOutputDevice) &&
+            !outputDevices.Contains(_cfg.AudioOutputDevice, StringComparer.OrdinalIgnoreCase))
+            outputDevices.Add(_cfg.AudioOutputDevice);
+
+        string activeDevTag = !string.IsNullOrWhiteSpace(_capture?.ActiveDeviceName)
+            ? $" ({_capture!.ActiveDeviceName})"
+            : "";
+        dataSource.Add(new DropdownItem($"Audio Output Device{activeDevTag}", [.. outputDevices],
+            string.IsNullOrWhiteSpace(_cfg.AudioOutputDevice) ? "Auto (Active Output)" : _cfg.AudioOutputDevice,
+            v =>
+            {
+                _cfg.AudioOutputDevice = v;
+                _capture?.SetPreferredDevice(v);
+                SaveConfig();
+            }, Span: SettingSpan.Full));
 
         dataSource.Add(new SegmentedItem($"Audio Source Filter ({_capture?.ActiveSourceSummary ?? _cfg.AudioFilterMode})",
             ["All Apps", "Whitelist", "Blacklist"], _cfg.AudioFilterMode,
@@ -1046,6 +1086,7 @@ internal sealed class EqualizerController : IDisposable
                 _cfg = JsonSerializer.Deserialize<WonderEqualizerConfig>(File.ReadAllText(_cfgPath)) ?? new WonderEqualizerConfig();
             if (_cfg.Style.Equals("Pulse Ring", StringComparison.OrdinalIgnoreCase)) _cfg.Style = "Pulse Outline";
             if (_cfg.Height > 160 || _cfg.Height < 22) _cfg.Height = 46;
+            if (string.IsNullOrWhiteSpace(_cfg.AudioOutputDevice)) _cfg.AudioOutputDevice = "Auto (Active Output)";
             _cfg.AudioWhitelist ??= [];
             _cfg.AudioBlacklist ??= [];
         }

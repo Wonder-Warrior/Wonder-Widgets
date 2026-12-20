@@ -30,7 +30,13 @@ internal sealed class WasapiLoopbackCapture : IDisposable
     private volatile int _sampleRate = 48000;
     private volatile bool _hasAudio;
     private float _autoGain = 1.0f;
+    private int _quietFrames = 100;
     private long _lastFftTick;
+
+    // Audio Output Device selection ("Auto (Active Output)" or a specific friendly device name)
+    private volatile string _preferredDevice = "Auto (Active Output)";
+    private volatile bool _deviceSwitchRequested;
+    private volatile string _activeDeviceName = "";
 
     /// <summary>Optional zero-allocation PCM sink for sharing this loopback capture with beat detection.</summary>
     public Action<float[], int, int>? OnMonoSamples;
@@ -46,6 +52,56 @@ internal sealed class WasapiLoopbackCapture : IDisposable
     public bool IsCapturing => _running;
     public bool HasActiveAudio => _hasAudio && _filterAllowsAudio;
     public string ActiveSourceSummary => _activeSourceSummary;
+    public string ActiveDeviceName => _activeDeviceName;
+
+    public void SetPreferredDevice(string? deviceName)
+    {
+        string normalized = string.IsNullOrWhiteSpace(deviceName) ? "Auto (Active Output)" : deviceName.Trim();
+        if (!string.Equals(_preferredDevice, normalized, StringComparison.OrdinalIgnoreCase))
+        {
+            _preferredDevice = normalized;
+            _deviceSwitchRequested = true;
+        }
+    }
+
+    public static List<string> GetActiveOutputDeviceNames()
+    {
+        var result = new List<string>();
+        IMMDeviceEnumerator? enumerator = null;
+        IMMDeviceCollection? collection = null;
+        try
+        {
+            enumerator = (IMMDeviceEnumerator)new MMDeviceEnumeratorCom();
+            if (enumerator.EnumAudioEndpoints(0 /* eRender */, 1 /* DEVICE_STATE_ACTIVE */, out collection) == 0 && collection != null)
+            {
+                if (collection.GetCount(out uint count) == 0)
+                {
+                    for (uint i = 0; i < count; i++)
+                    {
+                        IMMDevice? dev = null;
+                        try
+                        {
+                            if (collection.Item(i, out dev) == 0 && dev != null)
+                            {
+                                string name = GetDeviceFriendlyName(dev);
+                                if (!string.IsNullOrWhiteSpace(name) && !result.Contains(name, StringComparer.OrdinalIgnoreCase))
+                                    result.Add(name);
+                            }
+                        }
+                        finally { if (dev != null) Marshal.ReleaseComObject(dev); }
+                    }
+                }
+            }
+        }
+        catch { }
+        finally
+        {
+            if (collection != null) Marshal.ReleaseComObject(collection);
+            if (enumerator != null) Marshal.ReleaseComObject(enumerator);
+        }
+        result.Sort(StringComparer.OrdinalIgnoreCase);
+        return result;
+    }
 
     public void SetAudioFilter(string mode, IEnumerable<string> apps)
     {
@@ -239,17 +295,22 @@ internal sealed class WasapiLoopbackCapture : IDisposable
                 if (val > framePeak) framePeak = val;
             }
 
-            // Soft automatic gain control so quiet lo-fi and loud EDM both look great
-            if (framePeak > 0.015f)
+            // Wide-range automatic gain control so low Windows volume (3-10%), quiet lo-fi,
+            // and loud EDM all drive full, lively spectrum bars without dropping out
+            if (framePeak > 0.0035f)
             {
-                float targetGain = Math.Clamp(0.88f / MathF.Max(0.18f, framePeak), 0.55f, 2.6f);
-                _autoGain = _autoGain * 0.94f + targetGain * 0.06f;
+                float targetGain = Math.Clamp(0.92f / MathF.Max(0.045f, framePeak), 0.45f, 8.5f);
+                float rate = targetGain > _autoGain ? 0.12f : 0.05f;
+                _autoGain = _autoGain + (targetGain - _autoGain) * rate;
+                _quietFrames = 0;
                 _hasAudio = true;
             }
             else
             {
-                _autoGain = _autoGain * 0.98f + 1.0f * 0.02f;
-                _hasAudio = false;
+                _quietFrames++;
+                _autoGain = _autoGain * 0.985f + 1.0f * 0.015f;
+                if (_quietFrames > 14)
+                    _hasAudio = false;
             }
 
             float g = _autoGain * Math.Clamp(sensitivity, 0.3f, 3.5f);
@@ -258,6 +319,205 @@ internal sealed class WasapiLoopbackCapture : IDisposable
 
             return _hasAudio;
         }
+    }
+
+    private static float GetEndpointPeak(IMMDevice device)
+    {
+        object? meterObj = null;
+        try
+        {
+            Guid iidMeter = typeof(IAudioMeterInformation).GUID;
+            if (device.Activate(ref iidMeter, 0x17, IntPtr.Zero, out meterObj) == 0 && meterObj is IAudioMeterInformation meter)
+            {
+                if (meter.GetPeakValue(out float peak) == 0)
+                    return peak;
+            }
+        }
+        catch { }
+        finally { if (meterObj != null) Marshal.ReleaseComObject(meterObj); }
+        return 0f;
+    }
+
+    private static string GetDeviceFriendlyName(IMMDevice device)
+    {
+        IPropertyStore? store = null;
+        try
+        {
+            if (device.OpenPropertyStore(0 /* STGM_READ */, out store) == 0 && store != null)
+            {
+                var key = PKEY_Device_FriendlyName;
+                if (store.GetValue(ref key, out PROPVARIANT pv) == 0)
+                {
+                    try
+                    {
+                        if (pv.vt == 31 /* VT_LPWSTR */ && pv.val1 != IntPtr.Zero)
+                            return Marshal.PtrToStringUni(pv.val1) ?? "";
+                    }
+                    finally { PropVariantClear(ref pv); }
+                }
+            }
+        }
+        catch { }
+        finally { if (store != null) Marshal.ReleaseComObject(store); }
+        return "";
+    }
+
+    private static IMMDevice? SelectBestRenderDevice(IMMDeviceEnumerator enumerator, string preferredDevice, out bool matchedExplicit)
+    {
+        matchedExplicit = false;
+        bool isAuto = string.IsNullOrWhiteSpace(preferredDevice)
+            || preferredDevice.Equals("Auto (Active Output)", StringComparison.OrdinalIgnoreCase);
+
+        if (!isAuto)
+        {
+            IMMDeviceCollection? col = null;
+            try
+            {
+                if (enumerator.EnumAudioEndpoints(0, 1, out col) == 0 && col != null && col.GetCount(out uint cnt) == 0)
+                {
+                    for (uint i = 0; i < cnt; i++)
+                    {
+                        IMMDevice? d = null;
+                        if (col.Item(i, out d) == 0 && d != null)
+                        {
+                            if (GetDeviceFriendlyName(d).Equals(preferredDevice, StringComparison.OrdinalIgnoreCase))
+                            {
+                                matchedExplicit = true;
+                                return d;
+                            }
+                            Marshal.ReleaseComObject(d);
+                        }
+                    }
+                }
+            }
+            catch { }
+            finally { if (col != null) Marshal.ReleaseComObject(col); }
+        }
+
+        // Start with default eMultimedia -> eConsole endpoint
+        IMMDevice? defDev = null;
+        if ((enumerator.GetDefaultAudioEndpoint(0 /* eRender */, 1 /* eMultimedia */, out defDev) != 0 || defDev == null) &&
+            (enumerator.GetDefaultAudioEndpoint(0 /* eRender */, 0 /* eConsole */, out defDev) != 0 || defDev == null))
+        {
+            defDev = null;
+        }
+
+        if (defDev != null && GetEndpointPeak(defDev) > 0.0005f)
+            return defDev;
+
+        // If default endpoint is silent, check whether another active output (e.g. Sonar Media, Voicemeeter, Headphones) is playing!
+        IMMDevice? loudest = null;
+        float loudestPeak = 0.0008f;
+        IMMDeviceCollection? allCol = null;
+        try
+        {
+            if (enumerator.EnumAudioEndpoints(0, 1, out allCol) == 0 && allCol != null && allCol.GetCount(out uint cnt) == 0)
+            {
+                for (uint i = 0; i < cnt; i++)
+                {
+                    IMMDevice? d = null;
+                    if (allCol.Item(i, out d) != 0 || d == null) continue;
+                    float pk = GetEndpointPeak(d);
+                    if (pk > loudestPeak)
+                    {
+                        if (loudest != null) Marshal.ReleaseComObject(loudest);
+                        loudest = d;
+                        loudestPeak = pk;
+                    }
+                    else
+                    {
+                        Marshal.ReleaseComObject(d);
+                    }
+                }
+            }
+        }
+        catch { }
+        finally { if (allCol != null) Marshal.ReleaseComObject(allCol); }
+
+        if (loudest != null)
+        {
+            if (defDev != null) Marshal.ReleaseComObject(defDev);
+            return loudest;
+        }
+        return defDev;
+    }
+
+    private static string FindLouderActiveEndpointId(IMMDeviceEnumerator enumerator, string currentId)
+    {
+        IMMDeviceCollection? col = null;
+        string bestId = "";
+        float bestPeak = 0.001f;
+        try
+        {
+            if (enumerator.EnumAudioEndpoints(0, 1, out col) == 0 && col != null && col.GetCount(out uint cnt) == 0)
+            {
+                for (uint i = 0; i < cnt; i++)
+                {
+                    IMMDevice? d = null;
+                    try
+                    {
+                        if (col.Item(i, out d) != 0 || d == null) continue;
+                        string id = d.GetId(out string rawId) == 0 ? (rawId ?? "") : "";
+                        if (string.IsNullOrEmpty(id) || id.Equals(currentId, StringComparison.OrdinalIgnoreCase)) continue;
+                        float pk = GetEndpointPeak(d);
+                        if (pk > bestPeak)
+                        {
+                            bestPeak = pk;
+                            bestId = id;
+                        }
+                    }
+                    finally { if (d != null) Marshal.ReleaseComObject(d); }
+                }
+            }
+        }
+        catch { }
+        finally { if (col != null) Marshal.ReleaseComObject(col); }
+        return bestId;
+    }
+
+    private static bool TryInitializeLoopbackClient(IMMDevice device, out IAudioClient? client, out IntPtr mixFormatPtr)
+    {
+        client = null;
+        mixFormatPtr = IntPtr.Zero;
+        const uint AUDCLNT_STREAMFLAGS_LOOPBACK = 0x00020000;
+        Guid iidAudioClient = typeof(IAudioClient).GUID;
+
+        long[] durations = [0, 300_000, 1_000_000];
+        foreach (long dur in durations)
+        {
+            IAudioClient? attemptClient = null;
+            IntPtr attemptFmt = IntPtr.Zero;
+            try
+            {
+                if (device.Activate(ref iidAudioClient, 0x17 /* CLSCTX_ALL */, IntPtr.Zero, out object clientObj) != 0)
+                    return false;
+                attemptClient = (IAudioClient)clientObj;
+
+                if (attemptClient.GetMixFormat(out attemptFmt) != 0 || attemptFmt == IntPtr.Zero)
+                {
+                    Marshal.ReleaseComObject(attemptClient);
+                    return false;
+                }
+
+                long useDur = dur;
+                if (dur == 0 && attemptClient.GetDevicePeriod(out long defPeriod, out _) == 0 && defPeriod > 0)
+                    useDur = 0; // Prefer 0 first (Windows chooses native shared period)
+
+                int hr = attemptClient.Initialize(0 /* SHARED */, AUDCLNT_STREAMFLAGS_LOOPBACK, useDur, 0, attemptFmt, IntPtr.Zero);
+                if (hr == 0)
+                {
+                    client = attemptClient;
+                    mixFormatPtr = attemptFmt;
+                    return true;
+                }
+            }
+            catch { }
+
+            if (attemptFmt != IntPtr.Zero) Marshal.FreeCoTaskMem(attemptFmt);
+            if (attemptClient != null) Marshal.ReleaseComObject(attemptClient);
+        }
+
+        return false;
     }
 
     private unsafe void CaptureLoop()
@@ -272,26 +532,33 @@ internal sealed class WasapiLoopbackCapture : IDisposable
 
             try
             {
+                _deviceSwitchRequested = false;
                 enumerator = (IMMDeviceEnumerator)new MMDeviceEnumeratorCom();
-                // Prefer eMultimedia (1) which music/browsers target, fall back to eConsole (0)
-                if ((enumerator.GetDefaultAudioEndpoint(0 /* eRender */, 1 /* eMultimedia */, out device) != 0 || device == null) &&
-                    (enumerator.GetDefaultAudioEndpoint(0 /* eRender */, 0 /* eConsole */, out device) != 0 || device == null))
+                string pref = _preferredDevice;
+                bool isAuto = string.IsNullOrWhiteSpace(pref) || pref.Equals("Auto (Active Output)", StringComparison.OrdinalIgnoreCase);
+
+                device = SelectBestRenderDevice(enumerator, pref, out _);
+                if (device == null)
                 {
+                    _activeDeviceName = "";
                     Thread.Sleep(750);
                     continue;
                 }
                 string activeDeviceId = device.GetId(out string devId) == 0 ? (devId ?? "") : "";
+                _activeDeviceName = GetDeviceFriendlyName(device);
+                string initialDefaultId = "";
+                {
+                    IMMDevice? defChk = null;
+                    if ((enumerator.GetDefaultAudioEndpoint(0, 1, out defChk) == 0 && defChk != null) ||
+                        (enumerator.GetDefaultAudioEndpoint(0, 0, out defChk) == 0 && defChk != null))
+                    {
+                        try { initialDefaultId = defChk.GetId(out string cid) == 0 ? (cid ?? "") : ""; }
+                        finally { Marshal.ReleaseComObject(defChk); }
+                    }
+                }
                 long lastDevCheckTick = Environment.TickCount64;
 
-                Guid iidAudioClient = typeof(IAudioClient).GUID;
-                if (device.Activate(ref iidAudioClient, 0x17 /* CLSCTX_ALL */, IntPtr.Zero, out object clientObj) != 0)
-                {
-                    Thread.Sleep(750);
-                    continue;
-                }
-                client = (IAudioClient)clientObj;
-
-                if (client.GetMixFormat(out mixFormatPtr) != 0 || mixFormatPtr == IntPtr.Zero)
+                if (!TryInitializeLoopbackClient(device, out client, out mixFormatPtr) || client == null || mixFormatPtr == IntPtr.Zero)
                 {
                     Thread.Sleep(750);
                     continue;
@@ -308,18 +575,9 @@ internal sealed class WasapiLoopbackCapture : IDisposable
                     isFloat = subFormat == KSDATAFORMAT_SUBTYPE_IEEE_FLOAT;
                 }
 
-                // Try default device period (0) first for maximum driver compatibility, then 30ms / 100ms
-                const uint AUDCLNT_STREAMFLAGS_LOOPBACK = 0x00020000;
-                int hr = client.Initialize(0 /* SHARED */, AUDCLNT_STREAMFLAGS_LOOPBACK, 0, 0, mixFormatPtr, IntPtr.Zero);
-                if (hr != 0)
-                    hr = client.Initialize(0 /* SHARED */, AUDCLNT_STREAMFLAGS_LOOPBACK, 300_000, 0, mixFormatPtr, IntPtr.Zero);
-                if (hr != 0)
-                    hr = client.Initialize(0 /* SHARED */, AUDCLNT_STREAMFLAGS_LOOPBACK, 1_000_000, 0, mixFormatPtr, IntPtr.Zero);
-                if (hr != 0)
-                {
-                    Thread.Sleep(750);
-                    continue;
-                }
+                // Multi-channel headsets (5.1/7.1) play stereo music on FL+FR with 4-6 silent surround channels;
+                // dividing by sqrt(channels) preserves full signal strength instead of attenuating by -12 dB!
+                float chNorm = channels > 2 ? (1f / MathF.Sqrt(channels)) : (1f / channels);
 
                 Guid iidCapture = typeof(IAudioCaptureClient).GUID;
                 if (client.GetService(ref iidCapture, out object capObj) != 0)
@@ -338,8 +596,11 @@ internal sealed class WasapiLoopbackCapture : IDisposable
                 int silentTicks = 0;
                 while (_running)
                 {
+                    if (_deviceSwitchRequested)
+                        break;
+
                     long nowTick = Environment.TickCount64;
-                    if (nowTick - lastDevCheckTick >= 3000)
+                    if (isAuto && nowTick - lastDevCheckTick >= 2000)
                     {
                         lastDevCheckTick = nowTick;
                         IMMDevice? curDev = null;
@@ -348,11 +609,19 @@ internal sealed class WasapiLoopbackCapture : IDisposable
                         {
                             try
                             {
-                                string curId = curDev.GetId(out string cid) == 0 ? (cid ?? "") : "";
-                                if (!string.IsNullOrEmpty(curId) && !curId.Equals(activeDeviceId, StringComparison.OrdinalIgnoreCase))
-                                    break; // Default audio output switched (e.g. speakers <-> headphones) -> reconnect!
+                                string curDefId = curDev.GetId(out string cid) == 0 ? (cid ?? "") : "";
+                                if (!string.IsNullOrEmpty(curDefId) && !curDefId.Equals(initialDefaultId, StringComparison.OrdinalIgnoreCase))
+                                    break; // Windows default audio output switched (e.g. speakers <-> headphones) -> reconnect!
                             }
                             finally { Marshal.ReleaseComObject(curDev); }
+                        }
+
+                        // If current endpoint has no audio, auto-follow whichever active output device IS playing!
+                        if (silentTicks >= 10 || !_hasAudio)
+                        {
+                            string louderId = FindLouderActiveEndpointId(enumerator, activeDeviceId);
+                            if (!string.IsNullOrEmpty(louderId))
+                                break;
                         }
                     }
 
@@ -414,7 +683,7 @@ internal sealed class WasapiLoopbackCapture : IDisposable
                         {
                             hadNonSilent = true;
                             float* src = (float*)dataPtr;
-                            float invCh = 1f / channels;
+                            float invCh = chNorm;
                             for (int f = 0; f < numFrames; f++)
                             {
                                 float mono = 0f;
@@ -438,7 +707,7 @@ internal sealed class WasapiLoopbackCapture : IDisposable
                         {
                             hadNonSilent = true;
                             int* src = (int*)dataPtr;
-                            float invCh = 1f / (2147483648f * channels);
+                            float invCh = chNorm / 2147483648f;
                             for (int f = 0; f < numFrames; f++)
                             {
                                 float mono = 0f;
@@ -462,7 +731,7 @@ internal sealed class WasapiLoopbackCapture : IDisposable
                         {
                             hadNonSilent = true;
                             byte* src = (byte*)dataPtr;
-                            float invCh = 1f / (8388608f * channels);
+                            float invCh = chNorm / 8388608f;
                             for (int f = 0; f < numFrames; f++)
                             {
                                 float mono = 0f;
@@ -491,12 +760,36 @@ internal sealed class WasapiLoopbackCapture : IDisposable
                         {
                             hadNonSilent = true;
                             short* src = (short*)dataPtr;
-                            float invCh = 1f / (32768f * channels);
+                            float invCh = chNorm / 32768f;
                             for (int f = 0; f < numFrames; f++)
                             {
                                 float mono = 0f;
                                 int baseIdx = f * channels;
                                 for (int c = 0; c < channels; c++) mono += src[baseIdx + c];
+                                mono *= invCh;
+                                _ring[_ringPos] = mono;
+                                _ringPos = (_ringPos + 1) & (FftSize - 1);
+                                if (monoSink != null)
+                                {
+                                    _monoBatch[batchCount++] = mono;
+                                    if (batchCount == _monoBatch.Length)
+                                    {
+                                        monoSink(_monoBatch, batchCount, _sampleRate);
+                                        batchCount = 0;
+                                    }
+                                }
+                            }
+                        }
+                        else if (bitsPerSample == 8)
+                        {
+                            hadNonSilent = true;
+                            byte* src = (byte*)dataPtr;
+                            float invCh = chNorm / 128f;
+                            for (int f = 0; f < numFrames; f++)
+                            {
+                                float mono = 0f;
+                                int baseIdx = f * channels;
+                                for (int c = 0; c < channels; c++) mono += src[baseIdx + c] - 128;
                                 mono *= invCh;
                                 _ring[_ringPos] = mono;
                                 _ringPos = (_ringPos + 1) & (FftSize - 1);
@@ -733,9 +1026,35 @@ internal sealed class WasapiLoopbackCapture : IDisposable
     [DllImport("kernel32.dll", SetLastError = true)]
     private static extern bool CloseHandle(IntPtr hObject);
 
+    [DllImport("ole32.dll")]
+    private static extern int PropVariantClear(ref PROPVARIANT pvar);
+
     public void Dispose() => Stop();
 
     private static readonly Guid KSDATAFORMAT_SUBTYPE_IEEE_FLOAT = new("00000003-0000-0010-8000-00aa00389b71");
+    private static readonly PROPERTYKEY PKEY_Device_FriendlyName = new()
+    {
+        fmtid = new Guid("a45c254e-df1c-4efd-8020-67d146a850e0"),
+        pid = 14
+    };
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct PROPERTYKEY
+    {
+        public Guid fmtid;
+        public uint pid;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct PROPVARIANT
+    {
+        public ushort vt;
+        public ushort wReserved1;
+        public ushort wReserved2;
+        public ushort wReserved3;
+        public IntPtr val1;
+        public IntPtr val2;
+    }
 
     [StructLayout(LayoutKind.Sequential, Pack = 1)]
     private struct WAVEFORMATEX
@@ -755,9 +1074,25 @@ internal sealed class WasapiLoopbackCapture : IDisposable
     [ComImport, Guid("A95664D2-9614-4F35-A746-DE8DB63617E6"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
     private interface IMMDeviceEnumerator
     {
-        int EnumAudioEndpoints(int dataFlow, int dwStateMask, out IntPtr ppDevices);
+        [PreserveSig]
+        int EnumAudioEndpoints(int dataFlow, int dwStateMask, out IMMDeviceCollection ppDevices);
         [PreserveSig]
         int GetDefaultAudioEndpoint(int dataFlow, int role, out IMMDevice ppEndpoint);
+    }
+
+    [ComImport, Guid("0BD7A1BE-7A1A-44DB-8397-CC5392387B5E"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    private interface IMMDeviceCollection
+    {
+        [PreserveSig] int GetCount(out uint pcDevices);
+        [PreserveSig] int Item(uint nDevice, out IMMDevice ppDevice);
+    }
+
+    [ComImport, Guid("886D8EEB-8CF2-4446-8D02-CDBA1DBDCF99"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    private interface IPropertyStore
+    {
+        [PreserveSig] int GetCount(out uint cProps);
+        [PreserveSig] int GetAt(uint iProp, out PROPERTYKEY pkey);
+        [PreserveSig] int GetValue(ref PROPERTYKEY key, out PROPVARIANT pv);
     }
 
     [ComImport, Guid("D666063F-1587-4E43-81F1-B948E807363F"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
@@ -766,7 +1101,7 @@ internal sealed class WasapiLoopbackCapture : IDisposable
         [PreserveSig]
         int Activate(ref Guid iid, uint dwClsCtx, IntPtr pActivationParams, [MarshalAs(UnmanagedType.IUnknown)] out object ppInterface);
         [PreserveSig]
-        int OpenPropertyStore(uint stgmAccess, out IntPtr ppProperties);
+        int OpenPropertyStore(uint stgmAccess, out IPropertyStore ppProperties);
         [PreserveSig]
         int GetId([MarshalAs(UnmanagedType.LPWStr)] out string ppstrId);
     }

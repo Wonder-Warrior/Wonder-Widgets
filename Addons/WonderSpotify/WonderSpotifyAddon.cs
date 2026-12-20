@@ -645,8 +645,8 @@ public sealed class WonderSpotifyAddon : IWidgetAddon
     private bool HasModule(string name) =>
         _cfg.ActiveModules != null && _cfg.ActiveModules.Any(x => x.Equals(name, StringComparison.OrdinalIgnoreCase));
 
-    private bool IsEqualizerInline => HasModule("Equalizer") && !_eq.Config.Style.Equals("Pulse Outline", StringComparison.OrdinalIgnoreCase);
-    private bool IsEqualizerOutline => HasModule("Equalizer") && _eq.Config.Style.Equals("Pulse Outline", StringComparison.OrdinalIgnoreCase);
+    private bool IsEqualizerOutline => HasModule("Equalizer") && _cfg.ArtPosition != "None" && _eq.Config.Style.Equals("Pulse Outline", StringComparison.OrdinalIgnoreCase);
+    private bool IsEqualizerInline => HasModule("Equalizer") && !IsEqualizerOutline;
 
     private float GetElementHeight(string item, bool hasAlbumText) => item switch
     {
@@ -1003,8 +1003,12 @@ public sealed class WonderSpotifyAddon : IWidgetAddon
         if (save) SaveConfig();
         if (!IsRunning || _window == null) return;
         bool playingNow;
-        lock (_snapLock) { playingNow = _snap.IsPlaying; }
-        SyncBeatDetector(playingNow || (Environment.TickCount64 - _lastActivePlaybackTick) < 3500);
+        bool hasSessionNow;
+        lock (_snapLock) { playingNow = _snap.IsPlaying; hasSessionNow = _snap.HasSession; }
+        bool shouldHideNow = ((!hasSessionNow && _cfg.HideWhenIdle) || (hasSessionNow && !playingNow && _cfg.HideWhenPaused)) && _cfg.LockPosition;
+        bool eqShouldRun = !_isOccluded && !shouldHideNow && HasModule("Equalizer");
+        _eq.EnsureCaptureRunning(eqShouldRun);
+        SyncBeatDetector(!_isOccluded && !shouldHideNow && (playingNow || (Environment.TickCount64 - _lastActivePlaybackTick) < 3500 || (eqShouldRun && (_eq.ActiveCapture?.HasActiveAudio ?? false))));
 
         if (_window.LayerMode != _cfg.LayerMode)
         {
@@ -1093,9 +1097,10 @@ public sealed class WonderSpotifyAddon : IWidgetAddon
 
         // Desktop occlusion sleep: when behind a maximized/covering app on Desktop Wallpaper layer,
         // stop WASAPI FFT capture & beat detector and sleep at 0% CPU / 0% GPU while keeping Track Change Popups active!
-        if (_cfg.LayerMode == "Desktop Wallpaper" && _beatMeterUiCallback == null)
+        bool settingsOpen = _beatMeterUiCallback != null || _nowPlayingUiCallback != null;
+        if (_cfg.LayerMode == "Desktop Wallpaper" && !settingsOpen)
         {
-            if (now - _lastOcclusionCheckTick >= 800)
+            if (now - _lastOcclusionCheckTick >= 600)
             {
                 _lastOcclusionCheckTick = now;
                 bool nowOccluded = Win32.IsDesktopOccludedByForeground(new Rectangle(_cfg.PosX, _cfg.PosY, _calcW, _calcH), _window.Handle);
@@ -1109,7 +1114,7 @@ public sealed class WonderSpotifyAddon : IWidgetAddon
             }
             if (_isOccluded && !popupActive)
             {
-                if (_uiTimer != null && _uiTimer.Interval != 900) _uiTimer.Interval = 900;
+                if (_uiTimer != null && _uiTimer.Interval != 600) _uiTimer.Interval = 600;
                 return;
             }
         }
@@ -1117,18 +1122,6 @@ public sealed class WonderSpotifyAddon : IWidgetAddon
         {
             _isOccluded = false;
         }
-
-        bool audioCaptureAllowed = !_isOccluded && (snap.IsPlaying || (now - _lastActivePlaybackTick) < 3500);
-        bool eqInLayout = HasModule("Equalizer");
-        _eq.EnsureCaptureRunning(eqInLayout && audioCaptureAllowed);
-        SyncBeatDetector(audioCaptureAllowed);
-
-        bool audioLive = _beatDetector != null && _beatDetector.HasActiveAudio;
-        bool playing = (snap.HasSession && snap.IsPlaying) || (snap.HasSession && _cfg.BeatResponsive && audioLive);
-        bool spinning = _cfg.ArtPosition != "None" && _cfg.ArtShape == "Vinyl Disc" && _cfg.SpinVinyl && playing;
-        bool hasActiveWaves = _beatWaves.Count > 0 || _smoothBreath > 0.005f;
-        bool hasEffect = _cfg.PlayerEffect != "None" && (playing || hasActiveWaves || (_cfg.BeatResponsive && audioLive));
-        bool animatingBars = HasModule("Badge") && playing;
 
         bool shouldHide = ((!snap.HasSession && _cfg.HideWhenIdle) || (snap.HasSession && !snap.IsPlaying && _cfg.HideWhenPaused)) && _cfg.LockPosition;
         float targetVis = shouldHide ? 0f : 1f;
@@ -1142,6 +1135,8 @@ public sealed class WonderSpotifyAddon : IWidgetAddon
 
         if (_visProgress <= 0f)
         {
+            _eq.EnsureCaptureRunning(false);
+            SyncBeatDetector(false);
             if (_window.MasterOpacity != 0)
             {
                 _window.MasterOpacity = 0;
@@ -1154,8 +1149,26 @@ public sealed class WonderSpotifyAddon : IWidgetAddon
             return;
         }
 
+        // Never gate the Equalizer on SMTC snap.IsPlaying: apps like Spotify frequently report Paused in SMTC
+        // while playing, and users often play YouTube/Brave/Discord/games while the widget is visible.
+        // WasapiLoopbackCapture already sleeps at 40ms / ~0% CPU during digital silence.
+        bool eqInLayout = HasModule("Equalizer");
+        bool eqCaptureAllowed = !_isOccluded && eqInLayout;
+        _eq.EnsureCaptureRunning(eqCaptureAllowed);
+
+        bool eqLiveAudio = eqCaptureAllowed && (_eq.ActiveCapture?.HasActiveAudio ?? false);
+        bool beatCaptureAllowed = !_isOccluded && (snap.IsPlaying || (now - _lastActivePlaybackTick) < 3500 || eqLiveAudio);
+        SyncBeatDetector(beatCaptureAllowed);
+
+        bool audioLive = (_beatDetector != null && _beatDetector.HasActiveAudio) || eqLiveAudio;
+        bool playing = (snap.HasSession && snap.IsPlaying) || (snap.HasSession && _cfg.BeatResponsive && audioLive);
+        bool spinning = _cfg.ArtPosition != "None" && _cfg.ArtShape == "Vinyl Disc" && _cfg.SpinVinyl && playing;
+        bool hasActiveWaves = _beatWaves.Count > 0 || _smoothBreath > 0.005f;
+        bool hasEffect = _cfg.PlayerEffect != "None" && (playing || hasActiveWaves || (_cfg.BeatResponsive && audioLive));
+        bool animatingBars = HasModule("Badge") && playing;
+
         _window.MasterOpacity = targetOpacity;
-        bool eqActive = eqInLayout && audioCaptureAllowed && _eq.StepAudio();
+        bool eqActive = eqCaptureAllowed && _eq.StepAudio();
 
         bool meterActive = _beatMeterUiCallback != null && audioLive;
         if (_uiTimer != null)
@@ -2690,7 +2703,17 @@ public sealed class WonderSpotifyAddon : IWidgetAddon
                 v => { _cfg.SourceMode = v; _reader?.SetSourceMode(v); SaveConfig(); }, SettingSpan.Full));
 
             // Unified Audio Equalizer settings directly in the same view (no separate tab)
-            _eq.AppendSchemaItems(appearance, behavior, dataSource);
+            _eq.AppendSchemaItems(appearance, behavior, dataSource,
+                isModuleEnabled: HasModule("Equalizer"),
+                setModuleEnabled: enabled =>
+                {
+                    var list = GetActiveModules().ToList();
+                    list.RemoveAll(m => m.Equals("Equalizer", StringComparison.OrdinalIgnoreCase));
+                    if (enabled) list.Add("Equalizer");
+                    _cfg.ActiveModules = [.. list];
+                    _eq.EnsureCaptureRunning(enabled);
+                    ApplyLive(save: true);
+                });
 
             return new WidgetSettingsSchema
             {
