@@ -43,6 +43,10 @@ internal sealed unsafe class SpotifyMediaReader : IDisposable
     private volatile string _sourceMode = "All Players"; // All Players | Spotify Priority | Spotify Only
     private string _cachedThumbTrackKey = "";
     private byte[]? _cachedThumbBytes;
+    private ulong _cachedThumbHash;
+    private ulong _prevTrackThumbHash;
+    private bool _thumbSettled;
+    private long _trackChangedTick;
     private readonly AutoResetEvent _wakeEvent = new(false);
 
     public event Action<MediaSnapshot>? SnapshotUpdated;
@@ -336,32 +340,50 @@ internal sealed unsafe class SpotifyMediaReader : IDisposable
                 }
             }
 
-            // Cache thumbnail bytes per track key so we only stream album art once per song!
+            // Cache thumbnail bytes per track key, AND retry for up to 5s if SMTC initially serves
+            // the previous track's stale cover art (very common in Spotify / browsers on track change).
             string trackKey = $"{appId}|{title}|{artist}|{album}";
+            bool trackChanged = !trackKey.Equals(_cachedThumbTrackKey, StringComparison.Ordinal);
+            if (trackChanged)
+            {
+                _prevTrackThumbHash = _cachedThumbHash;
+                _cachedThumbTrackKey = trackKey;
+                _thumbSettled = false;
+                _trackChangedTick = Environment.TickCount64;
+            }
+
             byte[]? thumbBytes = _cachedThumbBytes;
-            if (!trackKey.Equals(_cachedThumbTrackKey, StringComparison.Ordinal) || thumbBytes == null)
+            bool shouldReadThumb = trackChanged || thumbBytes == null ||
+                                   (!_thumbSettled && Environment.TickCount64 - _trackChangedTick < 5000);
+            if (shouldReadThumb)
             {
                 if (thumbRef != IntPtr.Zero)
                 {
-                    thumbBytes = ReadThumbnailBytes(thumbRef);
-                    if (thumbBytes != null && thumbBytes.Length > 64)
+                    var fresh = ReadThumbnailBytes(thumbRef);
+                    if (fresh != null && fresh.Length > 64)
                     {
-                        _cachedThumbTrackKey = trackKey;
-                        _cachedThumbBytes = thumbBytes;
+                        ulong hash = ComputeFastHash(fresh);
+                        thumbBytes = fresh;
+                        _cachedThumbBytes = fresh;
+                        _cachedThumbHash = hash;
+                        if (_prevTrackThumbHash == 0 || hash != _prevTrackThumbHash)
+                            _thumbSettled = true;
                     }
-                    else
+                    else if (trackChanged)
                     {
-                        _cachedThumbTrackKey = trackKey;
                         _cachedThumbBytes = null;
                         thumbBytes = null;
                     }
                 }
-                else
+                else if (trackChanged)
                 {
-                    _cachedThumbTrackKey = trackKey;
                     _cachedThumbBytes = null;
                     thumbBytes = null;
                 }
+            }
+            else if (!_thumbSettled && Environment.TickCount64 - _trackChangedTick >= 5000)
+            {
+                _thumbSettled = true;
             }
 
             return new MediaSnapshot
@@ -406,6 +428,19 @@ internal sealed unsafe class SpotifyMediaReader : IDisposable
         {
             SafeRelease(ref info);
         }
+    }
+
+    private static ulong ComputeFastHash(byte[] data)
+    {
+        ulong h = 14695981039346656037UL;
+        int step = Math.Max(1, data.Length / 256);
+        for (int i = 0; i < data.Length; i += step)
+        {
+            h ^= data[i];
+            h *= 1099511628211UL;
+        }
+        h ^= (ulong)data.Length;
+        return h;
     }
 
     private static byte[]? ReadThumbnailBytes(IntPtr thumbRef)

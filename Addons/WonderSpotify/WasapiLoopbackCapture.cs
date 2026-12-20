@@ -273,7 +273,9 @@ internal sealed class WasapiLoopbackCapture : IDisposable
             try
             {
                 enumerator = (IMMDeviceEnumerator)new MMDeviceEnumeratorCom();
-                if (enumerator.GetDefaultAudioEndpoint(0 /* eRender */, 0 /* eConsole */, out device) != 0 || device == null)
+                // Prefer eMultimedia (1) which music/browsers target, fall back to eConsole (0)
+                if ((enumerator.GetDefaultAudioEndpoint(0 /* eRender */, 1 /* eMultimedia */, out device) != 0 || device == null) &&
+                    (enumerator.GetDefaultAudioEndpoint(0 /* eRender */, 0 /* eConsole */, out device) != 0 || device == null))
                 {
                     Thread.Sleep(750);
                     continue;
@@ -306,9 +308,13 @@ internal sealed class WasapiLoopbackCapture : IDisposable
                     isFloat = subFormat == KSDATAFORMAT_SUBTYPE_IEEE_FLOAT;
                 }
 
-                // 30ms buffer duration (in 100-ns units), AUDCLNT_STREAMFLAGS_LOOPBACK = 0x00020000
+                // Try default device period (0) first for maximum driver compatibility, then 30ms / 100ms
                 const uint AUDCLNT_STREAMFLAGS_LOOPBACK = 0x00020000;
-                int hr = client.Initialize(0 /* SHARED */, AUDCLNT_STREAMFLAGS_LOOPBACK, 300_000, 0, mixFormatPtr, IntPtr.Zero);
+                int hr = client.Initialize(0 /* SHARED */, AUDCLNT_STREAMFLAGS_LOOPBACK, 0, 0, mixFormatPtr, IntPtr.Zero);
+                if (hr != 0)
+                    hr = client.Initialize(0 /* SHARED */, AUDCLNT_STREAMFLAGS_LOOPBACK, 300_000, 0, mixFormatPtr, IntPtr.Zero);
+                if (hr != 0)
+                    hr = client.Initialize(0 /* SHARED */, AUDCLNT_STREAMFLAGS_LOOPBACK, 1_000_000, 0, mixFormatPtr, IntPtr.Zero);
                 if (hr != 0)
                 {
                     Thread.Sleep(750);
@@ -336,7 +342,9 @@ internal sealed class WasapiLoopbackCapture : IDisposable
                     if (nowTick - lastDevCheckTick >= 3000)
                     {
                         lastDevCheckTick = nowTick;
-                        if (enumerator.GetDefaultAudioEndpoint(0, 0, out IMMDevice? curDev) == 0 && curDev != null)
+                        IMMDevice? curDev = null;
+                        if ((enumerator.GetDefaultAudioEndpoint(0, 1, out curDev) == 0 && curDev != null) ||
+                            (enumerator.GetDefaultAudioEndpoint(0, 0, out curDev) == 0 && curDev != null))
                         {
                             try
                             {
@@ -412,6 +420,59 @@ internal sealed class WasapiLoopbackCapture : IDisposable
                                 float mono = 0f;
                                 int baseIdx = f * channels;
                                 for (int c = 0; c < channels; c++) mono += src[baseIdx + c];
+                                mono *= invCh;
+                                _ring[_ringPos] = mono;
+                                _ringPos = (_ringPos + 1) & (FftSize - 1);
+                                if (monoSink != null)
+                                {
+                                    _monoBatch[batchCount++] = mono;
+                                    if (batchCount == _monoBatch.Length)
+                                    {
+                                        monoSink(_monoBatch, batchCount, _sampleRate);
+                                        batchCount = 0;
+                                    }
+                                }
+                            }
+                        }
+                        else if (!isFloat && bitsPerSample == 32)
+                        {
+                            hadNonSilent = true;
+                            int* src = (int*)dataPtr;
+                            float invCh = 1f / (2147483648f * channels);
+                            for (int f = 0; f < numFrames; f++)
+                            {
+                                float mono = 0f;
+                                int baseIdx = f * channels;
+                                for (int c = 0; c < channels; c++) mono += src[baseIdx + c];
+                                mono *= invCh;
+                                _ring[_ringPos] = mono;
+                                _ringPos = (_ringPos + 1) & (FftSize - 1);
+                                if (monoSink != null)
+                                {
+                                    _monoBatch[batchCount++] = mono;
+                                    if (batchCount == _monoBatch.Length)
+                                    {
+                                        monoSink(_monoBatch, batchCount, _sampleRate);
+                                        batchCount = 0;
+                                    }
+                                }
+                            }
+                        }
+                        else if (bitsPerSample == 24)
+                        {
+                            hadNonSilent = true;
+                            byte* src = (byte*)dataPtr;
+                            float invCh = 1f / (8388608f * channels);
+                            for (int f = 0; f < numFrames; f++)
+                            {
+                                float mono = 0f;
+                                int baseByte = f * channels * 3;
+                                for (int c = 0; c < channels; c++)
+                                {
+                                    int o = baseByte + c * 3;
+                                    int sample = (src[o] | (src[o + 1] << 8) | ((sbyte)src[o + 2] << 16));
+                                    mono += sample;
+                                }
                                 mono *= invCh;
                                 _ring[_ringPos] = mono;
                                 _ringPos = (_ringPos + 1) & (FftSize - 1);
