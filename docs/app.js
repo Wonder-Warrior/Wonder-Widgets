@@ -99,19 +99,18 @@
 
     function evalField(nx, ny, t, mx, my, aspect) {
       let v =
-        Math.sin(nx * 3.1 + t * 0.38) * Math.cos(ny * 2.7 - t * 0.29) * 0.62 +
-        Math.sin((nx * 1.9 - ny * 2.2) + t * 0.24) * 0.38;
+        Math.sin(nx * 3.1 + t * 0.38) * Math.cos(ny * 2.7 - t * 0.29) * 0.56 +
+        Math.sin((nx * 1.9 - ny * 2.2) + t * 0.24) * 0.34;
 
       if (opts.mouseReactive && mx >= 0 && my >= 0) {
         const dx = (nx - mx) * aspect;
         const dy = ny - my;
         const dist2 = dx * dx + dy * dy;
-        const R2 = 0.36;
-        if (dist2 < R2) {
-          const u = 1 - dist2 / R2;
-          // C2-continuous smooth dome (zero cliff, zero pinch)
-          v += u * u * u * 0.34;
-        }
+        const dist = Math.sqrt(dist2);
+        // Smooth C-infinity water-drop meniscus lift + subtle concentric surface-tension ripple
+        const dropLift = Math.exp(-dist2 * 24.0) * 0.72;
+        const ripple = Math.cos(dist * 18.0 - t * 3.4) * Math.exp(-dist2 * 10.5) * 0.11;
+        v += dropLift + ripple;
       }
       return v;
     }
