@@ -20,6 +20,7 @@ public sealed class WonderWallpaperConfig
     public bool SpanAllMonitors { get; set; } = false;
     public bool PauseWhenCovered { get; set; } = true;
     public bool SyncWindowsWallpaper { get; set; } = false;
+    public bool SyncLockScreen { get; set; } = false;
 }
 
 public sealed class WonderWallpaperAddon : IWidgetAddon
@@ -78,7 +79,7 @@ public sealed class WonderWallpaperAddon : IWidgetAddon
             VideoPath = keepVideo,
             SavedVideos = keepList
         };
-        SaveAndApply(forceSyncWallpaper: _cfg.SyncWindowsWallpaper);
+        SaveAndApply(forceSyncHome: _cfg.SyncWindowsWallpaper, forceSyncLock: _cfg.SyncLockScreen);
     }
 
     public void Dispose() => Stop();
@@ -138,7 +139,7 @@ public sealed class WonderWallpaperAddon : IWidgetAddon
                 if (found != null)
                 {
                     _cfg.VideoPath = found;
-                    SaveAndApply(forceSyncWallpaper: true);
+                    SaveAndApply(forceSyncHome: _cfg.SyncWindowsWallpaper, forceSyncLock: _cfg.SyncLockScreen);
                 }
             };
             ddHost.Controls.Add(dd);
@@ -160,7 +161,7 @@ public sealed class WonderWallpaperAddon : IWidgetAddon
                 if (!_cfg.SavedVideos.Any(p => string.Equals(p, dlg.FileName, StringComparison.OrdinalIgnoreCase)))
                     _cfg.SavedVideos.Add(dlg.FileName);
                 _cfg.VideoPath = dlg.FileName;
-                SaveAndApply(forceSyncWallpaper: true);
+                SaveAndApply(forceSyncHome: _cfg.SyncWindowsWallpaper, forceSyncLock: _cfg.SyncLockScreen);
                 RebuildVideoDropdown();
             }
         };
@@ -172,7 +173,7 @@ public sealed class WonderWallpaperAddon : IWidgetAddon
             if (string.IsNullOrWhiteSpace(_cfg.VideoPath)) return;
             _cfg.SavedVideos.RemoveAll(p => string.Equals(p, _cfg.VideoPath, StringComparison.OrdinalIgnoreCase));
             _cfg.VideoPath = _cfg.SavedVideos.FirstOrDefault(File.Exists) ?? "";
-            SaveAndApply(forceSyncWallpaper: true);
+            SaveAndApply(forceSyncHome: _cfg.SyncWindowsWallpaper, forceSyncLock: _cfg.SyncLockScreen);
             RebuildVideoDropdown();
         };
         videoCard.Controls.Add(btnRemove);
@@ -204,7 +205,7 @@ public sealed class WonderWallpaperAddon : IWidgetAddon
 
         panel.Controls.Add(videoCard);
 
-        var adjCard = new WonderCard("Appearance & Playback", cw, 476);
+        var adjCard = new WonderCard("Appearance & Playback", cw, 512);
         int py = 44;
 
         int halfW = (cw - 44) / 2;
@@ -230,12 +231,12 @@ public sealed class WonderWallpaperAddon : IWidgetAddon
 
         var ddRes = new WonderDropdown(["Native", "1080p", "720p", "540p"], _cfg.Resolution, halfW)
         { Location = new Point(16, py) };
-        ddRes.SelectionChanged += v => { _cfg.Resolution = v; SaveAndApply(forceSyncWallpaper: true); };
+        ddRes.SelectionChanged += v => { _cfg.Resolution = v; SaveAndApply(forceSyncHome: _cfg.SyncWindowsWallpaper, forceSyncLock: _cfg.SyncLockScreen); };
         adjCard.Controls.Add(ddRes);
 
         var ddFps = new WonderDropdown(["Native", "60 FPS", "30 FPS", "24 FPS", "15 FPS"], _cfg.FrameRate, halfW)
         { Location = new Point(28 + halfW, py) };
-        ddFps.SelectionChanged += v => { _cfg.FrameRate = v; SaveAndApply(forceSyncWallpaper: false); };
+        ddFps.SelectionChanged += v => { _cfg.FrameRate = v; SaveAndApply(); };
         adjCard.Controls.Add(ddFps);
         py += 48;
 
@@ -249,56 +250,91 @@ public sealed class WonderWallpaperAddon : IWidgetAddon
         var slBright = new WonderSlider("Brightness", 20f, 150f, _cfg.Brightness, "%", 0, cw - 32)
         { Location = new Point(16, py) };
         slBright.ValueChanged += v => _cfg.Brightness = (int)v;
-        slBright.ValueCommitted += v => { _cfg.Brightness = (int)v; SaveAndApply(forceSyncWallpaper: true); };
+        slBright.ValueCommitted += v => { _cfg.Brightness = (int)v; SaveAndApply(forceSyncHome: _cfg.SyncWindowsWallpaper, forceSyncLock: _cfg.SyncLockScreen); };
         adjCard.Controls.Add(slBright);
         py += 46;
 
         var slContrast = new WonderSlider("Contrast", 50f, 200f, _cfg.Contrast, "%", 0, cw - 32)
         { Location = new Point(16, py) };
         slContrast.ValueChanged += v => _cfg.Contrast = (int)v;
-        slContrast.ValueCommitted += v => { _cfg.Contrast = (int)v; SaveAndApply(forceSyncWallpaper: true); };
+        slContrast.ValueCommitted += v => { _cfg.Contrast = (int)v; SaveAndApply(forceSyncHome: _cfg.SyncWindowsWallpaper, forceSyncLock: _cfg.SyncLockScreen); };
         adjCard.Controls.Add(slContrast);
         py += 46;
 
         var slSat = new WonderSlider("Saturation", 0f, 200f, _cfg.Saturation, "%", 0, cw - 32)
         { Location = new Point(16, py) };
         slSat.ValueChanged += v => _cfg.Saturation = (int)v;
-        slSat.ValueCommitted += v => { _cfg.Saturation = (int)v; SaveAndApply(forceSyncWallpaper: true); };
+        slSat.ValueCommitted += v => { _cfg.Saturation = (int)v; SaveAndApply(forceSyncHome: _cfg.SyncWindowsWallpaper, forceSyncLock: _cfg.SyncLockScreen); };
         adjCard.Controls.Add(slSat);
         py += 50;
 
         var togMute = new WonderToggle("Mute video audio", _cfg.VideoMuted, cw - 32)
         { Location = new Point(16, py) };
-        togMute.Toggled += v => { _cfg.VideoMuted = v; SaveAndApply(forceSyncWallpaper: false); };
+        togMute.Toggled += v => { _cfg.VideoMuted = v; SaveAndApply(); };
         adjCard.Controls.Add(togMute);
         py += 34;
 
         var togPause = new WonderToggle("Pause when covered by maximized/fullscreen app", _cfg.PauseWhenCovered, cw - 32)
         { Location = new Point(16, py) };
-        togPause.Toggled += v => { _cfg.PauseWhenCovered = v; SaveAndApply(forceSyncWallpaper: false); };
+        togPause.Toggled += v => { _cfg.PauseWhenCovered = v; SaveAndApply(); };
         adjCard.Controls.Add(togPause);
         py += 34;
 
         var togSpan = new WonderToggle("Span across all monitors", _cfg.SpanAllMonitors, cw - 32)
         { Location = new Point(16, py) };
-        togSpan.Toggled += v => { _cfg.SpanAllMonitors = v; SaveAndApply(forceSyncWallpaper: false); };
+        togSpan.Toggled += v => { _cfg.SpanAllMonitors = v; SaveAndApply(); };
         adjCard.Controls.Add(togSpan);
         py += 34;
 
-        var togSyncWin = new WonderToggle("Use first frame as Windows wallpaper", _cfg.SyncWindowsWallpaper, cw - 32)
+        var togSyncWin = new WonderToggle("Use first frame as home screen wallpaper", _cfg.SyncWindowsWallpaper, cw - 32)
         { Location = new Point(16, py) };
-        togSyncWin.Toggled += v => { _cfg.SyncWindowsWallpaper = v; SaveAndApply(forceSyncWallpaper: v); };
+        togSyncWin.Toggled += v => { _cfg.SyncWindowsWallpaper = v; SaveAndApply(forceSyncHome: v, forceSyncLock: false); };
         adjCard.Controls.Add(togSyncWin);
+        py += 34;
+
+        var togSyncLock = new WonderToggle("Use first frame as lock screen wallpaper", _cfg.SyncLockScreen, cw - 32)
+        { Location = new Point(16, py) };
+        togSyncLock.Toggled += v => { _cfg.SyncLockScreen = v; SaveAndApply(forceSyncHome: false, forceSyncLock: v); };
+        adjCard.Controls.Add(togSyncLock);
 
         panel.Controls.Add(adjCard);
         panel.Disposed += (_, _) => _statusUiCallback = null;
         return panel;
     }
 
-    private void SaveAndApply(bool forceSyncWallpaper = false)
+    private void SaveAndApply(bool forceSyncHome = false, bool forceSyncLock = false)
     {
         SaveConfig();
-        _form?.UpdateConfig(_cfg, forceSyncWallpaper);
+        if (_form != null && !_form.IsDisposed)
+        {
+            _form.UpdateConfig(_cfg, forceSyncHome, forceSyncLock);
+        }
+        else if ((forceSyncHome || forceSyncLock) && !string.IsNullOrWhiteSpace(_cfg.VideoPath) && File.Exists(_cfg.VideoPath))
+        {
+            string videoPath = _cfg.VideoPath;
+            int brightness = _cfg.Brightness, contrast = _cfg.Contrast, saturation = _cfg.Saturation;
+            UpdateStatus("Syncing first frame...");
+            _ = Task.Run(() =>
+            {
+                var res = WindowsWallpaperSync.ApplyFirstFrame(
+                    videoPath,
+                    setHomeScreen: forceSyncHome,
+                    setLockScreen: forceSyncLock,
+                    applyColorEdits: true,
+                    brightness: brightness,
+                    contrast: contrast,
+                    saturation: saturation);
+
+                if (res.Error != null)
+                    UpdateStatus($"Sync failed ({res.Error})");
+                else if (res.HomeApplied && res.LockApplied)
+                    UpdateStatus("Synced home & lock screen");
+                else if (res.HomeApplied)
+                    UpdateStatus("Synced home screen wallpaper");
+                else if (res.LockApplied)
+                    UpdateStatus("Synced lock screen wallpaper");
+            });
+        }
     }
 
     private void LoadConfig()

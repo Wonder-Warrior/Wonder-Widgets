@@ -21,13 +21,6 @@ public sealed class WallpaperForm : Form
     private const uint SWP_NOMOVE = 0x0002;
     private const uint SWP_NOACTIVATE = 0x0010;
 
-    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
-    private static extern bool SystemParametersInfo(int uAction, int uParam, string lpvParam, int fuWinIni);
-
-    private const int SPI_SETDESKWALLPAPER = 0x0014;
-    private const int SPIF_UPDATEINIFILE = 0x01;
-    private const int SPIF_SENDCHANGE = 0x02;
-
     private const int SW_HIDE = 0;
     private const int SW_SHOWNOACTIVATE = 4;
 
@@ -248,7 +241,7 @@ public sealed class WallpaperForm : Form
         base.OnShown(e);
         ShowWindow(Handle, SW_HIDE);
         AttachBelowEverything();
-        _ = PrepareAndPlayAsync(forceSyncWallpaper: _cfg.SyncWindowsWallpaper);
+        _ = PrepareAndPlayAsync(forceSyncHome: _cfg.SyncWindowsWallpaper, forceSyncLock: _cfg.SyncLockScreen);
         _pauseCheckTimer.Start();
     }
 
@@ -282,7 +275,7 @@ public sealed class WallpaperForm : Form
     }
 
     /// <summary>Full config update (video changed, edits committed, toggles changed).</summary>
-    public void UpdateConfig(WonderWallpaperConfig cfg, bool forceSyncWallpaper = false)
+    public void UpdateConfig(WonderWallpaperConfig cfg, bool forceSyncHome = false, bool forceSyncLock = false)
     {
         _cfg = cfg;
         if (_lastSpanAllMonitors != cfg.SpanAllMonitors)
@@ -294,7 +287,7 @@ public sealed class WallpaperForm : Form
         }
 
         ApplyLivePlayerSettings();
-        _ = PrepareAndPlayAsync(forceSyncWallpaper: forceSyncWallpaper || cfg.SyncWindowsWallpaper);
+        _ = PrepareAndPlayAsync(forceSyncHome: forceSyncHome, forceSyncLock: forceSyncLock);
     }
 
     private void ApplyLivePlayerSettings()
@@ -428,7 +421,7 @@ public sealed class WallpaperForm : Form
         }
     }
 
-    private async Task PrepareAndPlayAsync(bool forceSyncWallpaper)
+    private async Task PrepareAndPlayAsync(bool forceSyncHome, bool forceSyncLock)
     {
         if (string.IsNullOrWhiteSpace(_cfg.VideoPath) || !File.Exists(_cfg.VideoPath))
         {
@@ -445,6 +438,7 @@ public sealed class WallpaperForm : Form
             || _cfg.Saturation != 100;
 
         string targetPath = _cfg.VideoPath;
+        bool isBaked = false;
         string bakeKey = needsBake
             ? $"v3|{_cfg.VideoPath}|{_cfg.Resolution}|{_cfg.FrameRate}|{_cfg.Brightness}|{_cfg.Contrast}|{_cfg.Saturation}|{_cfg.VideoMuted}"
             : _cfg.VideoPath;
@@ -460,6 +454,7 @@ public sealed class WallpaperForm : Form
             {
                 CancelActiveBake();
                 targetPath = cachedPath;
+                isBaked = true;
             }
             else
             {
@@ -482,10 +477,13 @@ public sealed class WallpaperForm : Form
                 if (ok && File.Exists(cachedPath))
                 {
                     targetPath = cachedPath;
+                    isBaked = true;
                     PruneCache(cacheDir, keepPath: cachedPath, maxFiles: 3);
                 }
                 else
                 {
+                    if ((forceSyncHome && _cfg.SyncWindowsWallpaper) || (forceSyncLock && _cfg.SyncLockScreen))
+                        TriggerWallpaperSync(_cfg.VideoPath, forceSyncHome && _cfg.SyncWindowsWallpaper, forceSyncLock && _cfg.SyncLockScreen, applyColorEdits: true);
                     ReportStatus("Edit failed (check ffmpeg)");
                     return;
                 }
@@ -509,11 +507,58 @@ public sealed class WallpaperForm : Form
             ? "Paused (covered by app)"
             : $"Playing • {_cfg.Resolution} • {_cfg.FrameRate}");
 
-        if (_cfg.SyncWindowsWallpaper && (pathChanged || forceSyncWallpaper))
+        bool doHome = _cfg.SyncWindowsWallpaper && (pathChanged || forceSyncHome);
+        bool doLock = _cfg.SyncLockScreen && (pathChanged || forceSyncLock);
+        if (doHome || doLock)
         {
-            string frameSrc = targetPath;
-            _ = Task.Run(() => ExtractFirstFrameToWindowsWallpaper(frameSrc));
+            TriggerWallpaperSync(targetPath, doHome, doLock, applyColorEdits: !isBaked);
         }
+    }
+
+    private void TriggerWallpaperSync(string frameSrc, bool setHome, bool setLock, bool applyColorEdits)
+    {
+        int brightness = _cfg.Brightness;
+        int contrast = _cfg.Contrast;
+        int saturation = _cfg.Saturation;
+        string basePlayingStatus = _pausedByFullscreen
+            ? "Paused (covered by app)"
+            : $"Playing • {_cfg.Resolution} • {_cfg.FrameRate}";
+
+        _ = Task.Run(() =>
+        {
+            var res = WindowsWallpaperSync.ApplyFirstFrame(
+                frameSrc,
+                setHomeScreen: setHome,
+                setLockScreen: setLock,
+                applyColorEdits: applyColorEdits,
+                brightness: brightness,
+                contrast: contrast,
+                saturation: saturation);
+
+            if (res.HomeApplied && !IsDisposed && IsHandleCreated)
+            {
+                try
+                {
+                    BeginInvoke(() =>
+                    {
+                        if (!IsDisposed)
+                        {
+                            try { _player?.UpdateVideo(); } catch { }
+                        }
+                    });
+                }
+                catch { }
+            }
+
+            if (res.Error != null)
+                ReportStatus($"Wallpaper sync failed ({res.Error})");
+            else if (res.HomeApplied && res.LockApplied)
+                ReportStatus($"{basePlayingStatus} • Synced home & lock screen");
+            else if (res.HomeApplied)
+                ReportStatus($"{basePlayingStatus} • Synced home screen");
+            else if (res.LockApplied)
+                ReportStatus($"{basePlayingStatus} • Synced lock screen");
+        });
     }
 
     private void StartNativePlayer(string path)
@@ -672,33 +717,6 @@ public sealed class WallpaperForm : Form
             {
                 try { f.Delete(); } catch { }
             }
-        }
-        catch { }
-    }
-
-    private void ExtractFirstFrameToWindowsWallpaper(string videoPath)
-    {
-        try
-        {
-            string dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "WonderWidgets");
-            Directory.CreateDirectory(dir);
-            string outPath = Path.Combine(dir, "live_wallpaper_frame.bmp");
-
-            using var proc = new Process
-            {
-                StartInfo = new ProcessStartInfo
-                {
-                    FileName = "ffmpeg",
-                    Arguments = $"-y -loglevel quiet -nostats -i \"{videoPath}\" -vframes 1 \"{outPath}\"",
-                    UseShellExecute = false,
-                    CreateNoWindow = true
-                }
-            };
-            proc.Start();
-            proc.WaitForExit(5000);
-
-            if (File.Exists(outPath))
-                SystemParametersInfo(SPI_SETDESKWALLPAPER, 0, outPath, SPIF_UPDATEINIFILE | SPIF_SENDCHANGE);
         }
         catch { }
     }
