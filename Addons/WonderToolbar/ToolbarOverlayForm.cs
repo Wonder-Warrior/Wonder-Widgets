@@ -897,6 +897,18 @@ internal sealed unsafe class ToolbarOverlayForm : Form
                     break;
                 }
 
+                case "tray":
+                    list.Add(new ZoneItem
+                    {
+                        Id = "tray",
+                        TooltipTitle = "System Tray",
+                        TooltipSub = "Click to toggle hidden tray icons",
+                        Width = 24f,
+                        OnLeftClick = OpenSystemTray,
+                        Draw = (gfx, r, _) => DrawTrayGlyph(gfx, MathF.Round(r.X + r.Width * 0.5f), MathF.Round(r.Y + r.Height * 0.5f), _cfg.Position == "Top", text)
+                    });
+                    break;
+
                 case "network":
                     list.Add(new ZoneItem
                     {
@@ -1208,17 +1220,29 @@ internal sealed unsafe class ToolbarOverlayForm : Form
         else { g.FillRectangle(br, cx - 4.4f, cy - 4f, 1.8f, 8f); g.FillPolygon(br, [new PointF(cx + 4.5f, cy - 4f), new PointF(cx - 2f, cy), new PointF(cx + 4.5f, cy + 4f)]); }
     }
 
+    private static void DrawTrayGlyph(Graphics g, float cx, float cy, bool barAtTop, Color c)
+    {
+        using var pen = new Pen(c, 1.5f) { StartCap = LineCap.Round, EndCap = LineCap.Round, LineJoin = LineJoin.Round };
+        float dy = barAtTop ? 2.2f : -2.2f;
+        g.DrawLines(pen, [new PointF(cx - 4.2f, cy - dy), new PointF(cx, cy + dy), new PointF(cx + 4.2f, cy - dy)]);
+    }
+
     private static void DrawNetworkGlyph(Graphics g, float x, float y, bool wifi, bool connected, Color c)
     {
-        using var pen = new Pen(c, 1.35f) { StartCap = LineCap.Round, EndCap = LineCap.Round };
         if (wifi)
         {
-            g.DrawArc(pen, x + 0.5f, y + 1f, 13f, 13f, 225, 90);
-            g.DrawArc(pen, x + 3f, y + 3.8f, 8f, 8f, 225, 90);
-            using var br = new SolidBrush(c);
-            g.FillEllipse(br, x + 5.7f, y + 8.6f, 2.6f, 2.6f);
+            ToolbarSvgIcons.Draw(g, "IoWifiSharp", x + 7f, y + 6.2f, 15.5f, c);
+            if (!connected)
+            {
+                using var slash = new Pen(Color.FromArgb(245, 217, 75, 75), 1.6f) { StartCap = LineCap.Round, EndCap = LineCap.Round };
+                g.DrawLine(slash, x + 1.5f, y + 11.2f, x + 12.8f, y + 1.2f);
+            }
+            return;
         }
-        else { g.DrawRectangle(pen, x + 1.5f, y + 1.5f, 11f, 7.5f); g.DrawLine(pen, x + 7f, y + 9f, x + 7f, y + 11.5f); g.DrawLine(pen, x + 4f, y + 11.5f, x + 10f, y + 11.5f); }
+        using var pen = new Pen(c, 1.35f) { StartCap = LineCap.Round, EndCap = LineCap.Round };
+        g.DrawRectangle(pen, x + 1.5f, y + 1.5f, 11f, 7.5f);
+        g.DrawLine(pen, x + 7f, y + 9f, x + 7f, y + 11.5f);
+        g.DrawLine(pen, x + 4f, y + 11.5f, x + 10f, y + 11.5f);
         if (!connected) g.DrawLine(pen, x + 1f, y + 11f, x + 13f, y + 1f);
     }
 
@@ -1372,21 +1396,39 @@ internal sealed unsafe class ToolbarOverlayForm : Form
     private void ShowContextMenu(Point localPt)
     {
         _tooltipPopup?.HideTooltip();
-        var menu = new ContextMenuStrip { Renderer = new DarkMenuRenderer(), ShowImageMargin = false };
-        menu.Items.Add("Fancy Toolbar Settings...", null, (_, _) => _onOpenSettings());
-        menu.Items.Add(new ToolStripSeparator());
-        menu.Items.Add("System Telemetry", null, (_, _) => ToggleFlyout(ToolbarFlyoutKind.Performance, "cpu"));
-        menu.Items.Add("Quick Settings", null, (_, _) => ToggleFlyout(ToolbarFlyoutKind.QuickSettings, "quick-settings"));
-        menu.Items.Add("Power Menu", null, (_, _) => OpenPowerModal());
+        var items = new List<ContextMenuEntry>
+        {
+            new("Fancy Toolbar Settings...", "IoSettingsOutline", null, () => _onOpenSettings()),
+            new("", IsSeparator: true),
+            new("System Telemetry", "TbNetwork", null, () => ToggleFlyout(ToolbarFlyoutKind.Performance, "cpu")),
+            new("Quick Settings", "IoWifiSharp", null, () => ToggleFlyout(ToolbarFlyoutKind.QuickSettings, "quick-settings")),
+            new("System Tray", "IoChevronDown", "Win+B", OpenSystemTray),
+            new("", IsSeparator: true),
+            new("Power Menu", "IoPowerOutline", null, OpenPowerModal, IsDanger: true)
+        };
 
+        var menu = new ToolbarContextMenuForm(_cfg, items, PointToScreen(localPt));
         _popupOpen = true;
-        menu.Closed += (_, _) =>
+        menu.FormClosed += (_, _) =>
         {
             _popupOpen = false;
-            if (!IsDisposed && IsHandleCreated) BeginInvoke(() => { try { menu.Dispose(); } catch { } });
             WakeAnimator();
         };
-        menu.Show(this, localPt);
+        menu.Show();
+    }
+
+    private static void OpenSystemTray()
+    {
+        // Focus Windows notification area (Win+B) and toggle the hidden tray icons overflow
+        keybd_event(0x5B, 0, 0, UIntPtr.Zero);
+        keybd_event(0x42, 0, 0, UIntPtr.Zero);
+        keybd_event(0x42, 0, 0x0002, UIntPtr.Zero);
+        keybd_event(0x5B, 0, 0x0002, UIntPtr.Zero);
+        Task.Delay(70).ContinueWith(_ =>
+        {
+            keybd_event(0x20, 0, 0, UIntPtr.Zero);
+            keybd_event(0x20, 0, 0x0002, UIntPtr.Zero);
+        });
     }
 
     private static void OpenTaskView()

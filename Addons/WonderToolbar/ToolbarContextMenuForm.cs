@@ -136,13 +136,12 @@ internal sealed class ToolbarContextMenuForm : Form
             g.Clear(Color.Transparent);
             g.ScaleTransform(dpi, dpi);
 
-            var pal = new FlyoutPalette(_cfg, 1f);
             var full = new RectangleF(0.5f, 0.5f, _logicalW - 1f, _logicalH - 1f);
-            using (var gp = WonderTheme.RoundRect(full, SeelenMetrics.RadiusM))
+            using (var gp = WonderTheme.RoundRect(full, 6f))
             {
-                using var bg = new SolidBrush(pal.Bg);
+                using var bg = new SolidBrush(Color.FromArgb(250, 19, 21, 19));
                 g.FillPath(bg, gp);
-                using var border = new Pen(Color.FromArgb(46, 255, 255, 255), 1f);
+                using var border = new Pen(Color.FromArgb(42, 240, 245, 235), 1f);
                 g.DrawPath(border, gp);
             }
 
@@ -153,7 +152,7 @@ internal sealed class ToolbarContextMenuForm : Form
                 var it = _items[i];
                 if (it.IsSeparator)
                 {
-                    using var sep = new Pen(Color.FromArgb(35, 255, 255, 255), 1f);
+                    using var sep = new Pen(Color.FromArgb(24, 240, 245, 235), 1f);
                     g.DrawLine(sep, pad + 6f, y + 4.5f, _logicalW - pad - 6f, y + 4.5f);
                     y += 9f;
                     continue;
@@ -162,12 +161,16 @@ internal sealed class ToolbarContextMenuForm : Form
                 var rr = new RectangleF(pad, y, _logicalW - pad * 2f, SeelenMetrics.ContextMenuRowH);
                 if (i == _hoveredIndex)
                 {
-                    using var hp = WonderTheme.RoundRect(rr, SeelenMetrics.RadiusS);
-                    using var hb = new SolidBrush(it.IsDanger ? Color.FromArgb(65, 239, 68, 68) : pal.Hover);
+                    using var hp = WonderTheme.RoundRect(rr, 4f);
+                    using var hb = new SolidBrush(it.IsDanger ? Color.FromArgb(46, 217, 75, 75) : Color.FromArgb(255, 27, 30, 27));
                     g.FillPath(hb, hp);
+                    using var hbd = new Pen(it.IsDanger ? Color.FromArgb(110, 217, 75, 75) : Color.FromArgb(76, 180, 240, 48), 1f);
+                    g.DrawPath(hbd, hp);
                 }
 
-                Color fg = it.IsDanger ? Color.FromArgb(255, 248, 113, 113) : pal.Fg;
+                Color fg = it.IsDanger
+                    ? Color.FromArgb(255, 217, 75, 75)
+                    : (i == _hoveredIndex ? Color.FromArgb(255, 180, 240, 48) : Color.FromArgb(255, 242, 244, 240));
                 float textX = rr.X + 10f;
                 if (!string.IsNullOrEmpty(it.IconName))
                 {
@@ -180,7 +183,7 @@ internal sealed class ToolbarContextMenuForm : Form
 
                 if (!string.IsNullOrEmpty(it.Shortcut))
                 {
-                    using var sb = new SolidBrush(pal.FgMuted);
+                    using var sb = new SolidBrush(Color.FromArgb(255, 155, 160, 151));
                     g.DrawString(it.Shortcut, _hintFont, sb, new RectangleF(rr.Right - 58f, rr.Y, 50f, rr.Height), _rightFmt);
                 }
 

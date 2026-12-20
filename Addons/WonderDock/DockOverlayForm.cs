@@ -1121,21 +1121,21 @@ internal sealed unsafe class DockOverlayForm : Form
 
     private static void DrawStartButtonIcon(Graphics g, RectangleF r, Color accent, float hover)
     {
-        var padR = RectangleF.Inflate(r, -r.Width * 0.14f, -r.Height * 0.14f);
-        float gap = MathF.Max(2.2f, padR.Width * 0.08f);
+        // Iconic Windows 11 4-pane square logo
+        var padR = RectangleF.Inflate(r, -r.Width * 0.16f, -r.Height * 0.16f);
+        float gap = MathF.Max(1.8f, padR.Width * 0.065f);
         float tile = (padR.Width - gap) * 0.5f;
-        float rad = MathF.Max(2f, tile * 0.24f);
 
-        Color c1 = Blend(Color.FromArgb(230, 244, 236), accent, 0.35f + hover * 0.55f);
-        Color c2 = Blend(Color.FromArgb(165, 210, 185), accent, 0.55f + hover * 0.42f);
-        using var br = new LinearGradientBrush(padR, c1, c2, 45f);
+        Color topLeft = Blend(Color.FromArgb(255, 80, 230, 255), Color.White, hover * 0.22f);
+        Color bottomRight = Blend(Color.FromArgb(255, 0, 120, 212), Color.FromArgb(255, 40, 168, 234), hover * 0.35f);
+        using var br = new LinearGradientBrush(padR, topLeft, bottomRight, 45f);
 
         for (int row = 0; row < 2; row++)
         {
             for (int col = 0; col < 2; col++)
             {
                 var tr = new RectangleF(padR.X + col * (tile + gap), padR.Y + row * (tile + gap), tile, tile);
-                using var tp = WonderTheme.RoundRect(tr, rad);
+                using var tp = WonderTheme.RoundRect(tr, 1.4f);
                 g.FillPath(br, tp);
             }
         }
@@ -1335,59 +1335,54 @@ internal sealed unsafe class DockOverlayForm : Form
 
     private void ShowItemContextMenu(DockItemModel? item, Point localPt)
     {
-        var menu = new ContextMenuStrip
-        {
-            Renderer = new DarkMenuRenderer(),
-            ShowImageMargin = false
-        };
+        var entries = new List<DockMenuEntry>();
 
         if (item != null && item.Kind != DockEntryKind.StartButton)
         {
-            var hdr = new ToolStripMenuItem(item.DisplayName) { Enabled = false };
-            menu.Items.Add(hdr);
-            menu.Items.Add(new ToolStripSeparator());
+            entries.Add(new DockMenuEntry(item.DisplayName, IsHeader: true));
+            entries.Add(new DockMenuEntry("", IsSeparator: true));
 
-            menu.Items.Add(item.IsRunning ? "Focus / Switch" : "Open", null, (_, _) => _tracker.HandleItemClick(item));
+            entries.Add(new DockMenuEntry(item.IsRunning ? "Focus / Switch" : "Open", () => _tracker.HandleItemClick(item)));
             if (!string.IsNullOrWhiteSpace(item.LaunchPath))
-                menu.Items.Add("New Window", null, (_, _) => DockWindowTracker.LaunchApp(item.LaunchPath, item.LaunchArgs));
+                entries.Add(new DockMenuEntry("New Window", () => DockWindowTracker.LaunchApp(item.LaunchPath, item.LaunchArgs)));
 
             if (item.IsPinned)
             {
-                menu.Items.Add("Unpin from Dock", null, (_, _) => _onUnpinApp(item.LaunchPath));
+                entries.Add(new DockMenuEntry("Unpin from Dock", () => _onUnpinApp(item.LaunchPath)));
             }
             else if (!string.IsNullOrWhiteSpace(item.LaunchPath))
             {
-                menu.Items.Add("Pin to Dock", null, (_, _) => _onPinApp(new DockPinnedApp
+                entries.Add(new DockMenuEntry("Pin to Dock", () => _onPinApp(new DockPinnedApp
                 {
                     Name = item.DisplayName,
                     TargetPath = item.LaunchPath,
                     ProcessName = item.ProcessName,
                     IconPath = item.IconPath
-                }));
+                })));
             }
 
             if (item.IsRunning && item.PrimaryHwnd != IntPtr.Zero)
             {
-                menu.Items.Add(new ToolStripSeparator());
-                menu.Items.Add("Close Window", null, (_, _) =>
+                entries.Add(new DockMenuEntry("", IsSeparator: true));
+                entries.Add(new DockMenuEntry("Close Window", () =>
                 {
                     DockWindowTracker.CloseWindow(item.PrimaryHwnd);
                     _lastWindowPollTick = 0;
-                });
+                }, IsDanger: true));
             }
-            menu.Items.Add(new ToolStripSeparator());
+            entries.Add(new DockMenuEntry("", IsSeparator: true));
         }
 
-        menu.Items.Add("Dock Settings...", null, (_, _) => _onOpenSettings());
+        entries.Add(new DockMenuEntry("Dock Settings...", () => _onOpenSettings()));
 
+        var menu = new DockContextMenuForm(entries, PointToScreen(localPt));
         _menuOpen = true;
-        menu.Closed += (_, _) =>
+        menu.FormClosed += (_, _) =>
         {
             _menuOpen = false;
-            BeginInvoke(() => { try { menu.Dispose(); } catch { } });
             WakeAnimator();
         };
-        menu.Show(this, localPt);
+        menu.Show();
     }
 
     private void CreateSurface(int w, int h)

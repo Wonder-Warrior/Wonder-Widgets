@@ -86,7 +86,7 @@ public sealed class WonderToolbarConfig
     // Reorderable 3-Zone Module Layout (any module can live in Left, Center, or Right!)
     public List<string> LeftModules { get; set; } = ["user", "divider", "workspaces", "ram", "cpu", "gpu"];
     public List<string> CenterModules { get; set; } = ["media"];
-    public List<string> RightModules { get; set; } = ["keyboard", "network", "battery", "bluetooth", "volume", "quick-settings", "clock", "power", "notifications"];
+    public List<string> RightModules { get; set; } = ["tray", "keyboard", "network", "battery", "bluetooth", "volume", "quick-settings", "clock", "power", "notifications"];
 
     public bool HasModule(string id) =>
         LeftModules.Contains(id, StringComparer.OrdinalIgnoreCase) ||
@@ -112,6 +112,7 @@ internal static class ToolbarModuleCatalog
         ("net-speed",      "Live Network Speed"),
         ("media",          "Inline Media Player"),
         ("clock",          "Date & Clock"),
+        ("tray",           "System Tray"),
         ("keyboard",       "Keyboard Layout"),
         ("network",        "Network & Wi-Fi"),
         ("battery",        "Battery"),
@@ -141,7 +142,7 @@ internal static class ToolbarPresets
             TextColor = "ECEFEF", MutedColor = "9AA8A0", AccentColor = "3BFF53",
             LeftModules = ["user", "divider", "workspaces", "ram", "cpu", "gpu"],
             CenterModules = ["media"],
-            RightModules = ["keyboard", "network", "battery", "bluetooth", "volume", "quick-settings", "clock", "power", "notifications"]
+            RightModules = ["tray", "keyboard", "network", "battery", "bluetooth", "volume", "quick-settings", "clock", "power", "notifications"]
         },
         ["Mond Classic"] = () => new WonderToolbarConfig
         {
@@ -156,7 +157,7 @@ internal static class ToolbarPresets
             DateFormat = "ddd d MMM, hh:mm tt",
             LeftModules = ["divider", "user", "ram", "gpu", "cpu"],
             CenterModules = ["media"],
-            RightModules = ["network", "battery", "bluetooth", "volume", "quick-settings", "clock", "power", "notifications"]
+            RightModules = ["tray", "network", "battery", "bluetooth", "volume", "quick-settings", "clock", "power", "notifications"]
         },
         ["Dark Flat"] = () => new WonderToolbarConfig
         {
@@ -168,7 +169,7 @@ internal static class ToolbarPresets
             TextColor = "F0F2F5", MutedColor = "9EA4AE", AccentColor = "60A5FA",
             LeftModules = ["user", "divider", "workspaces", "ram", "cpu", "gpu"],
             CenterModules = ["media"],
-            RightModules = ["keyboard", "network", "battery", "bluetooth", "volume", "quick-settings", "clock", "power", "notifications"]
+            RightModules = ["tray", "keyboard", "network", "battery", "bluetooth", "volume", "quick-settings", "clock", "power", "notifications"]
         },
         ["Floating Bar"] = () => new WonderToolbarConfig
         {
@@ -180,7 +181,7 @@ internal static class ToolbarPresets
             TextColor = "ECEFEF", MutedColor = "9AA8A0", AccentColor = "3BFF53",
             LeftModules = ["user", "divider", "workspaces", "ram", "cpu", "gpu"],
             CenterModules = ["media"],
-            RightModules = ["network", "battery", "bluetooth", "volume", "quick-settings", "clock", "power", "notifications"]
+            RightModules = ["tray", "network", "battery", "bluetooth", "volume", "quick-settings", "clock", "power", "notifications"]
         },
         ["Floating Pills"] = () => new WonderToolbarConfig
         {
