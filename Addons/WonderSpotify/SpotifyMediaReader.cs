@@ -16,6 +16,7 @@ public sealed class MediaSnapshot
     public TimeSpan Duration { get; init; }
     public DateTime LastUpdatedUtc { get; init; } = DateTime.UtcNow;
     public byte[]? ThumbnailBytes { get; init; }
+    public ulong ThumbnailHash { get; init; }
     public string TrackKey => $"{SourceApp}|{Title}|{Artist}|{Album}";
 }
 
@@ -44,9 +45,8 @@ internal sealed unsafe class SpotifyMediaReader : IDisposable
     private string _cachedThumbTrackKey = "";
     private byte[]? _cachedThumbBytes;
     private ulong _cachedThumbHash;
-    private ulong _prevTrackThumbHash;
-    private bool _thumbSettled;
     private long _trackChangedTick;
+    private long _lastThumbPollTick;
     private readonly AutoResetEvent _wakeEvent = new(false);
 
     public event Action<MediaSnapshot>? SnapshotUpdated;
@@ -340,50 +340,55 @@ internal sealed unsafe class SpotifyMediaReader : IDisposable
                 }
             }
 
-            // Cache thumbnail bytes per track key, AND retry for up to 5s if SMTC initially serves
-            // the previous track's stale cover art (very common in Spotify / browsers on track change).
+            // Cache thumbnail bytes per track key, AND keep re-checking for 8s after a track change
+            // (browsers like Brave/Chrome often expose the browser icon or previous song's cover first,
+            // then swap in the real album art 0.5–4 seconds later without changing the track title).
             string trackKey = $"{appId}|{title}|{artist}|{album}";
+            long nowTick = Environment.TickCount64;
             bool trackChanged = !trackKey.Equals(_cachedThumbTrackKey, StringComparison.Ordinal);
             if (trackChanged)
             {
-                _prevTrackThumbHash = _cachedThumbHash;
                 _cachedThumbTrackKey = trackKey;
-                _thumbSettled = false;
-                _trackChangedTick = Environment.TickCount64;
+                _trackChangedTick = nowTick;
+                _lastThumbPollTick = 0;
             }
 
             byte[]? thumbBytes = _cachedThumbBytes;
-            bool shouldReadThumb = trackChanged || thumbBytes == null ||
-                                   (!_thumbSettled && Environment.TickCount64 - _trackChangedTick < 5000);
+            ulong thumbHash = _cachedThumbHash;
+            bool inSettleWindow = (nowTick - _trackChangedTick) < 8000 && (nowTick - _lastThumbPollTick) >= 450;
+            bool shouldReadThumb = trackChanged || thumbBytes == null || inSettleWindow;
             if (shouldReadThumb)
             {
+                _lastThumbPollTick = nowTick;
                 if (thumbRef != IntPtr.Zero)
                 {
                     var fresh = ReadThumbnailBytes(thumbRef);
                     if (fresh != null && fresh.Length > 64)
                     {
                         ulong hash = ComputeFastHash(fresh);
-                        thumbBytes = fresh;
-                        _cachedThumbBytes = fresh;
-                        _cachedThumbHash = hash;
-                        if (_prevTrackThumbHash == 0 || hash != _prevTrackThumbHash)
-                            _thumbSettled = true;
+                        if (hash != _cachedThumbHash || _cachedThumbBytes == null)
+                        {
+                            thumbBytes = fresh;
+                            thumbHash = hash;
+                            _cachedThumbBytes = fresh;
+                            _cachedThumbHash = hash;
+                        }
                     }
                     else if (trackChanged)
                     {
                         _cachedThumbBytes = null;
+                        _cachedThumbHash = 0;
                         thumbBytes = null;
+                        thumbHash = 0;
                     }
                 }
                 else if (trackChanged)
                 {
                     _cachedThumbBytes = null;
+                    _cachedThumbHash = 0;
                     thumbBytes = null;
+                    thumbHash = 0;
                 }
-            }
-            else if (!_thumbSettled && Environment.TickCount64 - _trackChangedTick >= 5000)
-            {
-                _thumbSettled = true;
             }
 
             return new MediaSnapshot
@@ -397,7 +402,8 @@ internal sealed unsafe class SpotifyMediaReader : IDisposable
                 Position = pos,
                 Duration = dur,
                 LastUpdatedUtc = updatedUtc,
-                ThumbnailBytes = thumbBytes
+                ThumbnailBytes = thumbBytes,
+                ThumbnailHash = thumbHash
             };
         }
         finally

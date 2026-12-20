@@ -277,6 +277,7 @@ public sealed class WonderSpotifyAddon : IWidgetAddon
     private readonly object _snapLock = new();
     private MediaSnapshot _snap = new();
     private string _artTrackKey = "";
+    private ulong _artThumbHash;
     private Bitmap? _artBmp;
     private Color _dynamicAccent = Color.FromArgb(29, 185, 84);
     private float _vinylAngle;
@@ -577,6 +578,7 @@ public sealed class WonderSpotifyAddon : IWidgetAddon
         _artBmp?.Dispose();
         _artBmp = null;
         _artTrackKey = "";
+        _artThumbHash = 0;
     }
 
     public void AutoCenter()
@@ -1031,10 +1033,13 @@ public sealed class WonderSpotifyAddon : IWidgetAddon
         MediaSnapshot snap;
         lock (_snapLock) { snap = _snap; }
 
-        if (!snap.TrackKey.Equals(_artTrackKey, StringComparison.Ordinal))
+        bool trackChanged = !snap.TrackKey.Equals(_artTrackKey, StringComparison.Ordinal);
+        bool thumbChanged = snap.ThumbnailHash != _artThumbHash;
+        if (trackChanged || thumbChanged)
         {
             bool hadPreviousTrack = !string.IsNullOrEmpty(_artTrackKey);
             _artTrackKey = snap.TrackKey;
+            _artThumbHash = snap.ThumbnailHash;
             _artBmp?.Dispose();
             _artBmp = null;
             _artCacheBmp?.Dispose();
@@ -1072,7 +1077,7 @@ public sealed class WonderSpotifyAddon : IWidgetAddon
                 }
             }
 
-            if (hadPreviousTrack && snap.HasSession && _cfg.TrackChangePopup)
+            if (trackChanged && hadPreviousTrack && snap.HasSession && _cfg.TrackChangePopup)
                 TriggerSongPopup();
         }
 
