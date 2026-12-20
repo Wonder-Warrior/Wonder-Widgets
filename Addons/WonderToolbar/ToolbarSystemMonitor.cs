@@ -96,9 +96,9 @@ internal sealed unsafe class ToolbarSystemMonitor : IDisposable
     private long _lastDriveInfoTick;
 
     private readonly object _audioLock = new();
-    private IMMDeviceEnumerator? _audioEnum;
-    private IMMDevice? _audioDev;
-    private IAudioEndpointVolume? _audioVol;
+    private IntPtr _audioEnum;
+    private IntPtr _audioDev;
+    private IntPtr _audioVol;
     private long _lastAudioInitTick;
 
     // Lightweight WinRT SMTC session manager + cached album art (by Title|Artist)
@@ -315,7 +315,7 @@ internal sealed unsafe class ToolbarSystemMonitor : IDisposable
 
     private void EnsureAudioEndpoint()
     {
-        if (_audioVol != null) return;
+        if (_audioVol != IntPtr.Zero) return;
         long now = Environment.TickCount64;
         if (now - _lastAudioInitTick < 3000) return;
         _lastAudioInitTick = now;
@@ -323,12 +323,25 @@ internal sealed unsafe class ToolbarSystemMonitor : IDisposable
         ReleaseAudio();
         try
         {
-            _audioEnum = (IMMDeviceEnumerator)new MMDeviceEnumeratorCom();
-            if (_audioEnum.GetDefaultAudioEndpoint(0, 0, out _audioDev) == 0 && _audioDev != null)
+            Guid clsid = CLSID_MMDeviceEnumerator;
+            Guid iidEnum = IID_IMMDeviceEnumerator;
+            if (CoCreateInstance(ref clsid, IntPtr.Zero, 0x17, ref iidEnum, out _audioEnum) != 0 || _audioEnum == IntPtr.Zero)
             {
-                Guid iid = typeof(IAudioEndpointVolume).GUID;
-                if (_audioDev.Activate(ref iid, 0x17, IntPtr.Zero, out object volObj) == 0)
-                    _audioVol = (IAudioEndpointVolume)volObj;
+                ReleaseAudio();
+                return;
+            }
+            var fnGetDefault = (delegate* unmanaged[Stdcall]<IntPtr, int, int, out IntPtr, int>)Vtbl(_audioEnum)[4];
+            if ((fnGetDefault(_audioEnum, 0, 1, out _audioDev) == 0 && _audioDev != IntPtr.Zero) ||
+                (fnGetDefault(_audioEnum, 0, 0, out _audioDev) == 0 && _audioDev != IntPtr.Zero))
+            {
+                Guid iidVol = IID_IAudioEndpointVolume;
+                var fnActivate = (delegate* unmanaged[Stdcall]<IntPtr, ref Guid, uint, IntPtr, out IntPtr, int>)Vtbl(_audioDev)[3];
+                if (fnActivate(_audioDev, ref iidVol, 0x17, IntPtr.Zero, out _audioVol) != 0 || _audioVol == IntPtr.Zero)
+                    ReleaseAudio();
+            }
+            else
+            {
+                ReleaseAudio();
             }
         }
         catch { ReleaseAudio(); }
@@ -346,9 +359,9 @@ internal sealed unsafe class ToolbarSystemMonitor : IDisposable
 
     private void ReleaseAudio()
     {
-        if (_audioVol != null) { try { Marshal.ReleaseComObject(_audioVol); } catch { } _audioVol = null; }
-        if (_audioDev != null) { try { Marshal.ReleaseComObject(_audioDev); } catch { } _audioDev = null; }
-        if (_audioEnum != null) { try { Marshal.ReleaseComObject(_audioEnum); } catch { } _audioEnum = null; }
+        SafeRelease(ref _audioVol);
+        SafeRelease(ref _audioDev);
+        SafeRelease(ref _audioEnum);
     }
 
     private void SampleVolume()
@@ -356,14 +369,16 @@ internal sealed unsafe class ToolbarSystemMonitor : IDisposable
         lock (_audioLock)
         {
             EnsureAudioEndpoint();
-            if (_audioVol == null) return;
+            if (_audioVol == IntPtr.Zero) return;
             try
             {
-                if (_audioVol.GetMasterVolumeLevelScalar(out float level) == 0 &&
-                    _audioVol.GetMute(out bool muted) == 0)
+                var fnGetScalar = (delegate* unmanaged[Stdcall]<IntPtr, out float, int>)Vtbl(_audioVol)[9];
+                var fnGetMute = (delegate* unmanaged[Stdcall]<IntPtr, out int, int>)Vtbl(_audioVol)[15];
+                if (fnGetScalar(_audioVol, out float level) == 0 &&
+                    fnGetMute(_audioVol, out int muted) == 0)
                 {
                     Current.VolumePct = Math.Clamp((int)MathF.Round(level * 100f), 0, 100);
-                    Current.IsMuted = muted;
+                    Current.IsMuted = muted != 0;
                 }
                 else ReleaseAudio();
             }
@@ -376,13 +391,15 @@ internal sealed unsafe class ToolbarSystemMonitor : IDisposable
         lock (_audioLock)
         {
             EnsureAudioEndpoint();
-            if (_audioVol == null) return;
+            if (_audioVol == IntPtr.Zero) return;
             try
             {
                 int clamped = Math.Clamp(pct, 0, 100);
                 Guid ctx = Guid.Empty;
-                _audioVol.SetMasterVolumeLevelScalar(clamped / 100f, in ctx);
-                if (clamped > 0) _audioVol.SetMute(false, in ctx);
+                var fnSetScalar = (delegate* unmanaged[Stdcall]<IntPtr, float, ref Guid, int>)Vtbl(_audioVol)[7];
+                var fnSetMute = (delegate* unmanaged[Stdcall]<IntPtr, int, ref Guid, int>)Vtbl(_audioVol)[14];
+                fnSetScalar(_audioVol, clamped / 100f, ref ctx);
+                if (clamped > 0) fnSetMute(_audioVol, 0, ref ctx);
                 Current.VolumePct = clamped;
                 Current.IsMuted = clamped == 0;
             }
@@ -395,15 +412,18 @@ internal sealed unsafe class ToolbarSystemMonitor : IDisposable
         lock (_audioLock)
         {
             EnsureAudioEndpoint();
-            if (_audioVol == null) return;
+            if (_audioVol == IntPtr.Zero) return;
             try
             {
-                if (_audioVol.GetMasterVolumeLevelScalar(out float cur) == 0)
+                var fnGetScalar = (delegate* unmanaged[Stdcall]<IntPtr, out float, int>)Vtbl(_audioVol)[9];
+                if (fnGetScalar(_audioVol, out float cur) == 0)
                 {
                     float next = Math.Clamp(cur + deltaPct / 100f, 0f, 1f);
                     Guid ctx = Guid.Empty;
-                    _audioVol.SetMasterVolumeLevelScalar(next, in ctx);
-                    if (next > 0.01f) _audioVol.SetMute(false, in ctx);
+                    var fnSetScalar = (delegate* unmanaged[Stdcall]<IntPtr, float, ref Guid, int>)Vtbl(_audioVol)[7];
+                    var fnSetMute = (delegate* unmanaged[Stdcall]<IntPtr, int, ref Guid, int>)Vtbl(_audioVol)[14];
+                    fnSetScalar(_audioVol, next, ref ctx);
+                    if (next > 0.01f) fnSetMute(_audioVol, 0, ref ctx);
                     Current.VolumePct = Math.Clamp((int)MathF.Round(next * 100f), 0, 100);
                     Current.IsMuted = false;
                 }
@@ -417,14 +437,17 @@ internal sealed unsafe class ToolbarSystemMonitor : IDisposable
         lock (_audioLock)
         {
             EnsureAudioEndpoint();
-            if (_audioVol == null) return;
+            if (_audioVol == IntPtr.Zero) return;
             try
             {
-                if (_audioVol.GetMute(out bool muted) == 0)
+                var fnGetMute = (delegate* unmanaged[Stdcall]<IntPtr, out int, int>)Vtbl(_audioVol)[15];
+                if (fnGetMute(_audioVol, out int muted) == 0)
                 {
                     Guid ctx = Guid.Empty;
-                    _audioVol.SetMute(!muted, in ctx);
-                    Current.IsMuted = !muted;
+                    var fnSetMute = (delegate* unmanaged[Stdcall]<IntPtr, int, ref Guid, int>)Vtbl(_audioVol)[14];
+                    int nextMute = muted == 0 ? 1 : 0;
+                    fnSetMute(_audioVol, nextMute, ref ctx);
+                    Current.IsMuted = nextMute != 0;
                 }
             }
             catch { ReleaseAudio(); }
@@ -982,28 +1005,12 @@ internal sealed unsafe class ToolbarSystemMonitor : IDisposable
     [StructLayout(LayoutKind.Sequential)]
     private struct PDH_FMT_COUNTERVALUE_ITEM { public IntPtr szName; public PDH_FMT_COUNTERVALUE FmtValue; }
 
-    [ComImport, Guid("BCDE0395-E52F-467C-8E3D-C4579291692E")] private class MMDeviceEnumeratorCom { }
-    [ComImport, Guid("A95664D2-9614-4F35-A746-DE8DB63617E6"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
-    private interface IMMDeviceEnumerator { int EnumAudioEndpoints(int dataFlow, int dwStateMask, out IntPtr ppDevices); [PreserveSig] int GetDefaultAudioEndpoint(int dataFlow, int role, out IMMDevice ppEndpoint); }
-    [ComImport, Guid("D666063F-1587-4E43-81F1-B948E807363F"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
-    private interface IMMDevice { [PreserveSig] int Activate(ref Guid iid, uint dwClsCtx, IntPtr pActivationParams, [MarshalAs(UnmanagedType.IUnknown)] out object ppInterface); }
-    [ComImport, Guid("5CDF2C82-841E-4546-9722-0CF74078229A"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
-    private interface IAudioEndpointVolume
-    {
-        [PreserveSig] int RegisterControlChangeNotify(IntPtr pNotify);
-        [PreserveSig] int UnregisterControlChangeNotify(IntPtr pNotify);
-        [PreserveSig] int GetChannelCount(out uint pnChannelCount);
-        [PreserveSig] int SetMasterVolumeLevel(float fLevelDB, in Guid pguidEventContext);
-        [PreserveSig] int SetMasterVolumeLevelScalar(float fLevel, in Guid pguidEventContext);
-        [PreserveSig] int GetMasterVolumeLevel(out float pfLevelDB);
-        [PreserveSig] int GetMasterVolumeLevelScalar(out float pfLevel);
-        [PreserveSig] int SetChannelVolumeLevel(uint nChannel, float fLevelDB, in Guid pguidEventContext);
-        [PreserveSig] int SetChannelVolumeLevelScalar(uint nChannel, float fLevel, in Guid pguidEventContext);
-        [PreserveSig] int GetChannelVolumeLevel(uint nChannel, out float pfLevelDB);
-        [PreserveSig] int GetChannelVolumeLevelScalar(uint nChannel, out float pfLevel);
-        [PreserveSig] int SetMute([MarshalAs(UnmanagedType.Bool)] bool bMute, in Guid pguidEventContext);
-        [PreserveSig] int GetMute([MarshalAs(UnmanagedType.Bool)] out bool pbMute);
-    }
+    private static readonly Guid CLSID_MMDeviceEnumerator = new("BCDE0395-E52F-467C-8E3D-C4579291692E");
+    private static readonly Guid IID_IMMDeviceEnumerator  = new("A95664D2-9614-4F35-A746-DE8DB63617E6");
+    private static readonly Guid IID_IAudioEndpointVolume = new("5CDF2C82-841E-4546-9722-0CF74078229A");
+
+    [DllImport("ole32.dll")]
+    private static extern int CoCreateInstance(ref Guid rclsid, IntPtr pUnkOuter, uint dwClsContext, ref Guid riid, out IntPtr ppv);
 
     private delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);
     [DllImport("kernel32.dll")] private static extern bool GetSystemTimes(out FILETIME idle, out FILETIME kernel, out FILETIME user);
