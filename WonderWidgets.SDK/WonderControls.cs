@@ -1303,6 +1303,14 @@ public sealed class WonderDropdown : Control
         int popH = visibleRows * rowH + 8;
 
         var screenPt = PointToScreen(new Point(0, Height + 4));
+        var wa = Screen.FromControl(this).WorkingArea;
+        if (screenPt.Y + popH > wa.Bottom)
+        {
+            int aboveY = PointToScreen(new Point(0, -popH - 4)).Y;
+            screenPt.Y = aboveY >= wa.Top ? aboveY : Math.Max(wa.Top, wa.Bottom - popH);
+        }
+        screenPt.X = Math.Clamp(screenPt.X, wa.Left, Math.Max(wa.Left, wa.Right - Width));
+
         var popup = new DropdownPopupForm(_items, _selectedIndex, Width, popH, rowH);
         popup.Location = screenPt;
         popup.ItemChosen += idx =>

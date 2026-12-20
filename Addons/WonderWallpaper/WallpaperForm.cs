@@ -40,7 +40,7 @@ public sealed class WallpaperForm : Form
     private static extern IntPtr SetParent(IntPtr hWndChild, IntPtr hWndNewParent);
 
     [DllImport("user32.dll")]
-    private static extern IntPtr GetParent(IntPtr hWnd);
+    private static extern IntPtr GetAncestor(IntPtr hWnd, uint gaFlags);
 
     [DllImport("user32.dll")]
     private static extern IntPtr GetWindow(IntPtr hWnd, uint uCmd);
@@ -408,16 +408,15 @@ public sealed class WallpaperForm : Form
             IntPtr progman = FindWindow("Progman", null);
             if (progman != IntPtr.Zero)
             {
-                // Spawn/activate WorkerW
-                SendMessageTimeout(progman, 0x052C, (IntPtr)0xD, (IntPtr)0x1, 0x0000, 1000, out _);
-
                 // Case 1: Windows 11 24H2+ (Build 26100/26300+) Raised Desktop —
                 // Progman hosts both SHELLDLL_DefView (icons) AND child WorkerW (DirectComposition static wallpaper).
-                // Parenting directly to Progman and placing right below SHELLDLL_DefView keeps EVR video
-                // behind desktop icons, in front of the static wallpaper, and immune to WorkerW destruction.
+                // Only send 0x052C if WorkerW doesn't exist yet (sending it repeatedly rebuilds Explorer's desktop tree!).
                 IntPtr progmanDefView = FindWindowEx(progman, IntPtr.Zero, "SHELLDLL_DefView", null);
                 if (progmanDefView != IntPtr.Zero)
                 {
+                    if (FindWindowEx(progman, IntPtr.Zero, "WorkerW", null) == IntPtr.Zero)
+                        SendMessageTimeout(progman, 0x052C, (IntPtr)0xD, (IntPtr)0x1, 0x0000, 1000, out _);
+
                     SetParent(Handle, progman);
                     _attachedToDesktop = true;
                     _attachedParent = progman;
@@ -429,6 +428,7 @@ public sealed class WallpaperForm : Form
 
                 // Case 2: Classic Windows 10 / Windows 11 23H2 —
                 // SHELLDLL_DefView lives inside a top-level WorkerW, and the wallpaper WorkerW is its sibling.
+                SendMessageTimeout(progman, 0x052C, (IntPtr)0xD, (IntPtr)0x1, 0x0000, 1000, out _);
                 SendMessageTimeout(progman, 0x052C, IntPtr.Zero, IntPtr.Zero, 0x0000, 1000, out _);
                 IntPtr workerW = IntPtr.Zero;
                 EnumWindows((topHandle, _) =>
@@ -843,10 +843,12 @@ public sealed class WallpaperForm : Form
         // Self-heal if Explorer restarted or rebuilt WorkerW/Progman while running
         if (!_syncingHomeWallpaper && IsHandleCreated)
         {
+            // IMPORTANT: Use GetAncestor(GA_PARENT=1), NEVER GetParent()!
+            // On WS_POPUP Forms, GetParent() returns the owner (IntPtr.Zero), which caused an infinite 1.2s re-attach flicker loop.
             bool parentLost = !_attachedToDesktop
                 || _attachedParent == IntPtr.Zero
                 || !IsWindow(_attachedParent)
-                || GetParent(Handle) != _attachedParent
+                || GetAncestor(Handle, 1 /* GA_PARENT */) != _attachedParent
                 || (_defViewSibling != IntPtr.Zero && !IsWindow(_defViewSibling));
 
             if (parentLost)

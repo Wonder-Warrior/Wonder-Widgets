@@ -200,19 +200,21 @@ public static class Win32
     {
         IntPtr progman = FindWindow("Progman", null);
         if (progman == IntPtr.Zero) return IntPtr.Zero;
-        SendMessageTimeout(progman, 0x052C, IntPtr.Zero, IntPtr.Zero, 0, 1000, out IntPtr workerw);
         IntPtr shellView = FindWindowEx(progman, IntPtr.Zero, "SHELLDLL_DefView", null);
+        if (shellView != IntPtr.Zero) return shellView;
+
+        EnumWindows((hwnd, _) =>
+        {
+            IntPtr sv = FindWindowEx(hwnd, IntPtr.Zero, "SHELLDLL_DefView", null);
+            if (sv != IntPtr.Zero) { shellView = sv; return false; }
+            return true;
+        }, IntPtr.Zero);
+        if (shellView != IntPtr.Zero) return shellView;
+
+        SendMessageTimeout(progman, 0x052C, IntPtr.Zero, IntPtr.Zero, 0, 1000, out IntPtr workerw);
+        shellView = FindWindowEx(progman, IntPtr.Zero, "SHELLDLL_DefView", null);
         if (shellView == IntPtr.Zero && workerw != IntPtr.Zero)
             shellView = FindWindowEx(workerw, IntPtr.Zero, "SHELLDLL_DefView", null);
-        if (shellView == IntPtr.Zero)
-        {
-            EnumWindows((hwnd, _) =>
-            {
-                IntPtr sv = FindWindowEx(hwnd, IntPtr.Zero, "SHELLDLL_DefView", null);
-                if (sv != IntPtr.Zero) { shellView = sv; return false; }
-                return true;
-            }, IntPtr.Zero);
-        }
         return shellView;
     }
 
