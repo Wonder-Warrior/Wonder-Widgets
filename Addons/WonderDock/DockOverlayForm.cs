@@ -75,11 +75,24 @@ internal sealed unsafe class DockOverlayForm : Form
     private RectangleF _pillBounds;
 
     private readonly Font _tooltipFont = new("Segoe UI Variable Text Semibold", 12.5f, FontStyle.Regular, GraphicsUnit.Pixel);
+    private readonly Font _playerTitleFont = new("Segoe UI Variable Text Semibold", 13.0f, FontStyle.Regular, GraphicsUnit.Pixel);
     private readonly Font _badgeFont = new("Segoe UI Variable Text Semibold", 10f, FontStyle.Bold, GraphicsUnit.Pixel);
     private readonly StringFormat _centerFmt = new() { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center, FormatFlags = StringFormatFlags.NoWrap };
+    private readonly StringFormat _leftEllipFmt = new() { Alignment = StringAlignment.Near, LineAlignment = StringAlignment.Center, FormatFlags = StringFormatFlags.NoWrap, Trimming = StringTrimming.EllipsisCharacter };
     private ImageAttributes? _iconAttr;
     private string _filterKey = "";
     private string _lastIdleRenderKey = "";
+
+    // Seelen UI Live Media Player Module state
+    private readonly DockMediaReader _mediaReader = new();
+    private DockMediaState _media = new();
+    private ulong _mediaThumbHash;
+    private Bitmap? _mediaCoverBmp;
+    private Bitmap? _mediaBackdropBmp;
+    private RectangleF _mediaPrevRect;
+    private RectangleF _mediaPlayRect;
+    private RectangleF _mediaNextRect;
+    private Point _lastLocalCursor = new(-9999, -9999);
 
     public DockOverlayForm(
         WonderDockConfig cfg,
@@ -101,6 +114,43 @@ internal sealed unsafe class DockOverlayForm : Form
 
         _idleTimer = new System.Windows.Forms.Timer { Interval = 160 };
         _idleTimer.Tick += OnIdleTick;
+
+        _mediaReader.StateUpdated += OnMediaStateUpdated;
+    }
+
+    private void OnMediaStateUpdated(DockMediaState st)
+    {
+        if (IsDisposed || !IsHandleCreated) return;
+        try
+        {
+            BeginInvoke(() =>
+            {
+                if (IsDisposed) return;
+                bool changed = st.HasSession != _media.HasSession ||
+                               st.IsPlaying != _media.IsPlaying ||
+                               !string.Equals(st.Title, _media.Title, StringComparison.Ordinal) ||
+                               st.ThumbnailHash != _mediaThumbHash;
+                _media = st;
+                if (st.ThumbnailHash != _mediaThumbHash)
+                {
+                    _mediaThumbHash = st.ThumbnailHash;
+                    _mediaCoverBmp?.Dispose(); _mediaCoverBmp = null;
+                    _mediaBackdropBmp?.Dispose(); _mediaBackdropBmp = null;
+                    if (st.ThumbnailBytes is { Length: > 64 })
+                    {
+                        var (cov, bg) = DockMediaReader.DecodeArtAndBackdrop(st.ThumbnailBytes);
+                        _mediaCoverBmp = cov;
+                        _mediaBackdropBmp = bg;
+                    }
+                }
+                if (changed)
+                {
+                    _lastIdleRenderKey = "";
+                    RenderAndCommit(forceFull: false);
+                }
+            });
+        }
+        catch { }
     }
 
     protected override CreateParams CreateParams
@@ -119,6 +169,7 @@ internal sealed unsafe class DockOverlayForm : Form
     {
         base.OnShown(e);
         _tracker.SetWindowsTaskbarHidden(_cfg.HideWindowsTaskbar);
+        _mediaReader.SetEnabled(_cfg.HasModule("player"));
         RebuildSurfaceBounds();
         ApplyWindowSnapshot(_tracker.SnapshotRunningWindows(Handle));
         _wantVisible = _cfg.HideMode != "Always";
@@ -136,11 +187,33 @@ internal sealed unsafe class DockOverlayForm : Form
         _filterKey = "";
         _lastIdleRenderKey = "";
         _tracker.SetWindowsTaskbarHidden(_cfg.HideWindowsTaskbar);
+        _mediaReader.SetEnabled(_cfg.HasModule("player"));
         RebuildSurfaceBounds();
         ApplyWindowSnapshot(_tracker.SnapshotRunningWindows(IsHandleCreated ? Handle : IntPtr.Zero));
         if (_cfg.HideMode == "Never") _wantVisible = true;
         RenderAndCommit(forceFull: true);
         WakeAnimator();
+    }
+
+    public void PreviewStartMenu()
+    {
+        if (IsDisposed || !IsHandleCreated) return;
+        int ax = Left + Width / 2;
+        int ay = _cfg.Position == "Top"
+            ? Top + (int)_pillBounds.Bottom + 8
+            : Top + (int)_pillBounds.Top;
+        if (_startMenu != null && !_startMenu.IsDisposed)
+        {
+            _startMenu.Close();
+        }
+        _menuOpen = true;
+        _startMenu = new DockStartMenuForm(_cfg, _tracker, new Point(ax, ay), _onPinApp, onClosed: () =>
+        {
+            _menuOpen = false;
+            _startMenu = null;
+            WakeAnimator();
+        });
+        _startMenu.Show();
     }
 
     private void StartVsyncLoop()
@@ -274,7 +347,7 @@ internal sealed unsafe class DockOverlayForm : Form
     {
         bool needWins = nowTick - _lastWindowPollTick >= 650;
         bool needOverlap = _cfg.HideMode == "OnOverlap" && nowTick - _lastOverlapPollTick >= 550;
-        bool needRecycle = _cfg.ShowRecycleBin && nowTick - _lastRecyclePollTick >= 4000;
+        bool needRecycle = _cfg.HasModule("recycle-bin") && nowTick - _lastRecyclePollTick >= 4000;
         if (!needWins && !needOverlap && !needRecycle) return;
         if (Interlocked.CompareExchange(ref _pollBusy, 1, 0) != 0) return;
 
@@ -343,154 +416,147 @@ internal sealed unsafe class DockOverlayForm : Form
             return created;
         }
 
-        if (_cfg.ShowStartButton)
+        var modules = (_cfg.DockModules != null && _cfg.DockModules.Count > 0)
+            ? _cfg.DockModules
+            : ["start", "search", "taskview", "divider", "pinned", "running", "divider", "player", "recycle-bin", "show-desktop"];
+
+        if (modules.Contains("pinned", StringComparer.OrdinalIgnoreCase))
         {
-            var start = ReuseOrCreate("__start__", DockEntryKind.StartButton);
-            start.DisplayName = "Start";
-            start.IsPinned = true;
-            start.IsRunning = false;
-            start.IsFocused = false;
-            start.WindowCount = 0;
-            nextItems.Add(start);
+            foreach (var pin in _cfg.PinnedApps)
+                if (!string.IsNullOrWhiteSpace(pin.ProcessName) && byProc.ContainsKey(pin.ProcessName))
+                    consumedProcs.Add(pin.ProcessName);
         }
 
-        if (_cfg.ShowSearchButton)
+        int sepIdx = 0;
+        foreach (string mod in modules)
         {
-            var search = ReuseOrCreate("__search__", DockEntryKind.SearchButton);
-            search.DisplayName = "Search";
-            search.IsPinned = true;
-            search.IsRunning = false;
-            search.IsFocused = false;
-            search.WindowCount = 0;
-            nextItems.Add(search);
+            switch (mod.ToLowerInvariant())
+            {
+                case "start":
+                {
+                    var start = ReuseOrCreate("__start__", DockEntryKind.StartButton);
+                    start.DisplayName = "Start"; start.IsPinned = true; start.IsRunning = false; start.IsFocused = false; start.WindowCount = 0;
+                    nextItems.Add(start);
+                    break;
+                }
+                case "search":
+                {
+                    var search = ReuseOrCreate("__search__", DockEntryKind.SearchButton);
+                    search.DisplayName = "Search"; search.IsPinned = true; search.IsRunning = false; search.IsFocused = false; search.WindowCount = 0;
+                    nextItems.Add(search);
+                    break;
+                }
+                case "taskview":
+                {
+                    var tv = ReuseOrCreate("__taskview__", DockEntryKind.TaskViewButton);
+                    tv.DisplayName = "Task View"; tv.IsPinned = true; tv.IsRunning = false; tv.IsFocused = false; tv.WindowCount = 0;
+                    nextItems.Add(tv);
+                    break;
+                }
+                case "divider":
+                {
+                    if (nextItems.Count > 0 && nextItems[^1].Kind != DockEntryKind.Separator)
+                        nextItems.Add(new DockItemModel { Key = $"__sep_{sepIdx++}__", Kind = DockEntryKind.Separator });
+                    break;
+                }
+                case "pinned":
+                {
+                    foreach (var pin in _cfg.PinnedApps)
+                    {
+                        string key = $"pin:{pin.TargetPath}|{pin.Name}";
+                        var item = ReuseOrCreate(key, DockEntryKind.PinnedApp);
+                        item.DisplayName = string.IsNullOrWhiteSpace(pin.Name) ? pin.ProcessName : pin.Name;
+                        item.ProcessName = pin.ProcessName;
+                        item.LaunchPath = pin.TargetPath;
+                        item.LaunchArgs = pin.Arguments;
+                        item.IconPath = string.IsNullOrWhiteSpace(pin.IconPath) ? pin.TargetPath : pin.IconPath;
+                        item.IsPinned = true;
+
+                        if (!string.IsNullOrWhiteSpace(pin.ProcessName) && byProc.TryGetValue(pin.ProcessName, out var matched))
+                        {
+                            item.IsRunning = true;
+                            item.IsFocused = matched.Any(x => x.IsFocused);
+                            item.WindowCount = matched.Count;
+                            foreach (var mw in matched) item.Windows.Add(mw.Hwnd);
+                            if (string.IsNullOrWhiteSpace(item.IconPath) && !string.IsNullOrWhiteSpace(matched[0].ExePath))
+                                item.IconPath = matched[0].ExePath;
+                        }
+                        else
+                        {
+                            item.IsRunning = false; item.IsFocused = false; item.WindowCount = 0;
+                        }
+                        nextItems.Add(item);
+                    }
+                    break;
+                }
+                case "running":
+                {
+                    _runningOrder.RemoveAll(p => !byProc.ContainsKey(p) || consumedProcs.Contains(p));
+                    foreach (var proc in byProc.Keys)
+                    {
+                        if (!consumedProcs.Contains(proc) && !_runningOrder.Contains(proc, StringComparer.OrdinalIgnoreCase))
+                            _runningOrder.Add(proc);
+                    }
+
+                    foreach (var proc in _runningOrder)
+                    {
+                        if (!byProc.TryGetValue(proc, out var wins) || wins.Count == 0) continue;
+                        string key = $"run:{proc}";
+                        var item = ReuseOrCreate(key, DockEntryKind.RunningApp);
+                        item.DisplayName = FormatFriendlyName(proc, wins[0].Title);
+                        item.ProcessName = proc;
+                        item.LaunchPath = wins[0].ExePath;
+                        item.LaunchArgs = "";
+                        item.IconPath = wins[0].ExePath;
+                        item.IsPinned = false;
+                        item.IsRunning = true;
+                        item.IsFocused = wins.Any(x => x.IsFocused);
+                        item.WindowCount = wins.Count;
+                        foreach (var mw in wins) item.Windows.Add(mw.Hwnd);
+                        nextItems.Add(item);
+                    }
+                    break;
+                }
+                case "player":
+                {
+                    var pl = ReuseOrCreate("__player__", DockEntryKind.MediaPlayer);
+                    pl.DisplayName = _media.HasSession ? _media.Title : "No Media Playing";
+                    pl.IsPinned = true; pl.IsRunning = false; pl.IsFocused = false; pl.WindowCount = 0;
+                    nextItems.Add(pl);
+                    break;
+                }
+                case "media-mini":
+                {
+                    var prev = ReuseOrCreate("__media_prev__", DockEntryKind.MediaPrev);
+                    prev.DisplayName = "Previous Track"; prev.IsPinned = true; prev.IsRunning = false; prev.IsFocused = false; prev.WindowCount = 0;
+                    var play = ReuseOrCreate("__media_play__", DockEntryKind.MediaPlayPause);
+                    play.DisplayName = "Play / Pause"; play.IsPinned = true; play.IsRunning = false; play.IsFocused = false; play.WindowCount = 0;
+                    var next = ReuseOrCreate("__media_next__", DockEntryKind.MediaNext);
+                    next.DisplayName = "Next Track"; next.IsPinned = true; next.IsRunning = false; next.IsFocused = false; next.WindowCount = 0;
+                    nextItems.Add(prev); nextItems.Add(play); nextItems.Add(next);
+                    break;
+                }
+                case "recycle-bin":
+                {
+                    var bin = ReuseOrCreate("__recycle_bin__", DockEntryKind.RecycleBin);
+                    bin.DisplayName = _recycleBinCount > 0 ? $"Recycle Bin ({_recycleBinCount})" : "Recycle Bin";
+                    bin.IsPinned = true; bin.IsRunning = false; bin.IsFocused = false;
+                    bin.WindowCount = (int)Math.Min(99, _recycleBinCount);
+                    nextItems.Add(bin);
+                    break;
+                }
+                case "show-desktop":
+                {
+                    var desk = ReuseOrCreate("__show_desktop__", DockEntryKind.ShowDesktop);
+                    desk.DisplayName = "Show Desktop"; desk.IsPinned = true; desk.IsRunning = false; desk.IsFocused = false; desk.WindowCount = 0;
+                    nextItems.Add(desk);
+                    break;
+                }
+            }
         }
 
-        if (_cfg.ShowTaskViewButton)
-        {
-            var tv = ReuseOrCreate("__taskview__", DockEntryKind.TaskViewButton);
-            tv.DisplayName = "Task View";
-            tv.IsPinned = true;
-            tv.IsRunning = false;
-            tv.IsFocused = false;
-            tv.WindowCount = 0;
-            nextItems.Add(tv);
-        }
-
-        if (nextItems.Count > 0 && (_cfg.PinnedApps.Count > 0 || _cfg.ShowRunningApps))
-            nextItems.Add(new DockItemModel { Key = "__sep_sys__", Kind = DockEntryKind.Separator });
-
-        foreach (var pin in _cfg.PinnedApps)
-        {
-            string key = $"pin:{pin.TargetPath}|{pin.Name}";
-            var item = ReuseOrCreate(key, DockEntryKind.PinnedApp);
-            item.DisplayName = string.IsNullOrWhiteSpace(pin.Name) ? pin.ProcessName : pin.Name;
-            item.ProcessName = pin.ProcessName;
-            item.LaunchPath = pin.TargetPath;
-            item.LaunchArgs = pin.Arguments;
-            item.IconPath = string.IsNullOrWhiteSpace(pin.IconPath) ? pin.TargetPath : pin.IconPath;
-            item.IsPinned = true;
-
-            if (!string.IsNullOrWhiteSpace(pin.ProcessName) && byProc.TryGetValue(pin.ProcessName, out var matched))
-            {
-                consumedProcs.Add(pin.ProcessName);
-                item.IsRunning = true;
-                item.IsFocused = matched.Any(x => x.IsFocused);
-                item.WindowCount = matched.Count;
-                foreach (var mw in matched) item.Windows.Add(mw.Hwnd);
-                if (string.IsNullOrWhiteSpace(item.IconPath) && !string.IsNullOrWhiteSpace(matched[0].ExePath))
-                    item.IconPath = matched[0].ExePath;
-            }
-            else
-            {
-                item.IsRunning = false;
-                item.IsFocused = false;
-                item.WindowCount = 0;
-            }
-            nextItems.Add(item);
-        }
-
-        if (_cfg.ShowRunningApps)
-        {
-            // Preserve stable left-to-right insertion order so focusing an app never swaps dock slots
-            _runningOrder.RemoveAll(p => !byProc.ContainsKey(p) || consumedProcs.Contains(p));
-            foreach (var proc in byProc.Keys)
-            {
-                if (!consumedProcs.Contains(proc) && !_runningOrder.Contains(proc, StringComparer.OrdinalIgnoreCase))
-                    _runningOrder.Add(proc);
-            }
-
-            var tempApps = new List<DockItemModel>(_runningOrder.Count);
-            foreach (var proc in _runningOrder)
-            {
-                if (!byProc.TryGetValue(proc, out var wins) || wins.Count == 0) continue;
-                string key = $"run:{proc}";
-                var item = ReuseOrCreate(key, DockEntryKind.RunningApp);
-                item.DisplayName = FormatFriendlyName(proc, wins[0].Title);
-                item.ProcessName = proc;
-                item.LaunchPath = wins[0].ExePath;
-                item.LaunchArgs = "";
-                item.IconPath = wins[0].ExePath;
-                item.IsPinned = false;
-                item.IsRunning = true;
-                item.IsFocused = wins.Any(x => x.IsFocused);
-                item.WindowCount = wins.Count;
-                foreach (var mw in wins) item.Windows.Add(mw.Hwnd);
-                tempApps.Add(item);
-            }
-
-            if (tempApps.Count > 0)
-            {
-                if (_cfg.SeparateRunningApps && nextItems.Count > 0 && nextItems[^1].Kind != DockEntryKind.Separator)
-                    nextItems.Add(new DockItemModel { Key = "__sep__", Kind = DockEntryKind.Separator });
-                nextItems.AddRange(tempApps);
-            }
-        }
-
-        // Seelen UI Weg right-side utility modules: Media Controls, Recycle Bin, Show Desktop
-        if (_cfg.ShowMediaModule)
-        {
-            if (nextItems.Count > 0 && nextItems[^1].Kind != DockEntryKind.Separator)
-                nextItems.Add(new DockItemModel { Key = "__sep_media__", Kind = DockEntryKind.Separator });
-
-            var prev = ReuseOrCreate("__media_prev__", DockEntryKind.MediaPrev);
-            prev.DisplayName = "Previous Track"; prev.IsPinned = true; prev.IsRunning = false; prev.IsFocused = false; prev.WindowCount = 0;
-            var play = ReuseOrCreate("__media_play__", DockEntryKind.MediaPlayPause);
-            play.DisplayName = "Play / Pause"; play.IsPinned = true; play.IsRunning = false; play.IsFocused = false; play.WindowCount = 0;
-            var next = ReuseOrCreate("__media_next__", DockEntryKind.MediaNext);
-            next.DisplayName = "Next Track"; next.IsPinned = true; next.IsRunning = false; next.IsFocused = false; next.WindowCount = 0;
-
-            nextItems.Add(prev);
-            nextItems.Add(play);
-            nextItems.Add(next);
-        }
-
-        if (_cfg.ShowRecycleBin || _cfg.ShowDesktopButton)
-        {
-            if (nextItems.Count > 0 && nextItems[^1].Kind != DockEntryKind.Separator)
-                nextItems.Add(new DockItemModel { Key = "__sep_util__", Kind = DockEntryKind.Separator });
-
-            if (_cfg.ShowRecycleBin)
-            {
-                var bin = ReuseOrCreate("__recycle_bin__", DockEntryKind.RecycleBin);
-                bin.DisplayName = _recycleBinCount > 0 ? $"Recycle Bin ({_recycleBinCount})" : "Recycle Bin";
-                bin.IsPinned = true;
-                bin.IsRunning = false;
-                bin.IsFocused = false;
-                bin.WindowCount = (int)Math.Min(99, _recycleBinCount);
-                nextItems.Add(bin);
-            }
-
-            if (_cfg.ShowDesktopButton)
-            {
-                var desk = ReuseOrCreate("__show_desktop__", DockEntryKind.ShowDesktop);
-                desk.DisplayName = "Show Desktop";
-                desk.IsPinned = true;
-                desk.IsRunning = false;
-                desk.IsFocused = false;
-                desk.WindowCount = 0;
-                nextItems.Add(desk);
-            }
-        }
+        while (nextItems.Count > 0 && nextItems[^1].Kind == DockEntryKind.Separator)
+            nextItems.RemoveAt(nextItems.Count - 1);
 
         _items.Clear();
         _items.AddRange(nextItems);
@@ -536,6 +602,7 @@ internal sealed unsafe class DockOverlayForm : Form
 
         Point cursorScreen = Cursor.Position;
         Point local = new(cursorScreen.X - Left, cursorScreen.Y - Top);
+        _lastLocalCursor = local;
         bool inEdge = GetEdgeTriggerRect().Contains(cursorScreen);
         bool overDockNow = _revealProgress > 0.25f && GetHoverZone().Contains(local);
         bool overPreview = _previewPopup is { IsCursorInside: true };
@@ -617,6 +684,7 @@ internal sealed unsafe class DockOverlayForm : Form
 
         Point cursorScreen = Cursor.Position;
         Point local = new(cursorScreen.X - Left, cursorScreen.Y - Top);
+        _lastLocalCursor = local;
 
         bool inEdge = GetEdgeTriggerRect().Contains(cursorScreen);
         bool overDockNow = _revealProgress > 0.25f && GetHoverZone().Contains(local);
@@ -730,6 +798,19 @@ internal sealed unsafe class DockOverlayForm : Form
             var item = _items[i];
             if (item.Kind == DockEntryKind.Separator) continue;
 
+            if (item.Kind == DockEntryKind.MediaPlayer)
+            {
+                float playerSpan = IsVertical ? baseSz : Math.Clamp(baseSz * 4.4f, 185f, 232f);
+                item.CurrentSize = playerSpan;
+                item.SizeVel = 0f;
+                item.CurrentLift = 0f;
+                item.LiftVel = 0f;
+                float gT = (i == newHovered) ? 1f : 0f;
+                item.HoverGlow += (gT - item.HoverGlow) * glowSmooth;
+                if (MathF.Abs(gT - item.HoverGlow) > 0.01f) anyMoving = true;
+                continue;
+            }
+
             float wave = 0f;
             if (hoveredLogical >= 0)
             {
@@ -780,8 +861,9 @@ internal sealed unsafe class DockOverlayForm : Form
 
         _hoveredIndex = newHovered;
 
-        // Floating text tooltip for non-running items / Seelen Weg utility modules
+        // Floating text tooltip for non-running items / Seelen Weg utility modules (player card already displays title)
         bool showTextTip = _cfg.ShowTooltips && hovering && !_menuOpen && newHovered >= 0 && newHovered < _items.Count &&
+                           _items[newHovered].Kind != DockEntryKind.MediaPlayer &&
                            !(_items[newHovered].IsRunning && _items[newHovered].Windows.Count > 0);
         float tipTarget = showTextTip ? 1f : 0f;
         if (showTextTip)
@@ -1106,6 +1188,19 @@ internal sealed unsafe class DockOverlayForm : Form
             }
 
             float sz = MathF.Round(item.CurrentSize);
+            if (item.Kind == DockEntryKind.MediaPlayer)
+            {
+                float cardW = IsVertical ? baseSz : sz;
+                float cardH = baseSz + 4f;
+                float cardX = !IsVertical ? MathF.Round(cursor) : MathF.Round(pillX + (pillW - cardW) * 0.5f);
+                float cardY = !IsVertical ? MathF.Round(pillY + (pillH - cardH) * 0.5f) : MathF.Round(cursor);
+                var cardR = new RectangleF(cardX, cardY, cardW, cardH);
+                item.LastHitRect = cardR;
+                DrawMediaPlayerPill(g, cardR, accentCol, easedReveal);
+                cursor += item.CurrentSize + spacing;
+                continue;
+            }
+
             float bounceOffset = 0f;
             if (item.BouncePhase > 0f && _cfg.EnableLaunchBounce)
             {
@@ -1257,6 +1352,107 @@ internal sealed unsafe class DockOverlayForm : Form
         // 4. Floating Hover Tooltip Pill
         if (_cfg.ShowTooltips && _tooltipAlpha > 0.015f && !string.IsNullOrWhiteSpace(_tooltipText))
             DrawFloatingTooltip(g, _tooltipText, _tooltipX, _tooltipY, _tooltipAlpha, accentCol);
+    }
+
+    private void DrawMediaPlayerPill(Graphics g, RectangleF r, Color accent, float ease)
+    {
+        float rad = MathF.Min(Math.Clamp(_cfg.CornerRadius, 4, 24), r.Height * 0.5f);
+        using var cardPath = WonderTheme.RoundRect(r, rad);
+
+        // 1. Base dark surface + soft ambient blurred album art backdrop (matches Seelen UI Weg Media Player)
+        using (var baseBr = new SolidBrush(Color.FromArgb((int)(228 * ease), 20, 22, 20)))
+            g.FillPath(baseBr, cardPath);
+
+        float artW = MathF.Min(r.Height * 1.15f, r.Width * 0.34f);
+        var artR = new RectangleF(r.X, r.Y, artW, r.Height);
+        var infoR = new RectangleF(r.X + artW, r.Y, r.Width - artW, r.Height);
+
+        g.SetClip(cardPath);
+        if (_mediaBackdropBmp != null)
+        {
+            g.DrawImage(_mediaBackdropBmp, infoR);
+            using var scrim = new SolidBrush(Color.FromArgb((int)(85 * ease), 14, 16, 15));
+            g.FillRectangle(scrim, infoR);
+        }
+
+        if (_mediaCoverBmp != null)
+        {
+            g.DrawImage(_mediaCoverBmp, artR);
+        }
+        else
+        {
+            using var artBg = new SolidBrush(Color.FromArgb((int)(200 * ease), 30, 34, 32));
+            g.FillRectangle(artBg, artR);
+            using var noteBr = new SolidBrush(Color.FromArgb((int)(180 * ease), accent));
+            g.DrawString("♫", _playerTitleFont, noteBr, artR, _centerFmt);
+        }
+        g.ResetClip();
+
+        using (var bd = new Pen(Color.FromArgb((int)(46 * ease), 255, 255, 255), 1f))
+            g.DrawPath(bd, cardPath);
+
+        if (IsVertical)
+        {
+            _mediaPrevRect = RectangleF.Empty;
+            _mediaPlayRect = r;
+            _mediaNextRect = RectangleF.Empty;
+            return;
+        }
+
+        string title = _media.HasSession && !string.IsNullOrWhiteSpace(_media.Title) ? _media.Title : "No Media";
+        var titleR = new RectangleF(infoR.X + 8f, infoR.Y + 3f, infoR.Width - 14f, infoR.Height * 0.48f);
+        using (var tb = new SolidBrush(Color.FromArgb((int)(250 * ease), 248, 250, 248)))
+            g.DrawString(title, _playerTitleFont, tb, titleR, _leftEllipFmt);
+
+        float btnY = infoR.Y + infoR.Height * 0.50f;
+        float btnH = infoR.Height * 0.46f;
+        float btnW = 24f;
+        float gap = 10f;
+        float totalCtrlW = btnW * 3f + gap * 2f;
+        float startX = infoR.X + (infoR.Width - totalCtrlW) * 0.5f;
+
+        _mediaPrevRect = new RectangleF(startX, btnY, btnW, btnH);
+        _mediaPlayRect = new RectangleF(startX + btnW + gap, btnY, btnW, btnH);
+        _mediaNextRect = new RectangleF(startX + (btnW + gap) * 2f, btnY, btnW, btnH);
+
+        DrawPlayerCtrlGlyph(g, _mediaPrevRect, "prev", _mediaPrevRect.Contains(_lastLocalCursor), accent, ease);
+        DrawPlayerCtrlGlyph(g, _mediaPlayRect, _media.IsPlaying ? "pause" : "play", _mediaPlayRect.Contains(_lastLocalCursor), accent, ease);
+        DrawPlayerCtrlGlyph(g, _mediaNextRect, "next", _mediaNextRect.Contains(_lastLocalCursor), accent, ease);
+    }
+
+    private static void DrawPlayerCtrlGlyph(Graphics g, RectangleF r, string kind, bool hovered, Color accent, float ease)
+    {
+        if (hovered)
+        {
+            using var hp = WonderTheme.RoundRect(r, 4f);
+            using var hb = new SolidBrush(Color.FromArgb((int)(42 * ease), 255, 255, 255));
+            g.FillPath(hb, hp);
+        }
+        Color col = hovered ? Color.FromArgb((int)(255 * ease), 255, 255, 255) : Color.FromArgb((int)(210 * ease), 232, 236, 232);
+        using var br = new SolidBrush(col);
+        float cx = r.X + r.Width * 0.5f;
+        float cy = r.Y + r.Height * 0.5f;
+        float s = 5.2f;
+
+        if (kind == "play")
+        {
+            g.FillPolygon(br, [new PointF(cx - s * 0.65f, cy - s), new PointF(cx + s * 0.95f, cy), new PointF(cx - s * 0.65f, cy + s)]);
+        }
+        else if (kind == "pause")
+        {
+            g.FillRectangle(br, cx - s * 0.72f, cy - s * 0.9f, 2.6f, s * 1.8f);
+            g.FillRectangle(br, cx + s * 0.22f, cy - s * 0.9f, 2.6f, s * 1.8f);
+        }
+        else if (kind == "prev")
+        {
+            g.FillRectangle(br, cx - s * 0.95f, cy - s * 0.8f, 1.8f, s * 1.6f);
+            g.FillPolygon(br, [new PointF(cx + s * 0.85f, cy - s * 0.8f), new PointF(cx - s * 0.45f, cy), new PointF(cx + s * 0.85f, cy + s * 0.8f)]);
+        }
+        else
+        {
+            g.FillPolygon(br, [new PointF(cx - s * 0.85f, cy - s * 0.8f), new PointF(cx + s * 0.45f, cy), new PointF(cx - s * 0.85f, cy + s * 0.8f)]);
+            g.FillRectangle(br, cx + s * 0.62f, cy - s * 0.8f, 1.8f, s * 1.6f);
+        }
     }
 
     private static void DrawStartButtonIcon(Graphics g, RectangleF r, Color accent, float hover)
@@ -1579,6 +1775,11 @@ internal sealed unsafe class DockOverlayForm : Form
             case DockEntryKind.TaskViewButton:
                 DockWindowTracker.ToggleTaskView();
                 return;
+            case DockEntryKind.MediaPlayer:
+                if (_mediaPrevRect.Contains(e.Location)) _mediaReader.SendCommand("prev");
+                else if (_mediaNextRect.Contains(e.Location)) _mediaReader.SendCommand("next");
+                else _mediaReader.SendCommand("playpause");
+                return;
             case DockEntryKind.MediaPrev:
                 DockWindowTracker.SendMediaKey(0xB1 /* VK_MEDIA_PREV_TRACK */);
                 return;
@@ -1678,6 +1879,15 @@ internal sealed unsafe class DockOverlayForm : Form
                     }, IsDanger: true));
                 }
             }
+            entries.Add(new WonderMenuEntry("", IsSeparator: true));
+        }
+        else if (item?.Kind == DockEntryKind.MediaPlayer)
+        {
+            entries.Add(new WonderMenuEntry(_media.HasSession ? _media.Title : "Media Player", IsHeader: true));
+            entries.Add(new WonderMenuEntry("", IsSeparator: true));
+            entries.Add(new WonderMenuEntry(_media.IsPlaying ? "Pause" : "Play", () => _mediaReader.SendCommand("playpause")));
+            entries.Add(new WonderMenuEntry("Previous Track", () => _mediaReader.SendCommand("prev")));
+            entries.Add(new WonderMenuEntry("Next Track", () => _mediaReader.SendCommand("next")));
             entries.Add(new WonderMenuEntry("", IsSeparator: true));
         }
         else if (item?.Kind == DockEntryKind.RecycleBin)
@@ -1783,9 +1993,14 @@ internal sealed unsafe class DockOverlayForm : Form
             try { _previewPopup?.HidePreview(); } catch { }
             _previewPopup?.Dispose();
             _tooltipFont.Dispose();
+            _playerTitleFont.Dispose();
             _badgeFont.Dispose();
             _centerFmt.Dispose();
+            _leftEllipFmt.Dispose();
             _iconAttr?.Dispose();
+            _mediaReader.Dispose();
+            _mediaCoverBmp?.Dispose();
+            _mediaBackdropBmp?.Dispose();
             DisposeSurface();
         }
         base.Dispose(disposing);

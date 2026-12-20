@@ -36,11 +36,17 @@ public sealed class WonderDockConfig
     public int EdgeMargin { get; set; } = 8;               // 0..32 px
     public int CornerRadius { get; set; } = 12;            // 0..36 px
 
-    // Seelen UI Weg Dock Modules & Features
+    // Seelen UI Weg Dock Modules (ordered module manager list)
+    public List<string> DockModules { get; set; } =
+    [
+        "start", "search", "taskview", "divider", "pinned", "running", "divider", "player", "recycle-bin", "show-desktop"
+    ];
+
+    // Legacy flags retained for backward-compatible JSON loading & behavior options
     public bool ShowStartButton { get; set; } = true;
     public bool ShowSearchButton { get; set; } = true;
     public bool ShowTaskViewButton { get; set; } = true;
-    public bool ShowMediaModule { get; set; } = true;
+    public bool ShowMediaModule { get; set; } = false;
     public bool ShowRecycleBin { get; set; } = true;
     public bool ShowDesktopButton { get; set; } = true;
     public bool ShowEndTask { get; set; } = true;
@@ -51,6 +57,9 @@ public sealed class WonderDockConfig
     public bool ShowInstanceCounter { get; set; } = true;
     public bool SeparateRunningApps { get; set; } = true;
     public bool MiddleClickNewInstance { get; set; } = true;
+
+    public bool HasModule(string id) =>
+        DockModules != null && DockModules.Contains(id, StringComparer.OrdinalIgnoreCase);
 
     // Appearance & Icon Filter (Seelen UI / 2-color gradient background)
     public string BgColor { get; set; } = "131513";
@@ -84,6 +93,26 @@ public sealed class WonderDockConfig
         JsonSerializer.Deserialize<WonderDockConfig>(JsonSerializer.Serialize(this))!;
 }
 
+internal static class DockModuleCatalog
+{
+    public static readonly (string Id, string Label)[] All =
+    [
+        ("start",        "Start Menu"),
+        ("search",       "Search"),
+        ("taskview",     "Task View"),
+        ("pinned",       "Pinned Apps"),
+        ("running",      "Running Apps"),
+        ("player",       "Media Player (Now Playing)"),
+        ("media-mini",   "Media Buttons (Mini)"),
+        ("recycle-bin",  "Recycle Bin"),
+        ("show-desktop", "Show Desktop"),
+        ("divider",      "Separator (|)")
+    ];
+
+    public static string GetLabel(string id) =>
+        All.FirstOrDefault(x => x.Id.Equals(id, StringComparison.OrdinalIgnoreCase)).Label ?? id;
+}
+
 internal enum DockEntryKind
 {
     StartButton,
@@ -92,6 +121,7 @@ internal enum DockEntryKind
     Separator,
     PinnedApp,
     RunningApp,
+    MediaPlayer,
     MediaPrev,
     MediaPlayPause,
     MediaNext,

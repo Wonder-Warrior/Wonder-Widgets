@@ -312,7 +312,6 @@ public sealed class WonderSpotifyAddon : IWidgetAddon
     private WonderPixelInput? _posXInput, _posYInput;
     private Action<MediaSnapshot>? _nowPlayingUiCallback;
     private readonly EqualizerController _eq = new();
-    private string _activeSection = "Music Player";
 
     public void Initialize(IWidgetHost host)
     {
@@ -2292,29 +2291,9 @@ public sealed class WonderSpotifyAddon : IWidgetAddon
             LoadSharedFonts();
             string[] fonts = GetAvailableFonts();
 
-            var appearance = new List<SettingItem>
-            {
-                new SegmentedItem("Workspace", ["Music Player", "Audio Equalizer"], _activeSection,
-                    v => _activeSection = v, SettingSpan.Full, RebuildOnChange: true)
-            };
+            var appearance = new List<SettingItem>();
             var behavior = new List<SettingItem>();
             var dataSource = new List<SettingItem>();
-
-            if (_activeSection == "Audio Equalizer")
-            {
-                _eq.AppendSchemaItems(appearance, behavior, dataSource);
-                return new WidgetSettingsSchema
-                {
-                    Title = Name,
-                    Version = Version,
-                    Description = Description,
-                    OnResetDefaults = () => _eq.ResetDefaults(),
-                    BindRebuild = r => triggerRebuild = r,
-                    Appearance = appearance,
-                    Behavior = behavior,
-                    DataSource = dataSource
-                };
-            }
 
             // Music Player Appearance
             bool hasArt = _cfg.ArtPosition != "None";
@@ -2710,12 +2689,15 @@ public sealed class WonderSpotifyAddon : IWidgetAddon
             dataSource.Add(new SegmentedItem("Media Source", ["All Players", "Spotify Priority", "Spotify Only"], _cfg.SourceMode,
                 v => { _cfg.SourceMode = v; _reader?.SetSourceMode(v); SaveConfig(); }, SettingSpan.Full));
 
+            // Unified Audio Equalizer settings directly in the same view (no separate tab)
+            _eq.AppendSchemaItems(appearance, behavior, dataSource);
+
             return new WidgetSettingsSchema
             {
                 Title = Name,
                 Version = Version,
                 Description = Description,
-                OnResetDefaults = ResetDefaults,
+                OnResetDefaults = () => { ResetDefaults(); _eq.ResetDefaults(); },
                 BindRebuild = r => triggerRebuild = r,
                 Appearance = appearance,
                 Behavior = behavior,

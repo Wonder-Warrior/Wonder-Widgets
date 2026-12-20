@@ -120,7 +120,7 @@ public sealed class WonderDockAddon : IWidgetAddon
     {
         var presetNames = DockPresets.All.Keys.ToArray();
         string curPre = presetNames.Contains(_cfg.PresetName, StringComparer.OrdinalIgnoreCase) ? _cfg.PresetName : presetNames[0];
-        string startMode = !_cfg.ShowStartButton ? "Off" : (_cfg.UseCustomStartMenu ? "Custom" : "Windows");
+        string startMode = _cfg.UseCustomStartMenu ? "Custom" : "Windows";
 
         var appearance = new List<SettingItem>
         {
@@ -190,65 +190,152 @@ public sealed class WonderDockAddon : IWidgetAddon
             [
                 new SegmentedItem("Screen Edge", ["Bottom", "Top", "Left", "Right"], _cfg.Position,
                     v => { _cfg.Position = v; SaveAndApply(); }, Span: SettingSpan.Half),
-                new SegmentedItem("Start Menu", ["Off", "Windows", "Custom"], startMode,
-                    v =>
-                    {
-                        _cfg.ShowStartButton = v != "Off";
-                        _cfg.UseCustomStartMenu = v == "Custom";
-                        SaveAndApply();
-                    }, Span: SettingSpan.Half, RebuildOnChange: true),
-                ..(_cfg.ShowStartButton && _cfg.UseCustomStartMenu ? (SettingItem[])
-                [
-                    new SegmentedItem("Start Alignment", ["Center", "Above Start", "Left"], _cfg.StartMenuAlignment,
-                        v => { _cfg.StartMenuAlignment = v; SaveAndApply(); }, Span: SettingSpan.Half),
-                    new SegmentedItem("Start Default Tab", ["Pinned", "All"], _cfg.StartMenuDefaultTab,
-                        v => { _cfg.StartMenuDefaultTab = v; SaveAndApply(); }, Span: SettingSpan.Half),
-                    new StepperItem("Start Width", 440, 760, _cfg.StartMenuWidth, 20, " px",
-                        v => { _cfg.StartMenuWidth = v; SaveAndApply(); }, Span: SettingSpan.Third),
-                    new StepperItem("Start Height", 420, 720, _cfg.StartMenuHeight, 20, " px",
-                        v => { _cfg.StartMenuHeight = v; SaveAndApply(); }, Span: SettingSpan.Third),
-                    new StepperItem("Grid Columns", 4, 7, _cfg.StartMenuColumns, 1, "",
-                        v => { _cfg.StartMenuColumns = v; SaveAndApply(); }, Span: SettingSpan.Third),
-                    new SliderItem("Start Opacity", 160, 255, _cfg.StartMenuOpacity, "", 0,
-                        v => _cfg.StartMenuOpacity = (int)v, _ => SaveAndApply(), Span: SettingSpan.Third),
-                    new StepperItem("Start Radius", 4, 24, _cfg.StartMenuCornerRadius, 2, " px",
-                        v => { _cfg.StartMenuCornerRadius = v; SaveAndApply(); }, Span: SettingSpan.Third),
-                    new ColorItem("Start Bg Color", string.IsNullOrWhiteSpace(_cfg.StartMenuBgColor) ? _cfg.BgColor : _cfg.StartMenuBgColor,
-                        h => { _cfg.StartMenuBgColor = h; SaveAndApply(); }, Span: SettingSpan.Third),
-                    new ToggleItem("Start Search Bar", _cfg.StartMenuShowSearch,
-                        v => { _cfg.StartMenuShowSearch = v; SaveAndApply(); }, Span: SettingSpan.Half),
-                    new ToggleItem("Start User & Power Bar", _cfg.StartMenuShowFooter,
-                        v => { _cfg.StartMenuShowFooter = v; SaveAndApply(); }, Span: SettingSpan.Half)
-                ] : []),
                 new SegmentedItem("Auto-Hide", ["Never", "OnOverlap", "Always"], _cfg.HideMode,
-                    v => { _cfg.HideMode = v; SaveAndApply(); }, Span: SettingSpan.Full),
+                    v => { _cfg.HideMode = v; SaveAndApply(); }, Span: SettingSpan.Half),
                 new SliderItem("Reveal Delay", 0, 500, _cfg.DelayToShowMs, " ms", 0,
                     v => _cfg.DelayToShowMs = (int)v, _ => SaveAndApply(), Span: SettingSpan.Half),
                 new SliderItem("Hide Delay", 150, 2500, _cfg.DelayToHideMs, " ms", 0,
                     v => _cfg.DelayToHideMs = (int)v, _ => SaveAndApply(), Span: SettingSpan.Half),
                 new ToggleItem("Remove Windows Taskbar", _cfg.HideWindowsTaskbar,
                     v => { _cfg.HideWindowsTaskbar = v; SaveAndApply(); }, Span: SettingSpan.Half),
-                new ToggleItem("Show Running Apps", _cfg.ShowRunningApps,
-                    v => { _cfg.ShowRunningApps = v; SaveAndApply(); }, Span: SettingSpan.Half),
-                new ToggleItem("Search Module", _cfg.ShowSearchButton,
-                    v => { _cfg.ShowSearchButton = v; SaveAndApply(); }, Span: SettingSpan.Third),
-                new ToggleItem("Task View", _cfg.ShowTaskViewButton,
-                    v => { _cfg.ShowTaskViewButton = v; SaveAndApply(); }, Span: SettingSpan.Third),
-                new ToggleItem("Media Controls", _cfg.ShowMediaModule,
-                    v => { _cfg.ShowMediaModule = v; SaveAndApply(); }, Span: SettingSpan.Third),
-                new ToggleItem("Recycle Bin", _cfg.ShowRecycleBin,
-                    v => { _cfg.ShowRecycleBin = v; SaveAndApply(); }, Span: SettingSpan.Third),
-                new ToggleItem("Show Desktop", _cfg.ShowDesktopButton,
-                    v => { _cfg.ShowDesktopButton = v; SaveAndApply(); }, Span: SettingSpan.Third),
-                new ToggleItem("End Task Menu", _cfg.ShowEndTask,
-                    v => { _cfg.ShowEndTask = v; SaveAndApply(); }, Span: SettingSpan.Third)
+                new ToggleItem("End Task in Right-Click", _cfg.ShowEndTask,
+                    v => { _cfg.ShowEndTask = v; SaveAndApply(); }, Span: SettingSpan.Half),
+
+                // Start Menu Customization (always visible directly in Dashboard!)
+                new SegmentedItem("Start Menu Engine", ["Custom", "Windows"], startMode,
+                    v => { _cfg.UseCustomStartMenu = v == "Custom"; SaveAndApply(); }, Span: SettingSpan.Half),
+                new ActionRowItem("Start Menu Live Preview",
+                [
+                    new SettingAction("Preview Start Menu", () => _overlay?.PreviewStartMenu(), Primary: true)
+                ]),
+                new SegmentedItem("Start Alignment", ["Center", "Above Start", "Left"], _cfg.StartMenuAlignment,
+                    v => { _cfg.StartMenuAlignment = v; SaveAndApply(); }, Span: SettingSpan.Half),
+                new SegmentedItem("Start Default Tab", ["Pinned", "All"], _cfg.StartMenuDefaultTab,
+                    v => { _cfg.StartMenuDefaultTab = v; SaveAndApply(); }, Span: SettingSpan.Half),
+                new StepperItem("Start Width", 440, 760, _cfg.StartMenuWidth, 20, " px",
+                    v => { _cfg.StartMenuWidth = v; SaveAndApply(); }, Span: SettingSpan.Third),
+                new StepperItem("Start Height", 420, 720, _cfg.StartMenuHeight, 20, " px",
+                    v => { _cfg.StartMenuHeight = v; SaveAndApply(); }, Span: SettingSpan.Third),
+                new StepperItem("Start Grid Columns", 4, 7, _cfg.StartMenuColumns, 1, "",
+                    v => { _cfg.StartMenuColumns = v; SaveAndApply(); }, Span: SettingSpan.Third),
+                new SliderItem("Start Opacity", 160, 255, _cfg.StartMenuOpacity, "", 0,
+                    v => _cfg.StartMenuOpacity = (int)v, _ => SaveAndApply(), Span: SettingSpan.Third),
+                new StepperItem("Start Radius", 4, 24, _cfg.StartMenuCornerRadius, 2, " px",
+                    v => { _cfg.StartMenuCornerRadius = v; SaveAndApply(); }, Span: SettingSpan.Third),
+                new ColorItem("Start Bg Color", string.IsNullOrWhiteSpace(_cfg.StartMenuBgColor) ? _cfg.BgColor : _cfg.StartMenuBgColor,
+                    h => { _cfg.StartMenuBgColor = h; SaveAndApply(); }, Span: SettingSpan.Third),
+                new ToggleItem("Start Search Bar", _cfg.StartMenuShowSearch,
+                    v => { _cfg.StartMenuShowSearch = v; SaveAndApply(); }, Span: SettingSpan.Half),
+                new ToggleItem("Start User & Power Bar", _cfg.StartMenuShowFooter,
+                    v => { _cfg.StartMenuShowFooter = v; SaveAndApply(); }, Span: SettingSpan.Half)
             ],
 
             DataSource =
             [
+                new CustomSlotItem("Dock Module Manager (Add / Remove / Reorder)", BuildModuleManagerPanel),
                 new CustomSlotItem("Pinned Applications", BuildPinnedAppsPanel)
             ]
         };
+    }
+
+    private Control BuildModuleManagerPanel(int w)
+    {
+        var host = new Panel { Size = new Size(w, 100), BackColor = Color.Transparent };
+
+        void RebuildModules()
+        {
+            host.SuspendLayout();
+            foreach (Control c in host.Controls) c.Dispose();
+            host.Controls.Clear();
+
+            _cfg.DockModules ??= ["start", "search", "taskview", "divider", "pinned", "running", "divider", "player", "recycle-bin", "show-desktop"];
+
+            int my = 0;
+            string[] addOptions = DockModuleCatalog.All.Select(x => x.Label).ToArray();
+            string selected = addOptions[0];
+            var ddAdd = new WonderDropdown(addOptions, selected, Math.Max(150, w - 104), 32) { Location = new Point(0, my) };
+            ddAdd.SelectionChanged += v => selected = v;
+
+            var btnAdd = new WonderButton("+ Add", 96, 32, primary: true) { Location = new Point(w - 96, my) };
+            btnAdd.Click += (_, _) =>
+            {
+                string id = DockModuleCatalog.All.FirstOrDefault(x => x.Label == selected).Id ?? "divider";
+                if (id != "divider")
+                    _cfg.DockModules.RemoveAll(x => x.Equals(id, StringComparison.OrdinalIgnoreCase));
+                _cfg.DockModules.Add(id);
+                SaveAndApply();
+                RebuildModules();
+            };
+            host.Controls.AddRange([ddAdd, btnAdd]);
+            my += 40;
+
+            for (int idx = 0; idx < _cfg.DockModules.Count; idx++)
+            {
+                int i = idx;
+                string id = _cfg.DockModules[i];
+                var row = new Panel { Location = new Point(0, my), Size = new Size(w, 34), BackColor = WonderTheme.Surface2 };
+                row.Paint += (_, e) =>
+                {
+                    using var p = new Pen(WonderTheme.BorderDefaultOpaque, 1f);
+                    e.Graphics.DrawRectangle(p, 0, 0, row.Width - 1, row.Height - 1);
+                };
+
+                var lbl = new Label
+                {
+                    Text = $"{i + 1:D2}  {DockModuleCatalog.GetLabel(id)}",
+                    Location = new Point(10, 8),
+                    Size = new Size(Math.Max(80, w - 118), 18),
+                    ForeColor = id == "divider" ? WonderTheme.TextMuted : WonderTheme.TextPrimary,
+                    BackColor = Color.Transparent,
+                    Font = WonderTheme.FontSmall
+                };
+
+                var bUp = new WonderButton("↑", 28, 24) { Location = new Point(w - 96, 5) };
+                bUp.Click += (_, _) =>
+                {
+                    if (i <= 0) return;
+                    (_cfg.DockModules[i - 1], _cfg.DockModules[i]) = (_cfg.DockModules[i], _cfg.DockModules[i - 1]);
+                    SaveAndApply();
+                    RebuildModules();
+                };
+
+                var bDn = new WonderButton("↓", 28, 24) { Location = new Point(w - 64, 5) };
+                bDn.Click += (_, _) =>
+                {
+                    if (i >= _cfg.DockModules.Count - 1) return;
+                    (_cfg.DockModules[i + 1], _cfg.DockModules[i]) = (_cfg.DockModules[i], _cfg.DockModules[i + 1]);
+                    SaveAndApply();
+                    RebuildModules();
+                };
+
+                var bDel = new WonderButton("×", 28, 24, danger: true) { Location = new Point(w - 32, 5) };
+                bDel.Click += (_, _) =>
+                {
+                    _cfg.DockModules.RemoveAt(i);
+                    SaveAndApply();
+                    RebuildModules();
+                };
+
+                row.Controls.AddRange([lbl, bUp, bDn, bDel]);
+                host.Controls.Add(row);
+                my += 38;
+            }
+
+            int oldH = host.Height;
+            int nextH = Math.Max(48, my + 2);
+            host.Height = nextH;
+            host.ResumeLayout(true);
+
+            if (oldH != nextH && host.Parent is Panel card && card.Parent is Panel inner)
+            {
+                int delta = nextH - oldH;
+                card.Height += delta;
+                inner.Height += delta;
+            }
+        }
+
+        RebuildModules();
+        return host;
     }
 
     private Control BuildPinnedAppsPanel(int w)
@@ -376,10 +463,14 @@ public sealed class WonderDockAddon : IWidgetAddon
         try
         {
             if (File.Exists(_cfgPath))
-                _cfg = JsonSerializer.Deserialize<WonderDockConfig>(File.ReadAllText(_cfgPath)) ?? DockPresets.All["Wonder Emerald"]();
+                _cfg = JsonSerializer.Deserialize<WonderDockConfig>(File.ReadAllText(_cfgPath)) ?? DockPresets.All["Seelen UI"]();
             _cfg.PinnedApps ??= [];
+            if (_cfg.DockModules == null || _cfg.DockModules.Count == 0)
+            {
+                _cfg.DockModules = ["start", "search", "taskview", "divider", "pinned", "running", "divider", "player", "recycle-bin", "show-desktop"];
+            }
         }
-        catch { _cfg = DockPresets.All["Wonder Emerald"](); }
+        catch { _cfg = DockPresets.All["Seelen UI"](); }
     }
 
     private void SaveConfig()

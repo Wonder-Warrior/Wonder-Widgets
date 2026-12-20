@@ -543,46 +543,189 @@ internal sealed class DockWindowTracker : IDisposable
 
     private static Bitmap ResizeToIconBitmap(Bitmap src, int size)
     {
-        // Auto-trim invisible transparent padding so small / legacy / corner icons fill the dock uniformly!
-        Rectangle srcRect = FindVisibleContentBounds(src);
-        int contentSpan = Math.Max(srcRect.Width, srcRect.Height);
-        float fillFrac = contentSpan / (float)Math.Max(1, Math.Max(src.Width, src.Height));
-
-        // Crop & center whenever actual artwork occupies less than 86% of the source frame
-        if (fillFrac > 0.05f && fillFrac < 0.86f)
+        // 1. Detect & strip Windows 11 dark-framed box wrapping a tiny centered icon (e.g. UWP / PWA / legacy shortcuts)
+        Bitmap? strippedPlate = TryStripFramedTinyIcon(src);
+        Bitmap work = strippedPlate ?? src;
+        try
         {
-            int dstPad = (int)MathF.Round(size * 0.06f);
-            int avail = Math.Max(8, size - dstPad * 2);
-            float scale = MathF.Min(avail / (float)srcRect.Width, avail / (float)srcRect.Height);
-            int dw = Math.Max(1, (int)MathF.Round(srcRect.Width * scale));
-            int dh = Math.Max(1, (int)MathF.Round(srcRect.Height * scale));
-            int dx = (size - dw) / 2;
-            int dy = (size - dh) / 2;
+            // 2. Auto-trim invisible transparent margins so small icons fill the dock uniformly
+            Rectangle srcRect = FindVisibleContentBounds(work);
+            int contentSpan = Math.Max(srcRect.Width, srcRect.Height);
+            float fillFrac = contentSpan / (float)Math.Max(1, Math.Max(work.Width, work.Height));
 
-            var croppedDst = new Bitmap(size, size, PixelFormat.Format32bppPArgb);
-            using var cg = Graphics.FromImage(croppedDst);
-            cg.Clear(Color.Transparent);
-            cg.InterpolationMode = System.Drawing.Drawing2D.InterpolationMode.HighQualityBicubic;
-            cg.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
-            cg.PixelOffsetMode = System.Drawing.Drawing2D.PixelOffsetMode.HighQuality;
-            cg.CompositingQuality = System.Drawing.Drawing2D.CompositingQuality.HighQuality;
-            using var cia = new ImageAttributes();
-            cia.SetWrapMode(System.Drawing.Drawing2D.WrapMode.TileFlipXY);
-            cg.DrawImage(src, new Rectangle(dx, dy, dw, dh), srcRect.X, srcRect.Y, srcRect.Width, srcRect.Height, GraphicsUnit.Pixel, cia);
-            return croppedDst;
+            if (strippedPlate != null || (fillFrac > 0.05f && fillFrac < 0.88f))
+            {
+                int dstPad = (int)MathF.Round(size * 0.05f);
+                int avail = Math.Max(8, size - dstPad * 2);
+                float scale = MathF.Min(avail / (float)srcRect.Width, avail / (float)srcRect.Height);
+                int dw = Math.Max(1, (int)MathF.Round(srcRect.Width * scale));
+                int dh = Math.Max(1, (int)MathF.Round(srcRect.Height * scale));
+                int dx = (size - dw) / 2;
+                int dy = (size - dh) / 2;
+
+                var croppedDst = new Bitmap(size, size, PixelFormat.Format32bppPArgb);
+                using var cg = Graphics.FromImage(croppedDst);
+                cg.Clear(Color.Transparent);
+                cg.InterpolationMode = System.Drawing.Drawing2D.InterpolationMode.HighQualityBicubic;
+                cg.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+                cg.PixelOffsetMode = System.Drawing.Drawing2D.PixelOffsetMode.HighQuality;
+                cg.CompositingQuality = System.Drawing.Drawing2D.CompositingQuality.HighQuality;
+                using var cia = new ImageAttributes();
+                cia.SetWrapMode(System.Drawing.Drawing2D.WrapMode.TileFlipXY);
+                cg.DrawImage(work, new Rectangle(dx, dy, dw, dh), srcRect.X, srcRect.Y, srcRect.Width, srcRect.Height, GraphicsUnit.Pixel, cia);
+                return croppedDst;
+            }
+
+            var dst = new Bitmap(size, size, PixelFormat.Format32bppPArgb);
+            using var g = Graphics.FromImage(dst);
+            g.Clear(Color.Transparent);
+            g.InterpolationMode = System.Drawing.Drawing2D.InterpolationMode.HighQualityBicubic;
+            g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+            g.PixelOffsetMode = System.Drawing.Drawing2D.PixelOffsetMode.HighQuality;
+            g.CompositingQuality = System.Drawing.Drawing2D.CompositingQuality.HighQuality;
+            using var ia = new ImageAttributes();
+            ia.SetWrapMode(System.Drawing.Drawing2D.WrapMode.TileFlipXY);
+            g.DrawImage(work, new Rectangle(0, 0, size, size), 0, 0, work.Width, work.Height, GraphicsUnit.Pixel, ia);
+            return dst;
+        }
+        finally
+        {
+            strippedPlate?.Dispose();
+        }
+    }
+
+    /// <summary>
+    /// Detects shell icons that wrap a tiny centered glyph (&lt;54% of frame) inside a flat dark/neutral
+    /// bordered tile plate (common for Windows 11 UWP/PWA/media shortcuts) and extracts the clean glyph.
+    /// </summary>
+    private static Bitmap? TryStripFramedTinyIcon(Bitmap src)
+    {
+        int w = src.Width, h = src.Height;
+        if (w < 48 || h < 48) return null;
+
+        Bitmap? tmp = null;
+        Bitmap target = src;
+        if (src.PixelFormat != PixelFormat.Format32bppArgb && src.PixelFormat != PixelFormat.Format32bppPArgb)
+        {
+            tmp = new Bitmap(w, h, PixelFormat.Format32bppArgb);
+            using var tg = Graphics.FromImage(tmp);
+            tg.DrawImage(src, 0, 0, w, h);
+            target = tmp;
         }
 
-        var dst = new Bitmap(size, size, PixelFormat.Format32bppPArgb);
-        using var g = Graphics.FromImage(dst);
-        g.Clear(Color.Transparent);
-        g.InterpolationMode = System.Drawing.Drawing2D.InterpolationMode.HighQualityBicubic;
-        g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
-        g.PixelOffsetMode = System.Drawing.Drawing2D.PixelOffsetMode.HighQuality;
-        g.CompositingQuality = System.Drawing.Drawing2D.CompositingQuality.HighQuality;
-        using var ia = new ImageAttributes();
-        ia.SetWrapMode(System.Drawing.Drawing2D.WrapMode.TileFlipXY);
-        g.DrawImage(src, new Rectangle(0, 0, size, size), 0, 0, src.Width, src.Height, GraphicsUnit.Pixel, ia);
-        return dst;
+        try
+        {
+            var data = target.LockBits(new Rectangle(0, 0, w, h), ImageLockMode.ReadOnly, PixelFormat.Format32bppArgb);
+            byte[] buf;
+            int stride;
+            try
+            {
+                stride = Math.Abs(data.Stride);
+                buf = new byte[stride * h];
+                Marshal.Copy(data.Scan0, buf, 0, buf.Length);
+            }
+            finally { target.UnlockBits(data); }
+
+            // Sample inner ring at 14% inset (inside any 1-3px border outline, outside centered glyph)
+            int insetX = Math.Max(4, (int)(w * 0.14f));
+            int insetY = Math.Max(4, (int)(h * 0.14f));
+            int refOff = insetY * stride + insetX * 4;
+            byte refB = buf[refOff], refG = buf[refOff + 1], refR = buf[refOff + 2], refA = buf[refOff + 3];
+            if (refA < 100) return null; // Already transparent background; regular alpha trim handles it!
+
+            // Must be a dark or low-saturation neutral plate (not a vibrant full-bleed app icon)
+            int maxC = Math.Max(refR, Math.Max(refG, refB));
+            int minC = Math.Min(refR, Math.Min(refG, refB));
+            if (maxC - minC > 24 || maxC > 90) return null;
+
+            int ringTotal = 0, ringMatch = 0;
+            for (int x = insetX; x < w - insetX; x += 2)
+            {
+                foreach (int y in new[] { insetY, h - 1 - insetY })
+                {
+                    int o = y * stride + x * 4;
+                    ringTotal++;
+                    if (Math.Abs(buf[o] - refB) + Math.Abs(buf[o + 1] - refG) + Math.Abs(buf[o + 2] - refR) <= 28)
+                        ringMatch++;
+                }
+            }
+            for (int y = insetY; y < h - insetY; y += 2)
+            {
+                foreach (int x in new[] { insetX, w - 1 - insetX })
+                {
+                    int o = y * stride + x * 4;
+                    ringTotal++;
+                    if (Math.Abs(buf[o] - refB) + Math.Abs(buf[o + 1] - refG) + Math.Abs(buf[o + 2] - refR) <= 28)
+                        ringMatch++;
+                }
+            }
+            if (ringTotal == 0 || ringMatch < ringTotal * 0.82f) return null;
+
+            // Find tight bounding box of interior foreground artwork (skip outer 8% border line)
+            int padX = Math.Max(4, (int)(w * 0.10f));
+            int padY = Math.Max(4, (int)(h * 0.10f));
+            int minX = w, minY = h, maxX = -1, maxY = -1;
+            for (int y = padY; y < h - padY; y++)
+            {
+                int row = y * stride;
+                for (int x = padX; x < w - padX; x++)
+                {
+                    int o = row + x * 4;
+                    if (buf[o + 3] < 40) continue;
+                    int diff = Math.Abs(buf[o] - refB) + Math.Abs(buf[o + 1] - refG) + Math.Abs(buf[o + 2] - refR);
+                    if (diff > 36)
+                    {
+                        if (x < minX) minX = x;
+                        if (x > maxX) maxX = x;
+                        if (y < minY) minY = y;
+                        if (y > maxY) maxY = y;
+                    }
+                }
+            }
+
+            if (maxX <= minX || maxY <= minY) return null;
+            int fgW = maxX - minX + 1;
+            int fgH = maxY - minY + 1;
+            if (fgW < w * 0.08f || fgH < h * 0.08f) return null;
+            if (fgW > w * 0.56f || fgH > h * 0.56f) return null; // Normal full-size icon -> keep untouched!
+
+            // Extract clean cropped foreground with plate background pixels cleared to transparent
+            minX = Math.Max(padX, minX - 1);
+            minY = Math.Max(padY, minY - 1);
+            maxX = Math.Min(w - padX - 1, maxX + 1);
+            maxY = Math.Min(h - padY - 1, maxY + 1);
+            int cw = maxX - minX + 1;
+            int ch = maxY - minY + 1;
+
+            var clean = new Bitmap(cw, ch, PixelFormat.Format32bppArgb);
+            var outData = clean.LockBits(new Rectangle(0, 0, cw, ch), ImageLockMode.WriteOnly, PixelFormat.Format32bppArgb);
+            try
+            {
+                int outStride = Math.Abs(outData.Stride);
+                byte[] outBuf = new byte[outStride * ch];
+                for (int y = 0; y < ch; y++)
+                {
+                    int srcRow = (minY + y) * stride;
+                    int dstRow = y * outStride;
+                    for (int x = 0; x < cw; x++)
+                    {
+                        int so = srcRow + (minX + x) * 4;
+                        int diff = Math.Abs(buf[so] - refB) + Math.Abs(buf[so + 1] - refG) + Math.Abs(buf[so + 2] - refR);
+                        if (diff <= 22) continue; // Leave plate background transparent
+                        int doff = dstRow + x * 4;
+                        outBuf[doff] = buf[so];
+                        outBuf[doff + 1] = buf[so + 1];
+                        outBuf[doff + 2] = buf[so + 2];
+                        outBuf[doff + 3] = buf[so + 3];
+                    }
+                }
+                Marshal.Copy(outBuf, 0, outData.Scan0, outBuf.Length);
+            }
+            finally { clean.UnlockBits(outData); }
+            return clean;
+        }
+        catch { return null; }
+        finally { tmp?.Dispose(); }
     }
 
     private static Rectangle FindVisibleContentBounds(Bitmap src)
