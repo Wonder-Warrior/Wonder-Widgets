@@ -896,6 +896,16 @@ public sealed class WonderClockAddon : IWidgetAddon
         ApplyLive(save: true, keepAnchor: false);
     }
 
+    private async void LoadPresetAndRefresh(string name)
+    {
+        try
+        {
+            await LoadPresetByNameAsync(name);
+            _host?.OpenDashboard(Id);
+        }
+        catch { }
+    }
+
     private void ImportClockFile(bool rainmeterFirst)
     {
         string filter = rainmeterFirst
@@ -933,7 +943,7 @@ public sealed class WonderClockAddon : IWidgetAddon
             var hidden = LoadHiddenPresets();
             if (hidden.Remove(name)) SaveHiddenPresets(hidden);
 
-            _ = LoadPresetByNameAsync(name).ContinueWith(_ => _host?.OpenDashboard(Id));
+            LoadPresetAndRefresh(name);
             return;
         }
 
@@ -948,7 +958,7 @@ public sealed class WonderClockAddon : IWidgetAddon
                     JsonSerializer.Serialize(imported, new JsonSerializerOptions { WriteIndented = true }));
                 var hidden = LoadHiddenPresets();
                 if (hidden.Remove(name)) SaveHiddenPresets(hidden);
-                _ = LoadPresetByNameAsync(name).ContinueWith(_ => _host?.OpenDashboard(Id));
+                LoadPresetAndRefresh(name);
             }
         }
         catch { }
@@ -985,7 +995,7 @@ public sealed class WonderClockAddon : IWidgetAddon
         var appearance = new List<SettingItem>
         {
             new DropdownItem("Clock Preset", GetAllPresetNames(), _cfg.PresetName,
-                name => { _ = LoadPresetByNameAsync(name).ContinueWith(_ => _host?.OpenDashboard(Id)); },
+                LoadPresetAndRefresh,
                 Span: SettingSpan.Full),
             new ActionRowItem(null,
             [
@@ -1016,7 +1026,7 @@ public sealed class WonderClockAddon : IWidgetAddon
                     DeletePreset(toDelete);
                     var remaining = GetAllPresetNames();
                     string nextName = remaining.FirstOrDefault(x => !x.Equals(toDelete, StringComparison.OrdinalIgnoreCase)) ?? "Windows Lockscreen";
-                    _ = LoadPresetByNameAsync(nextName).ContinueWith(_ => _host?.OpenDashboard(Id));
+                    LoadPresetAndRefresh(nextName);
                 }, Danger: true)
             ]),
             new ActionRowItem(null,

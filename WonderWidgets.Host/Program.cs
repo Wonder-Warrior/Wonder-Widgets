@@ -187,6 +187,12 @@ internal sealed class HostApplicationContext : ApplicationContext
 
     private void OpenDashboard(string? addonId)
     {
+        if (!_uiInvoker.IsDisposed && _uiInvoker.IsHandleCreated && _uiInvoker.InvokeRequired)
+        {
+            try { _uiInvoker.BeginInvoke(() => OpenDashboard(addonId)); } catch { }
+            return;
+        }
+
         if (_dashboard != null && !_dashboard.IsDisposed)
         {
             if (_dashboard.WindowState == FormWindowState.Minimized)
