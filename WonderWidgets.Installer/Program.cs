@@ -127,6 +127,12 @@ internal static class InstallEngine
         progress?.Invoke(10, "Closing running Wonder Widgets...");
         StopRunningApp();
 
+        if (!EnsureWriteAccess(targetDir))
+        {
+            RelaunchElevated(targetDir);
+            return;
+        }
+
         Directory.CreateDirectory(targetDir);
 
         // Remove legacy standalone Equalizer.wwa (now merged into Music & Equalizer)
@@ -158,7 +164,7 @@ internal static class InstallEngine
                 string? dir = Path.GetDirectoryName(destPath);
                 if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
 
-                entry.ExtractToFile(destPath, overwrite: true);
+                ExtractEntryWithRetry(entry, destPath);
                 int pct = 22 + (int)(idx * 60.0 / total);
                 progress?.Invoke(pct, $"Installing {entry.Name}...");
             }
@@ -239,6 +245,70 @@ internal static class InstallEngine
         catch { }
 
         try { Registry.CurrentUser.DeleteSubKeyTree(UninstallRegKey, throwOnMissingSubKey: false); } catch { }
+    }
+
+    private static bool EnsureWriteAccess(string targetDir)
+    {
+        try
+        {
+            Directory.CreateDirectory(targetDir);
+            string probe = Path.Combine(targetDir, $".ww_write_probe_{Environment.ProcessId}.tmp");
+            File.WriteAllText(probe, "ok");
+            File.Delete(probe);
+            return true;
+        }
+        catch (UnauthorizedAccessException)
+        {
+            return false;
+        }
+        catch
+        {
+            return true;
+        }
+    }
+
+    private static void RelaunchElevated(string targetDir)
+    {
+        string? selfExe = Environment.ProcessPath;
+        if (string.IsNullOrEmpty(selfExe))
+            throw new UnauthorizedAccessException($"Administrator permission is required to write to '{targetDir}'.");
+
+        var proc = Process.Start(new ProcessStartInfo(selfExe)
+        {
+            Arguments = $"--update \"{targetDir}\"",
+            UseShellExecute = true,
+            Verb = "runas"
+        });
+        proc?.WaitForExit();
+        if (proc != null && proc.ExitCode != 0)
+            throw new UnauthorizedAccessException($"Elevated update failed (exit code {proc.ExitCode}).");
+        Environment.Exit(0);
+    }
+
+    private static void ExtractEntryWithRetry(ZipArchiveEntry entry, string destPath)
+    {
+        Exception? lastErr = null;
+        for (int attempt = 0; attempt < 12; attempt++)
+        {
+            try
+            {
+                if (File.Exists(destPath))
+                {
+                    var attrs = File.GetAttributes(destPath);
+                    if ((attrs & FileAttributes.ReadOnly) != 0)
+                        File.SetAttributes(destPath, attrs & ~FileAttributes.ReadOnly);
+                }
+                entry.ExtractToFile(destPath, overwrite: true);
+                return;
+            }
+            catch (Exception ex) when (ex is UnauthorizedAccessException or IOException)
+            {
+                lastErr = ex;
+                if (attempt == 2) StopRunningApp();
+                Thread.Sleep(250);
+            }
+        }
+        throw lastErr ?? new IOException($"Could not write '{destPath}'.");
     }
 
     private static void CreateShortcut(string lnkPath, string targetPath, string workDir, string description, string args = "")
