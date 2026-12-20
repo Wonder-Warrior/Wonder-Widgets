@@ -97,17 +97,20 @@
     }
     resize();
 
-    function evalField(nx, ny, t, mx, my) {
+    function evalField(nx, ny, t, mx, my, aspect) {
       let v =
         Math.sin(nx * 3.1 + t * 0.38) * Math.cos(ny * 2.7 - t * 0.29) * 0.62 +
         Math.sin((nx * 1.9 - ny * 2.2) + t * 0.24) * 0.38;
 
       if (opts.mouseReactive && mx >= 0 && my >= 0) {
-        const dx = nx - mx;
+        const dx = (nx - mx) * aspect;
         const dy = ny - my;
         const dist2 = dx * dx + dy * dy;
-        if (dist2 < 0.22) {
-          v += Math.exp(-dist2 * 8.5) * 0.48;
+        const R2 = 0.36;
+        if (dist2 < R2) {
+          const u = 1 - dist2 / R2;
+          // C2-continuous smooth dome (zero cliff, zero pinch)
+          v += u * u * u * 0.34;
         }
       }
       return v;
@@ -126,6 +129,9 @@
       else if (adj1[b] === -1) adj1[b] = a;
     }
 
+    const smX = new Float32Array(totalEdges);
+    const smY = new Float32Array(totalEdges);
+
     function strokeSmoothChain(len, closed) {
       if (len < 2) return;
       if (len === 2) {
@@ -133,24 +139,33 @@
         ctx.lineTo(ptX[chain[1]], ptY[chain[1]]);
         return;
       }
-      if (closed) {
-        const last = chain[len - 1];
-        const first = chain[0];
-        ctx.moveTo((ptX[last] + ptX[first]) * 0.5, (ptY[last] + ptY[first]) * 0.5);
-        for (let k = 0; k < len; k++) {
+      // 1-pass Laplacian relaxation removes any grid-cell kink or saddle corner
+      for (let k = 0; k < len; k++) {
+        if (!closed && (k === 0 || k === len - 1)) {
+          smX[k] = ptX[chain[k]];
+          smY[k] = ptY[chain[k]];
+        } else {
+          const prev = chain[(k - 1 + len) % len];
           const cur = chain[k];
           const nxt = chain[(k + 1) % len];
-          ctx.quadraticCurveTo(ptX[cur], ptY[cur], (ptX[cur] + ptX[nxt]) * 0.5, (ptY[cur] + ptY[nxt]) * 0.5);
+          smX[k] = 0.25 * ptX[prev] + 0.5 * ptX[cur] + 0.25 * ptX[nxt];
+          smY[k] = 0.25 * ptY[prev] + 0.5 * ptY[cur] + 0.25 * ptY[nxt];
+        }
+      }
+
+      if (closed) {
+        ctx.moveTo((smX[len - 1] + smX[0]) * 0.5, (smY[len - 1] + smY[0]) * 0.5);
+        for (let k = 0; k < len; k++) {
+          const nk = (k + 1) % len;
+          ctx.quadraticCurveTo(smX[k], smY[k], (smX[k] + smX[nk]) * 0.5, (smY[k] + smY[nk]) * 0.5);
         }
         ctx.closePath();
       } else {
-        ctx.moveTo(ptX[chain[0]], ptY[chain[0]]);
+        ctx.moveTo(smX[0], smY[0]);
         for (let k = 1; k < len - 1; k++) {
-          const cur = chain[k];
-          const nxt = chain[k + 1];
-          ctx.quadraticCurveTo(ptX[cur], ptY[cur], (ptX[cur] + ptX[nxt]) * 0.5, (ptY[cur] + ptY[nxt]) * 0.5);
+          ctx.quadraticCurveTo(smX[k], smY[k], (smX[k] + smX[k + 1]) * 0.5, (smY[k] + smY[k + 1]) * 0.5);
         }
-        ctx.lineTo(ptX[chain[len - 1]], ptY[chain[len - 1]]);
+        ctx.lineTo(smX[len - 1], smY[len - 1]);
       }
     }
 
@@ -158,12 +173,13 @@
       ctx.clearRect(0, 0, w, h);
       const cw = w / cols;
       const ch = h / rows;
+      const aspect = w / Math.max(1, h);
 
       for (let j = 0; j <= rows; j++) {
         const ny = j / rows;
         const rowOff = j * stride;
         for (let i = 0; i <= cols; i++) {
-          field[rowOff + i] = evalField(i / cols, ny, t, mxNorm, myNorm);
+          field[rowOff + i] = evalField(i / cols, ny, t, mxNorm, myNorm, aspect);
         }
       }
 
