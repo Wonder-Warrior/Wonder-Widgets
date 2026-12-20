@@ -21,12 +21,21 @@ public static class UpdateChecker
     private const string ReleasesPageUrl = "https://github.com/Wonder-Warrior/Wonder-Widgets/releases/latest";
 
     private static readonly HttpClient Http = CreateClient();
+    private static readonly HttpClient DownloadHttp = CreateDownloadClient();
 
     private static HttpClient CreateClient()
     {
-        var c = new HttpClient { Timeout = TimeSpan.FromSeconds(12) };
+        var c = new HttpClient { Timeout = TimeSpan.FromSeconds(15) };
         c.DefaultRequestHeaders.UserAgent.ParseAdd("WonderWidgets-Updater/1.0");
         c.DefaultRequestHeaders.Accept.ParseAdd("application/vnd.github+json");
+        return c;
+    }
+
+    private static HttpClient CreateDownloadClient()
+    {
+        var c = new HttpClient { Timeout = TimeSpan.FromMinutes(3) };
+        c.DefaultRequestHeaders.UserAgent.ParseAdd("WonderWidgets-Updater/1.0");
+        c.DefaultRequestHeaders.Accept.ParseAdd("*/*");
         return c;
     }
 
@@ -96,12 +105,13 @@ public static class UpdateChecker
     public static async Task<string?> DownloadInstallerAsync(UpdateInfo info, IProgress<int>? progress = null, CancellationToken ct = default)
     {
         if (string.IsNullOrWhiteSpace(info.InstallerDownloadUrl)) return null;
-        string fileName = string.IsNullOrWhiteSpace(info.InstallerFileName)
-            ? $"WonderWidgets-Setup-{info.LatestVersion}.exe"
-            : info.InstallerFileName;
-        string dest = Path.Combine(Path.GetTempPath(), fileName);
+        string baseName = Path.GetFileNameWithoutExtension(
+            string.IsNullOrWhiteSpace(info.InstallerFileName)
+                ? $"WonderWidgets-Setup-{info.LatestVersion}.exe"
+                : info.InstallerFileName);
+        string dest = Path.Combine(Path.GetTempPath(), $"{baseName}-{Environment.TickCount64 & 0xFFFF}.exe");
 
-        using var resp = await Http.GetAsync(info.InstallerDownloadUrl, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
+        using var resp = await DownloadHttp.GetAsync(info.InstallerDownloadUrl, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
         resp.EnsureSuccessStatusCode();
 
         long total = resp.Content.Headers.ContentLength ?? -1L;
