@@ -4,192 +4,509 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Wonder Widgets — Modular Windows Desktop Widgets</title>
-  <meta name="description" content="Lightweight, modular Windows desktop widgets suite with Clock, Music, Lyrics, Equalizer, Stream Deck, Game Mode, and Discord RPC." />
+  <meta name="description" content="Lightweight, modular Windows desktop widgets suite with Clock, Music & Equalizer, Lyrics, Stream Deck, Game Mode, Discord RPC, Live Wallpaper, Dock, and Fancy Toolbar." />
+  <link rel="stylesheet" href="./design-tokens.css" />
   <style>
-    :root {
-      --bg: #070b09;
-      --surface: #0f1612;
-      --surface-2: #141e18;
-      --border: #203227;
-      --brand: #3bff53;
-      --brand-dim: rgba(59, 255, 83, 0.14);
-      --text: #eef6f0;
-      --muted: #8ea598;
-    }
     * { box-sizing: border-box; margin: 0; padding: 0; }
+
+    html {
+      background: var(--canvas);
+      color: var(--text-primary);
+      font-family: var(--font-sans);
+      font-size: 15px;
+      line-height: var(--leading-body);
+      -webkit-font-smoothing: antialiased;
+    }
+
     body {
-      font-family: "Segoe UI", -apple-system, BlinkMacSystemFont, Inter, sans-serif;
-      background:
-        radial-gradient(900px 420px at 50% -120px, rgba(59, 255, 83, 0.14), transparent 70%),
-        var(--bg);
-      color: var(--text);
-      line-height: 1.6;
+      background: var(--canvas);
+      color: var(--text-primary);
       min-height: 100vh;
     }
+
     a { color: inherit; text-decoration: none; }
-    .container { max-width: 1080px; margin: 0 auto; padding: 0 24px; }
 
-    /* Nav */
-    nav {
-      display: flex; align-items: center; justify-content: space-between;
-      padding: 22px 0; border-bottom: 1px solid rgba(32, 50, 39, 0.6);
+    .container {
+      max-width: 1120px;
+      margin: 0 auto;
+      padding: 0 var(--space-6);
     }
-    .logo {
-      display: flex; align-items: center; gap: 10px;
-      font-weight: 700; font-size: 1.1rem; letter-spacing: -0.01em;
-    }
-    .logo-glyph { color: var(--brand); font-size: 1.35rem; }
-    .nav-links { display: flex; gap: 22px; align-items: center; font-size: 0.92rem; color: var(--muted); }
-    .nav-links a:hover { color: var(--text); }
 
-    /* Hero */
-    .hero { text-align: center; padding: 84px 0 60px; }
-    .badge {
-      display: inline-flex; align-items: center; gap: 8px;
-      background: var(--brand-dim); color: var(--brand);
-      border: 1px solid rgba(59, 255, 83, 0.35);
-      padding: 6px 14px; border-radius: 999px;
-      font-size: 0.82rem; font-weight: 600; margin-bottom: 24px;
+    /* Top Bar */
+    .topbar {
+      border-bottom: 1px solid var(--border-default);
+      background: var(--surface-1);
     }
-    .badge-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--brand); box-shadow: 0 0 8px var(--brand); }
-    h1 {
-      font-size: clamp(2.4rem, 5vw, 3.8rem);
-      font-weight: 800; letter-spacing: -0.03em; line-height: 1.1;
-      margin-bottom: 18px;
-    }
-    h1 span { color: var(--brand); }
-    .subtitle {
-      max-width: 640px; margin: 0 auto 36px;
-      color: var(--muted); font-size: 1.08rem;
-    }
-    .cta-row { display: flex; flex-wrap: wrap; justify-content: center; gap: 14px; margin-bottom: 18px; }
-    .btn {
-      display: inline-flex; align-items: center; gap: 10px;
-      padding: 14px 26px; border-radius: 12px; font-weight: 650; font-size: 0.98rem;
-      transition: transform 0.15s ease, box-shadow 0.15s ease, background 0.15s ease;
-      cursor: pointer; border: 1px solid transparent;
-    }
-    .btn-primary {
-      background: var(--brand); color: #061008;
-      box-shadow: 0 10px 30px rgba(59, 255, 83, 0.22);
-    }
-    .btn-primary:hover { transform: translateY(-2px); box-shadow: 0 14px 36px rgba(59, 255, 83, 0.34); }
-    .btn-secondary {
-      background: var(--surface-2); color: var(--text); border-color: var(--border);
-    }
-    .btn-secondary:hover { background: #1a2720; transform: translateY(-2px); }
-    .meta-note { color: var(--muted); font-size: 0.84rem; }
 
-    /* Bento Grid */
-    .section-title {
-      font-size: 1.55rem; font-weight: 700; letter-spacing: -0.02em;
-      margin: 56px 0 22px; text-align: center;
+    .topbar-inner {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      height: 56px;
     }
-    .grid {
+
+    .brand {
+      display: inline-flex;
+      align-items: center;
+      gap: 10px;
+      font-weight: 600;
+      font-size: 15px;
+      letter-spacing: var(--tracking-display);
+      color: var(--text-primary);
+    }
+
+    .brand-mark {
+      width: 24px;
+      height: 24px;
+      border-radius: var(--radius-control);
+      background: var(--accent);
+      display: inline-flex;
+      align-items: flex-end;
+      justify-content: center;
+      gap: 2px;
+      padding: 5px 4px;
+      flex-shrink: 0;
+    }
+
+    .brand-mark span {
+      display: block;
+      width: 3px;
+      background: var(--text-on-accent);
+    }
+    .brand-mark span:nth-child(1) { height: 7px; }
+    .brand-mark span:nth-child(2) { height: 13px; }
+    .brand-mark span:nth-child(3) { height: 10px; }
+
+    .brand-muted { color: var(--text-secondary); font-weight: 500; }
+
+    .nav-links {
+      display: flex;
+      align-items: center;
+      gap: var(--space-6);
+      font-size: 14px;
+      color: var(--text-secondary);
+    }
+
+    .nav-links a {
+      transition: color var(--transition-ui);
+    }
+    .nav-links a:hover { color: var(--text-primary); }
+
+    /* Asymmetric Structural Hero */
+    .hero {
+      padding: 64px 0 56px;
+      border-bottom: 1px solid var(--border-default);
+    }
+
+    .hero-grid {
       display: grid;
-      grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
-      gap: 16px;
+      grid-template-columns: minmax(0, 1.35fr) minmax(280px, 0.85fr);
+      gap: var(--space-8);
+      align-items: end;
     }
-    .card {
-      background: linear-gradient(180deg, var(--surface-2), var(--surface));
-      border: 1px solid var(--border);
-      border-radius: 16px; padding: 22px;
-      transition: border-color 0.2s ease, transform 0.2s ease;
-    }
-    .card:hover { border-color: rgba(59, 255, 83, 0.45); transform: translateY(-2px); }
-    .card-head { display: flex; align-items: center; gap: 10px; margin-bottom: 10px; }
-    .card-icon {
-      width: 34px; height: 34px; border-radius: 10px;
-      background: var(--brand-dim); color: var(--brand);
-      display: grid; place-items: center; font-size: 1.05rem; font-weight: 700;
-    }
-    .card h3 { font-size: 1.05rem; font-weight: 700; }
-    .card p { color: var(--muted); font-size: 0.9rem; }
 
-    /* Release Notes Box */
+    .status-tag {
+      display: inline-flex;
+      align-items: center;
+      gap: var(--space-2);
+      padding: 4px 8px;
+      border-radius: var(--radius-badge);
+      background: var(--surface-1);
+      border: 1px solid var(--border-default);
+      color: var(--text-secondary);
+      margin-bottom: var(--space-5);
+    }
+
+    .status-dot {
+      width: 6px;
+      height: 6px;
+      border-radius: 50%;
+      background: var(--accent);
+    }
+
+    h1 {
+      font-size: clamp(2.1rem, 4.2vw, 3.1rem);
+      font-weight: 600;
+      letter-spacing: var(--tracking-display);
+      line-height: var(--leading-display);
+      color: var(--text-primary);
+      margin-bottom: var(--space-4);
+    }
+
+    .subtitle {
+      max-width: 580px;
+      color: var(--text-secondary);
+      font-size: 15px;
+      line-height: var(--leading-body);
+      margin-bottom: var(--space-6);
+    }
+
+    .cta-row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: var(--space-3);
+      margin-bottom: var(--space-4);
+    }
+
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      height: 40px;
+      padding: 0 18px;
+      border-radius: var(--radius-control);
+      font-family: var(--font-sans);
+      font-size: 14px;
+      font-weight: 500;
+      letter-spacing: var(--tracking-section);
+      cursor: pointer;
+      border: 1px solid transparent;
+      transition: background-color var(--transition-ui), border-color var(--transition-ui), color var(--transition-ui);
+    }
+
+    .btn-primary {
+      background: var(--accent);
+      color: var(--text-on-accent);
+      font-weight: 600;
+    }
+    .btn-primary:hover { background: var(--accent-hover); }
+
+    .btn-secondary {
+      background: var(--surface-2);
+      color: var(--text-primary);
+      border-color: var(--border-default);
+    }
+    .btn-secondary:hover {
+      border-color: var(--border-hover);
+      background: var(--surface-1);
+    }
+
+    .meta-note {
+      color: var(--text-muted);
+    }
+
+    /* Right-hand Spec Panel */
+    .spec-panel {
+      background: var(--surface-1);
+      border: 1px solid var(--border-default);
+      border-radius: var(--radius-card);
+      overflow: hidden;
+    }
+
+    .spec-header {
+      padding: 12px 16px;
+      border-bottom: 1px solid var(--border-default);
+      color: var(--text-muted);
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+    }
+
+    .spec-row {
+      display: flex;
+      justify-content: space-between;
+      align-items: baseline;
+      padding: 11px 16px;
+      border-bottom: 1px solid var(--border-default);
+      gap: var(--space-3);
+    }
+    .spec-row:last-child { border-bottom: none; }
+
+    .spec-key { color: var(--text-muted); }
+    .spec-val {
+      font-family: var(--font-mono);
+      font-size: 12px;
+      color: var(--text-primary);
+      font-variant-numeric: tabular-nums;
+      text-align: right;
+    }
+    .spec-val-accent { color: var(--accent); }
+
+    /* Structural Modules Section */
+    .section {
+      padding: 56px 0;
+      border-bottom: 1px solid var(--border-default);
+    }
+
+    .section-head {
+      display: flex;
+      justify-content: space-between;
+      align-items: baseline;
+      margin-bottom: var(--space-6);
+      gap: var(--space-4);
+    }
+
+    .section-title {
+      font-size: 20px;
+      font-weight: 500;
+      letter-spacing: var(--tracking-section);
+      color: var(--text-primary);
+    }
+
+    .module-grid {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: var(--space-3);
+    }
+
+    .module-card {
+      background: var(--surface-1);
+      border: 1px solid var(--border-default);
+      border-radius: var(--radius-card);
+      padding: var(--space-5);
+      transition: border-color var(--transition-ui), background-color var(--transition-ui);
+    }
+    .module-card:hover {
+      border-color: var(--border-hover);
+      background: var(--surface-2);
+    }
+
+    .module-top {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      margin-bottom: var(--space-3);
+    }
+
+    .module-num {
+      color: var(--text-muted);
+    }
+
+    .module-tag {
+      padding: 2px 6px;
+      border-radius: var(--radius-badge);
+      background: var(--surface-2);
+      border: 1px solid var(--border-default);
+      color: var(--text-secondary);
+    }
+
+    .module-card h3 {
+      font-size: 15px;
+      font-weight: 500;
+      letter-spacing: var(--tracking-section);
+      color: var(--text-primary);
+      margin-bottom: var(--space-2);
+    }
+
+    .module-card p {
+      font-size: 14px;
+      line-height: 1.5;
+      color: var(--text-secondary);
+    }
+
+    .module-card code {
+      font-family: var(--font-mono);
+      font-size: 12px;
+      color: var(--text-primary);
+      background: var(--canvas);
+      border: 1px solid var(--border-default);
+      border-radius: var(--radius-badge);
+      padding: 1px 4px;
+    }
+
+    /* Release Notes */
+    .release-section {
+      padding: 48px 0 0;
+    }
+
     .release-box {
-      margin-top: 48px; background: var(--surface); border: 1px solid var(--border);
-      border-radius: 16px; padding: 24px;
-    }
-    .release-box h3 { font-size: 1.05rem; margin-bottom: 8px; color: var(--brand); }
-    .release-box pre {
-      white-space: pre-wrap; font-family: inherit; color: var(--muted); font-size: 0.9rem;
+      background: var(--surface-1);
+      border: 1px solid var(--border-default);
+      border-radius: var(--radius-card);
+      overflow: hidden;
     }
 
-    footer {
-      text-align: center; padding: 48px 0 36px;
-      color: var(--muted); font-size: 0.86rem;
-      border-top: 1px solid rgba(32, 50, 39, 0.6); margin-top: 64px;
+    .release-head {
+      padding: 12px 16px;
+      border-bottom: 1px solid var(--border-default);
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
     }
-    footer a { color: var(--brand); }
+
+    .release-head h3 {
+      font-size: 14px;
+      font-weight: 500;
+      letter-spacing: var(--tracking-section);
+      color: var(--text-primary);
+    }
+
+    .release-box pre {
+      padding: var(--space-4);
+      white-space: pre-wrap;
+      font-family: var(--font-mono);
+      font-size: 12.5px;
+      line-height: 1.6;
+      color: var(--text-secondary);
+    }
+
+    /* Footer */
+    footer {
+      padding: 32px 0 40px;
+      margin-top: 48px;
+      border-top: 1px solid var(--border-default);
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: var(--space-3);
+      color: var(--text-muted);
+      font-size: 13px;
+    }
+
+    footer a {
+      color: var(--text-secondary);
+      transition: color var(--transition-ui);
+    }
+    footer a:hover { color: var(--accent); }
+
+    @media (max-width: 900px) {
+      .hero-grid { grid-template-columns: 1fr; }
+      .module-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    }
+
+    @media (max-width: 600px) {
+      .module-grid { grid-template-columns: 1fr; }
+      .hero { padding: 40px 0 36px; }
+    }
   </style>
 </head>
 <body>
-  <div class="container">
-    <nav>
-      <div class="logo"><span class="logo-glyph">✦</span> Wonder Widgets</div>
-      <div class="nav-links">
-        <a href="#addons">Addons</a>
+  <header class="topbar">
+    <div class="container topbar-inner">
+      <a class="brand" href="#">
+        <span class="brand-mark" aria-hidden="true"><span></span><span></span><span></span></span>
+        Wonder <span class="brand-muted">Widgets</span>
+      </a>
+      <nav class="nav-links">
+        <a href="#addons">Modules</a>
         <a href="https://github.com/Wonder-Warrior/Wonder-Widgets/releases" target="_blank" rel="noopener">Releases</a>
-        <a href="https://github.com/Wonder-Warrior/Wonder-Widgets" target="_blank" rel="noopener">GitHub ↗</a>
-      </div>
-    </nav>
+        <a href="https://github.com/Wonder-Warrior/Wonder-Widgets" target="_blank" rel="noopener">GitHub</a>
+      </nav>
+    </div>
+  </header>
 
+  <main class="container">
     <section class="hero">
-      <div class="badge"><span class="badge-dot"></span> <span id="ver-badge">Latest Release</span></div>
-      <h1>Your Desktop, <span>Alive.</span></h1>
-      <p class="subtitle">
-        A fast, lightweight modular widget suite for Windows — featuring floating &amp; scrolling lyrics, real-time audio equalizer, music player, custom clocks, Stream Deck macros, universal Game Mode, and Discord RPC.
-      </p>
-      <div class="cta-row">
-        <a id="btn-installer" class="btn btn-primary" href="https://github.com/Wonder-Warrior/Wonder-Widgets/releases/latest">
-          ⬇ Download Installer (.exe)
-        </a>
-        <a id="btn-portable" class="btn btn-secondary" href="https://github.com/Wonder-Warrior/Wonder-Widgets/releases/latest">
-          📦 Portable (.zip)
-        </a>
+      <div class="hero-grid">
+        <div>
+          <div class="status-tag pm-micro">
+            <span class="status-dot" aria-hidden="true"></span>
+            <span id="ver-badge">LATEST RELEASE</span>
+          </div>
+          <h1>Modular Windows desktop widgets, engineered for zero bloat.</h1>
+          <p class="subtitle">
+            A native C# (.NET) suite with zero external NuGet dependencies and hardware-accelerated layered overlays — covering synced lyrics, music &amp; equalizer, desktop clocks, Stream Deck macros, Game Mode, Discord RPC, live video wallpaper, dock, and toolbar.
+          </p>
+          <div class="cta-row">
+            <a id="btn-installer" class="btn btn-primary" href="https://github.com/Wonder-Warrior/Wonder-Widgets/releases/latest">
+              Download Installer (.exe)
+            </a>
+            <a id="btn-portable" class="btn btn-secondary" href="https://github.com/Wonder-Warrior/Wonder-Widgets/releases/latest">
+              Portable Archive (.zip)
+            </a>
+          </div>
+          <div class="meta-note pm-micro" id="meta-note">WINDOWS 10 / 11 (X64)  /  AUTO-UPDATER  /  NO ADMIN REQUIRED</div>
+        </div>
+
+        <aside class="spec-panel" aria-label="Technical specifications">
+          <div class="spec-header pm-micro">
+            <span>ARCHITECTURE</span>
+            <span class="spec-val-accent">NATIVE WIN32</span>
+          </div>
+          <div class="spec-row">
+            <span class="spec-key pm-micro">RUNTIME</span>
+            <span class="spec-val">C# / .NET 11</span>
+          </div>
+          <div class="spec-row">
+            <span class="spec-key pm-micro">NUGET DEPS</span>
+            <span class="spec-val">0</span>
+          </div>
+          <div class="spec-row">
+            <span class="spec-key pm-micro">IDLE MEMORY</span>
+            <span class="spec-val">5 – 10 MB</span>
+          </div>
+          <div class="spec-row">
+            <span class="spec-key pm-micro">MODULES</span>
+            <span class="spec-val">9 (.WWA)</span>
+          </div>
+          <div class="spec-row">
+            <span class="spec-key pm-micro">PRIVILEGES</span>
+            <span class="spec-val">User-Space</span>
+          </div>
+        </aside>
       </div>
-      <div class="meta-note" id="meta-note">Windows 10 / 11 (x64) • Built-in Auto-Updater • No Admin Required</div>
     </section>
 
-    <h2 class="section-title" id="addons">6 Built-In Modular Addons</h2>
-    <div class="grid">
-      <div class="card">
-        <div class="card-head"><div class="card-icon">♪</div><h3>Live Synced Lyrics</h3></div>
-        <p>Floating or scrolling synced lyrics across your desktop with smart word focus, animated effects, word-to-word guide lines, per-song timing offsets, and an on-screen area editor.</p>
+    <section class="section" id="addons">
+      <div class="section-head">
+        <h2 class="section-title">Included Modules</h2>
+        <span class="pm-micro" style="color: var(--text-muted);">09 MODULAR .WWA PACKAGES</span>
       </div>
-      <div class="card">
-        <div class="card-head"><div class="card-icon">♫</div><h3>Music &amp; Equalizer</h3></div>
-        <p>Sleek media overlay + integrated audio visualizer (Mirrored Bars, Smooth Wave, Segmented LED, and Pulse Outline wrapping the cover art or vinyl) directly inside your layout order list.</p>
+      <div class="module-grid">
+        <article class="module-card">
+          <div class="module-top"><span class="module-num pm-micro">01</span><span class="module-tag pm-micro">AUDIO</span></div>
+          <h3>Live Synced Lyrics</h3>
+          <p>Floating or scrolling synced lyrics with smart word focus, ambient motion, word-to-word guide lines, per-song offsets, and an on-screen zone editor.</p>
+        </article>
+        <article class="module-card">
+          <div class="module-top"><span class="module-num pm-micro">02</span><span class="module-tag pm-micro">MEDIA</span></div>
+          <h3>Music &amp; Equalizer</h3>
+          <p>Real-time Windows SMTC media overlay with an integrated spectrum visualizer (Mirrored Bars, Smooth Wave, Segmented LED, and Pulse Outline).</p>
+        </article>
+        <article class="module-card">
+          <div class="module-top"><span class="module-num pm-micro">03</span><span class="module-tag pm-micro">TIME</span></div>
+          <h3>Desktop Clock</h3>
+          <p>Curated editorial presets, 1-click Google Fonts downloads, drag-to-reorder lines, soft backdrops, and shareable <code>.wwc</code> preset files.</p>
+        </article>
+        <article class="module-card">
+          <div class="module-top"><span class="module-num pm-micro">04</span><span class="module-tag pm-micro">INPUT</span></div>
+          <h3>Stream Deck</h3>
+          <p>Global keyboard and mouse macro deck with smart window toggling, per-app and Spotify API volume control, and customizable HUD flyouts.</p>
+        </article>
+        <article class="module-card">
+          <div class="module-top"><span class="module-num pm-micro">05</span><span class="module-tag pm-micro">SYSTEM</span></div>
+          <h3>Universal Game Mode</h3>
+          <p>Detects fullscreen and borderless games automatically to pause selected overlays for peak FPS, then resumes seamlessly when you exit.</p>
+        </article>
+        <article class="module-card">
+          <div class="module-top"><span class="module-num pm-micro">06</span><span class="module-tag pm-micro">SOCIAL</span></div>
+          <h3>Discord RPC</h3>
+          <p>Full Discord Rich Presence editor with live profile preview, activity types, images/GIFs, elapsed timers, clickable buttons, and saved profiles.</p>
+        </article>
+        <article class="module-card">
+          <div class="module-top"><span class="module-num pm-micro">07</span><span class="module-tag pm-micro">VIDEO</span></div>
+          <h3>Live Wallpaper</h3>
+          <p>Hardware-accelerated DXVA video desktop wallpaper that pauses when covered and natively syncs the first frame to your home and lock screens.</p>
+        </article>
+        <article class="module-card">
+          <div class="module-top"><span class="module-num pm-micro">08</span><span class="module-tag pm-micro">SHELL</span></div>
+          <h3>Desktop Dock</h3>
+          <p>Floating application dock with smooth wave magnification, live window previews, custom Start menu, and intelligent auto-hide.</p>
+        </article>
+        <article class="module-card">
+          <div class="module-top"><span class="module-num pm-micro">09</span><span class="module-tag pm-micro">SHELL</span></div>
+          <h3>Fancy Toolbar</h3>
+          <p>Modular 3-zone top status bar with telemetry, network, audio, calendar flyouts, and a custom system power menu.</p>
+        </article>
       </div>
-      <div class="card">
-        <div class="card-head"><div class="card-icon">◷</div><h3>Desktop Clock</h3></div>
-        <p>Curated lockscreen &amp; editorial clock presets, 1-click Google Fonts downloads, custom line ordering, soft glow, and shareable <code>.wwc</code> preset files.</p>
-      </div>
-      <div class="card">
-        <div class="card-head"><div class="card-icon">⌘</div><h3>Stream Deck</h3></div>
-        <p>Global keyboard &amp; mouse macro deck with smart window toggling (auto-maximized), per-app Spotify volume control, and customizable on-screen notifications.</p>
-      </div>
-      <div class="card">
-        <div class="card-head"><div class="card-icon">◈</div><h3>Universal Game Mode</h3></div>
-        <p>Automatically detects fullscreen and borderless games to pause selected widgets for maximum FPS, then resumes them when you return.</p>
-      </div>
-      <div class="card">
-        <div class="card-head"><div class="card-icon">✦</div><h3>Discord RPC</h3></div>
-        <p>Customize every aspect of your Discord Rich Presence — activity type, details, state, images/GIFs, timers, party size, clickable buttons, and saved profiles.</p>
-      </div>
-    </div>
+    </section>
 
-    <div class="release-box" id="release-box" style="display:none;">
-      <h3 id="release-title">Latest Release Notes</h3>
-      <pre id="release-notes"></pre>
-    </div>
+    <section class="release-section" id="release-box" style="display:none;">
+      <div class="release-box">
+        <div class="release-head">
+          <h3 id="release-title">Latest Release Notes</h3>
+          <span class="pm-micro" style="color: var(--accent);">CHANGELOG</span>
+        </div>
+        <pre id="release-notes"></pre>
+      </div>
+    </section>
 
     <footer>
-      Built by <a href="https://github.com/Wonder-Warrior" target="_blank" rel="noopener">Wonder-Warrior</a> •
-      Open Source on <a href="https://github.com/Wonder-Warrior/Wonder-Widgets" target="_blank" rel="noopener">GitHub</a>
+      <span>Wonder Widgets — Built by <a href="https://github.com/Wonder-Warrior" target="_blank" rel="noopener">Wonder-Warrior</a></span>
+      <span class="pm-micro"><a href="https://github.com/Wonder-Warrior/Wonder-Widgets" target="_blank" rel="noopener">GITHUB REPOSITORY</a></span>
     </footer>
-  </div>
+  </main>
 
   <script>
     (async () => {
@@ -198,7 +515,7 @@
         if (!res.ok) return;
         const rel = await res.json();
         const tag = rel.tag_name || "";
-        if (tag) document.getElementById("ver-badge").textContent = `Latest Release ${tag}`;
+        if (tag) document.getElementById("ver-badge").textContent = `RELEASE ${tag.toUpperCase()}`;
 
         const assets = Array.isArray(rel.assets) ? rel.assets : [];
         const exe = assets.find(a => a.name && a.name.toLowerCase().endsWith(".exe"));
@@ -208,20 +525,20 @@
           const btn = document.getElementById("btn-installer");
           btn.href = exe.browser_download_url;
           const mb = (exe.size / (1024 * 1024)).toFixed(1);
-          btn.textContent = `⬇ Download Installer (${tag} • ${mb} MB)`;
+          btn.textContent = `Download Installer (${tag} · ${mb} MB)`;
         }
         if (zip && zip.browser_download_url) {
           const btn = document.getElementById("btn-portable");
           btn.href = zip.browser_download_url;
           const mb = (zip.size / (1024 * 1024)).toFixed(1);
-          btn.textContent = `📦 Portable ZIP (${mb} MB)`;
+          btn.textContent = `Portable ZIP (${mb} MB)`;
         }
         if (rel.published_at) {
-          const dt = new Date(rel.published_at).toLocaleDateString(undefined, { year: "numeric", month: "short", day: "numeric" });
-          document.getElementById("meta-note").textContent = `Windows 10 / 11 (x64) • Released ${dt} • Built-in Auto-Updater • No Admin Required`;
+          const dt = new Date(rel.published_at).toLocaleDateString(undefined, { year: "numeric", month: "short", day: "numeric" }).toUpperCase();
+          document.getElementById("meta-note").textContent = `WINDOWS 10 / 11 (X64)  /  RELEASED ${dt}  /  AUTO-UPDATER  /  NO ADMIN REQUIRED`;
         }
         if (rel.body && rel.body.trim().length > 0) {
-          document.getElementById("release-title").textContent = `What's New in ${tag}`;
+          document.getElementById("release-title").textContent = `Release Notes — ${tag}`;
           document.getElementById("release-notes").textContent = rel.body.trim();
           document.getElementById("release-box").style.display = "block";
         }

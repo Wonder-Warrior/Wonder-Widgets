@@ -263,20 +263,112 @@ internal static class InstallEngine
 
 internal static class SetupTheme
 {
-    public static readonly Color BgWindow  = Color.FromArgb(6, 9, 8);
-    public static readonly Color BgCardTop = Color.FromArgb(20, 29, 24);
-    public static readonly Color BgCard    = Color.FromArgb(14, 20, 17);
-    public static readonly Color BgInput   = Color.FromArgb(18, 26, 22);
-    public static readonly Color BgHover   = Color.FromArgb(28, 42, 34);
-    public static readonly Color Border    = Color.FromArgb(35, 58, 46);
-    public static readonly Color BorderLit = Color.FromArgb(62, 118, 84);
-    public static readonly Color Brand600  = Color.FromArgb(22, 186, 68);
-    public static readonly Color Brand500  = Color.FromArgb(59, 255, 108);
-    public static readonly Color Brand400  = Color.FromArgb(110, 255, 148);
-    public static readonly Color Brand300  = Color.FromArgb(172, 255, 194);
-    public static readonly Color TextMain  = Color.FromArgb(236, 250, 240);
-    public static readonly Color TextMuted = Color.FromArgb(124, 158, 138);
-    public static readonly Color Danger    = Color.FromArgb(244, 78, 98);
+    public static readonly Color Canvas              = Color.FromArgb(12, 13, 12);         // #0C0D0C
+    public static readonly Color Surface1            = Color.FromArgb(19, 21, 19);         // #131513
+    public static readonly Color Surface2            = Color.FromArgb(27, 30, 27);         // #1B1E1B
+    public static readonly Color BorderDefault       = Color.FromArgb(20, 240, 245, 235);  // rgba(240,245,235,0.08)
+    public static readonly Color BorderHover         = Color.FromArgb(46, 240, 245, 235);  // rgba(240,245,235,0.18)
+    public static readonly Color BorderDefaultOpaque = Color.FromArgb(37, 40, 37);         // #252825
+    public static readonly Color BorderHoverOpaque   = Color.FromArgb(60, 64, 59);         // #3C403B
+    public static readonly Color TextPrimary         = Color.FromArgb(242, 244, 240);      // #F2F4F0
+    public static readonly Color TextSecondary       = Color.FromArgb(155, 160, 151);      // #9BA097
+    public static readonly Color TextMetadata        = Color.FromArgb(95, 100, 92);        // #5F645C
+    public static readonly Color Accent              = Color.FromArgb(180, 240, 48);       // #B4F030
+    public static readonly Color AccentHover         = Color.FromArgb(160, 217, 36);       // #A0D924
+    public static readonly Color AccentTint          = Color.FromArgb(26, 180, 240, 48);   // 10%
+    public static readonly Color AccentBorderTint    = Color.FromArgb(77, 180, 240, 48);   // 30%
+    public static readonly Color TextOnAccent        = Color.FromArgb(12, 13, 12);         // #0C0D0C
+    public static readonly Color Success             = Color.FromArgb(76, 184, 106);       // #4CB86A
+    public static readonly Color Danger              = Color.FromArgb(217, 75, 75);        // #D94B4B
+    public static readonly Color DangerTint          = Color.FromArgb(26, 217, 75, 75);
+
+    public const float RadiusCard    = 6f;
+    public const float RadiusControl = 4f;
+    public const float RadiusBadge   = 2f;
+    public const int TransitionMs    = 150;
+
+    public static readonly string UiFamily      = ResolveFont("Instrument Sans", "Inter", "Segoe UI Variable Text", "Segoe UI");
+    public static readonly string DisplayFamily = ResolveFont("Instrument Sans SemiBold", "Inter SemiBold", "Segoe UI Semibold", "Segoe UI");
+    public static readonly string MonoFamily    = ResolveFont("JetBrains Mono", "Cascadia Mono", "Consolas");
+
+    private static FontStyle SemiBoldStyle(string fam) =>
+        fam.Contains("Semibold", StringComparison.OrdinalIgnoreCase) ? FontStyle.Regular : FontStyle.Bold;
+
+    public static readonly Font FontTitle   = new(DisplayFamily, 20f, SemiBoldStyle(DisplayFamily), GraphicsUnit.Pixel);
+    public static readonly Font FontSection = new(DisplayFamily, 13.5f, SemiBoldStyle(DisplayFamily), GraphicsUnit.Pixel);
+    public static readonly Font FontBody    = new(UiFamily, 13.5f, FontStyle.Regular, GraphicsUnit.Pixel);
+    public static readonly Font FontSmall   = new(UiFamily, 12f, FontStyle.Regular, GraphicsUnit.Pixel);
+    public static readonly Font FontMicro   = new(MonoFamily, 11f, FontStyle.Regular, GraphicsUnit.Pixel);
+
+    private static string ResolveFont(params string[] candidates)
+    {
+        try
+        {
+            using var fc = new InstalledFontCollection();
+            foreach (var c in candidates)
+                foreach (var f in fc.Families)
+                    if (string.Equals(f.Name, c, StringComparison.OrdinalIgnoreCase)) return f.Name;
+        }
+        catch { }
+        return candidates[^1];
+    }
+
+    public static float EaseMechanical(float t)
+    {
+        t = Math.Clamp(t, 0f, 1f);
+        if (t <= 0f) return 0f;
+        if (t >= 1f) return 1f;
+        float u = t;
+        for (int i = 0; i < 4; i++)
+        {
+            float inv = 1f - u;
+            float x = 0.6f * inv * inv * u + u * u * u;
+            float dx = 0.6f * inv * (inv - 2f * u) + 3f * u * u;
+            if (MathF.Abs(dx) < 1e-5f) break;
+            u = Math.Clamp(u - (x - t) / dx, 0f, 1f);
+        }
+        return u * u * (3f - 2f * u);
+    }
+
+    public static Color LerpColor(Color a, Color b, float t)
+    {
+        t = Math.Clamp(t, 0f, 1f);
+        return Color.FromArgb(
+            (int)MathF.Round(a.A + (b.A - a.A) * t),
+            (int)MathF.Round(a.R + (b.R - a.R) * t),
+            (int)MathF.Round(a.G + (b.G - a.G) * t),
+            (int)MathF.Round(a.B + (b.B - a.B) * t));
+    }
+
+    public static void DrawTracked(Graphics g, string text, Font font, Brush brush, float x, float y, float trackingEm)
+    {
+        if (string.IsNullOrEmpty(text)) return;
+        float extraPx = font.Size * trackingEm;
+        using var fmt = StringFormat.GenericTypographic;
+        fmt.FormatFlags |= StringFormatFlags.MeasureTrailingSpaces;
+        float cx = x;
+        for (int i = 0; i < text.Length; i++)
+        {
+            string ch = text.Substring(i, 1);
+            g.DrawString(ch, font, brush, cx, y, fmt);
+            cx += g.MeasureString(ch, font, PointF.Empty, fmt).Width + extraPx;
+        }
+    }
+
+    public static float MeasureTracked(Graphics g, string text, Font font, float trackingEm)
+    {
+        if (string.IsNullOrEmpty(text)) return 0f;
+        float extraPx = font.Size * trackingEm;
+        using var fmt = StringFormat.GenericTypographic;
+        fmt.FormatFlags |= StringFormatFlags.MeasureTrailingSpaces;
+        float w = 0f;
+        for (int i = 0; i < text.Length; i++)
+        {
+            w += g.MeasureString(text.Substring(i, 1), font, PointF.Empty, fmt).Width;
+            if (i < text.Length - 1) w += extraPx;
+        }
+        return w;
+    }
 
     public static GraphicsPath RoundRect(RectangleF r, float rad)
     {
@@ -304,11 +396,16 @@ internal static class SetupTheme
 internal sealed class SetupToggle : Control
 {
     private bool _checked, _hover;
-    private float _anim;
+    private float _anim, _animFrom;
+    private long _animStartMs;
     private readonly System.Windows.Forms.Timer _timer;
 
     [System.ComponentModel.DesignerSerializationVisibility(System.ComponentModel.DesignerSerializationVisibility.Hidden)]
-    public bool Checked { get => _checked; set { _checked = value; _timer.Start(); Invalidate(); } }
+    public bool Checked
+    {
+        get => _checked;
+        set { if (_checked != value) { _checked = value; StartAnim(); } }
+    }
 
     public SetupToggle(string text, bool initial, int width)
     {
@@ -316,7 +413,7 @@ internal sealed class SetupToggle : Control
         Text = text;
         _checked = initial;
         _anim = initial ? 1f : 0f;
-        Size = new Size(width, 30);
+        Size = new Size(width, 28);
         BackColor = Color.Transparent;
         Cursor = Cursors.Hand;
 
@@ -324,15 +421,24 @@ internal sealed class SetupToggle : Control
         _timer.Tick += (_, _) =>
         {
             float target = _checked ? 1f : 0f;
-            _anim += (target - _anim) * 0.32f;
-            if (MathF.Abs(target - _anim) < 0.02f) { _anim = target; _timer.Stop(); }
+            float t = (Environment.TickCount64 - _animStartMs) / (float)SetupTheme.TransitionMs;
+            if (t >= 1f) { _anim = target; _timer.Stop(); }
+            else _anim = _animFrom + (target - _animFrom) * SetupTheme.EaseMechanical(t);
             Invalidate();
         };
     }
 
+    private void StartAnim()
+    {
+        _animFrom = _anim;
+        _animStartMs = Environment.TickCount64;
+        _timer.Start();
+        Invalidate();
+    }
+
     protected override void OnMouseEnter(EventArgs e) { _hover = true; Invalidate(); }
     protected override void OnMouseLeave(EventArgs e) { _hover = false; Invalidate(); }
-    protected override void OnClick(EventArgs e) { if (!Enabled) return; _checked = !_checked; _timer.Start(); Invalidate(); }
+    protected override void OnClick(EventArgs e) { if (!Enabled) return; _checked = !_checked; StartAnim(); }
 
     protected override void Dispose(bool disposing)
     {
@@ -345,41 +451,27 @@ internal sealed class SetupToggle : Control
         var g = e.Graphics;
         SetupTheme.SetupGfx(g);
 
-        const float pw = 40f, ph = 22f;
-        float py = (Height - ph) * 0.5f;
-        var pill = new RectangleF(1, py, pw, ph);
-        using var pp = SetupTheme.RoundRect(pill, ph * 0.5f);
+        const float tw = 38f, th = 20f;
+        float py = (Height - th) * 0.5f;
+        var track = new RectangleF(1f, py, tw, th);
+        using var tp = SetupTheme.RoundRect(track, SetupTheme.RadiusControl);
 
-        if (_anim > 0.05f)
-        {
-            using var gp = SetupTheme.RoundRect(new RectangleF(0, py - 1f, pw + 2f, ph + 2f), (ph + 2f) * 0.5f);
-            using var gb = new SolidBrush(Color.FromArgb((int)(42 * _anim), SetupTheme.Brand500));
-            g.FillPath(gb, gp);
-        }
+        Color fillCol = SetupTheme.LerpColor(SetupTheme.Surface2, SetupTheme.Accent, _anim);
+        Color bdCol = _anim > 0.5f ? SetupTheme.Accent : (_hover ? SetupTheme.BorderHover : SetupTheme.BorderDefault);
+        using (var bg = new SolidBrush(fillCol)) g.FillPath(bg, tp);
+        using (var bd = new Pen(bdCol, 1f)) g.DrawPath(bd, tp);
 
-        using (var bg = new SolidBrush(_hover ? SetupTheme.BgHover : SetupTheme.BgInput))
-            g.FillPath(bg, pp);
+        const float thumbSz = 14f;
+        float tx = track.X + 3f + (track.Width - thumbSz - 6f) * _anim;
+        var thumbR = new RectangleF(tx, py + 3f, thumbSz, thumbSz);
+        using var thP = SetupTheme.RoundRect(thumbR, SetupTheme.RadiusBadge);
+        Color thCol = SetupTheme.LerpColor(_hover ? SetupTheme.TextPrimary : SetupTheme.TextSecondary, SetupTheme.TextOnAccent, _anim);
+        using var thB = new SolidBrush(thCol);
+        g.FillPath(thB, thP);
 
-        if (_anim > 0.01f)
-        {
-            using var grad = new LinearGradientBrush(pill,
-                Color.FromArgb((int)(255 * _anim), SetupTheme.Brand600),
-                Color.FromArgb((int)(255 * _anim), SetupTheme.Brand500), 0f);
-            g.FillPath(grad, pp);
-        }
-
-        using (var bd = new Pen(_anim > 0.5f ? Color.FromArgb(135, SetupTheme.Brand300) : (_hover ? SetupTheme.BorderLit : SetupTheme.Border), 1f))
-            g.DrawPath(bd, pp);
-
-        float td = 16f;
-        float tx = pill.X + 3f + (pill.Width - td - 6f) * _anim;
-        using var th = new SolidBrush(_anim > 0.5f ? Color.FromArgb(245, 255, 248) : Color.FromArgb(155, 185, 168));
-        g.FillEllipse(th, tx, py + 3f, td, td);
-
-        using var f = new Font("Segoe UI", 12.5f, FontStyle.Regular, GraphicsUnit.Pixel);
-        using var tb = new SolidBrush(_checked || _hover ? SetupTheme.TextMain : SetupTheme.TextMuted);
+        using var tb = new SolidBrush(_checked || _hover ? SetupTheme.TextPrimary : SetupTheme.TextSecondary);
         using var fmt = new StringFormat { LineAlignment = StringAlignment.Center };
-        g.DrawString(Text, f, tb, new RectangleF(pw + 11, 0, Width - pw - 11, Height), fmt);
+        g.DrawString(Text, SetupTheme.FontBody, tb, new RectangleF(tw + 10, 0, Width - tw - 10, Height), fmt);
     }
 }
 
@@ -407,50 +499,42 @@ internal sealed class SetupButton : Control
     {
         var g = e.Graphics;
         SetupTheme.SetupGfx(g);
-        float yo = _pressed ? 1f : 0f;
-        var r = new RectangleF(0.5f, 0.5f + yo, Width - 1.5f, Height - 1.5f - yo);
-        using var p = SetupTheme.RoundRect(r, 11);
+        var r = new RectangleF(0.5f, 0.5f, Width - 1.5f, Height - 1.5f);
+        using var p = SetupTheme.RoundRect(r, SetupTheme.RadiusControl);
 
-        if (_primary)
+        if (!Enabled)
         {
-            if (_hover && Enabled)
-            {
-                using var gp = SetupTheme.RoundRect(new RectangleF(0, 0, Width, Height), 12);
-                using var gb = new SolidBrush(Color.FromArgb(45, SetupTheme.Brand500));
-                g.FillPath(gb, gp);
-            }
-            using var grad = new LinearGradientBrush(r,
-                _pressed ? SetupTheme.Brand600 : (_hover ? SetupTheme.Brand500 : SetupTheme.Brand600),
-                _pressed ? SetupTheme.Brand500 : (_hover ? SetupTheme.Brand300 : SetupTheme.Brand400), 15f);
-            g.FillPath(grad, p);
-            using var hi = new Pen(Color.FromArgb(135, 255, 255, 255), 1f);
-            g.DrawLine(hi, r.X + 12, r.Y + 1f, r.Right - 12, r.Y + 1f);
+            using var bg = new SolidBrush(SetupTheme.Surface2);
+            using var bd = new Pen(SetupTheme.BorderDefault, 1f);
+            g.FillPath(bg, p);
+            g.DrawPath(bd, p);
+        }
+        else if (_primary)
+        {
+            using var bg = new SolidBrush(_pressed || _hover ? SetupTheme.AccentHover : SetupTheme.Accent);
+            g.FillPath(bg, p);
         }
         else
         {
-            using var bg = new SolidBrush(_hover ? SetupTheme.BgHover : SetupTheme.BgInput);
-            using var bd = new Pen(_hover ? SetupTheme.BorderLit : SetupTheme.Border, 1f);
+            using var bg = new SolidBrush(_pressed ? SetupTheme.Surface1 : SetupTheme.Surface2);
+            using var bd = new Pen(_hover ? SetupTheme.BorderHover : SetupTheme.BorderDefault, 1f);
             g.FillPath(bg, p);
             g.DrawPath(bd, p);
         }
 
-        using var f = new Font("Segoe UI Semibold", 13.5f, FontStyle.Bold, GraphicsUnit.Pixel);
-        using var tb = new SolidBrush(!Enabled ? SetupTheme.TextMuted : (_primary ? SetupTheme.BgWindow : SetupTheme.TextMain));
+        Color fg = !Enabled ? SetupTheme.TextMetadata : (_primary ? SetupTheme.TextOnAccent : SetupTheme.TextPrimary);
+        using var tb = new SolidBrush(fg);
         using var fmt = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center };
-        g.DrawString(Text, f, tb, r, fmt);
+        g.DrawString(Text, SetupTheme.FontSection, tb, r, fmt);
     }
 }
 
 internal sealed class InstallerForm : Form
 {
-    private static readonly (string Glyph, string Name)[] AddonChips =
+    private static readonly string[] ModuleTags =
     [
-        ("◷", "Clock"),
-        ("♫", "Music & EQ"),
-        ("♪", "Lyrics"),
-        ("⌘", "Stream Deck"),
-        ("◈", "Game Mode"),
-        ("✦", "Discord RPC")
+        "CLOCK", "MUSIC & EQ", "LYRICS", "STREAM DECK", "GAME MODE",
+        "DISCORD RPC", "WALLPAPER", "DOCK", "TOOLBAR"
     ];
 
     private readonly TextBox _pathBox;
@@ -460,26 +544,26 @@ internal sealed class InstallerForm : Form
     private readonly SetupToggle _tLaunch;
     private readonly SetupButton _btnBrowse;
     private readonly SetupButton _btnInstall;
-    private readonly System.Windows.Forms.Timer _animTimer;
+    private readonly System.Windows.Forms.Timer _progressTimer;
 
-    private float _phase;
     private float _targetProgress;
     private float _visualProgress;
-    private string _statusText = "Ready to install all 6 modular desktop widgets.";
+    private string _statusText = "Ready to install all 9 modular desktop widgets.";
     private bool _installing;
     private bool _installed;
     private bool _failed;
     private bool _hoverClose;
     private bool _hoverMin;
+    private bool _pathFocused;
 
     public InstallerForm()
     {
         Text = $"Wonder Widgets Setup v{Program.InstallerVersion}";
         FormBorderStyle = FormBorderStyle.None;
         StartPosition = FormStartPosition.CenterScreen;
-        Size = new Size(640, 530);
-        BackColor = SetupTheme.BgWindow;
-        ForeColor = SetupTheme.TextMain;
+        Size = new Size(640, 520);
+        BackColor = SetupTheme.Canvas;
+        ForeColor = SetupTheme.TextPrimary;
         DoubleBuffered = true;
 
         try
@@ -489,34 +573,39 @@ internal sealed class InstallerForm : Form
         }
         catch { }
 
-        // Path input inside custom rounded dark container
+        // Flat Surface2 path input with 4px radius & hairline focus ring
         var pathHost = new Panel
         {
-            Location = new Point(44, 240),
-            Size = new Size(444, 36),
-            BackColor = SetupTheme.BgInput
+            Location = new Point(44, 236),
+            Size = new Size(444, 34),
+            BackColor = SetupTheme.Surface1
         };
         pathHost.Paint += (_, e) =>
         {
             SetupTheme.SetupGfx(e.Graphics);
-            using var p = SetupTheme.RoundRect(new RectangleF(0.5f, 0.5f, pathHost.Width - 1.5f, pathHost.Height - 1.5f), 10);
-            using var pen = new Pen(SetupTheme.BorderLit, 1f);
+            var r = new RectangleF(0.5f, 0.5f, pathHost.Width - 1.5f, pathHost.Height - 1.5f);
+            using var p = SetupTheme.RoundRect(r, SetupTheme.RadiusControl);
+            using var bg = new SolidBrush(SetupTheme.Surface2);
+            using var pen = new Pen(_pathFocused ? SetupTheme.AccentBorderTint : SetupTheme.BorderDefault, 1f);
+            e.Graphics.FillPath(bg, p);
             e.Graphics.DrawPath(pen, p);
         };
         _pathBox = new TextBox
         {
             Text = Program.DefaultInstallDir(),
             BorderStyle = BorderStyle.None,
-            BackColor = SetupTheme.BgInput,
-            ForeColor = SetupTheme.TextMain,
-            Font = new Font("Segoe UI", 13f, FontStyle.Regular, GraphicsUnit.Pixel),
-            Location = new Point(12, 9),
-            Size = new Size(420, 20)
+            BackColor = SetupTheme.Surface2,
+            ForeColor = SetupTheme.TextPrimary,
+            Font = SetupTheme.FontBody,
+            Location = new Point(10, 8),
+            Size = new Size(424, 18)
         };
+        _pathBox.GotFocus += (_, _) => { _pathFocused = true; pathHost.Invalidate(); };
+        _pathBox.LostFocus += (_, _) => { _pathFocused = false; pathHost.Invalidate(); };
         pathHost.Controls.Add(_pathBox);
         Controls.Add(pathHost);
 
-        _btnBrowse = new SetupButton("Browse", 98, 36) { Location = new Point(498, 240) };
+        _btnBrowse = new SetupButton("Browse", 98, 34) { Location = new Point(498, 236) };
         _btnBrowse.Click += (_, _) =>
         {
             using var dlg = new FolderBrowserDialog { SelectedPath = _pathBox.Text };
@@ -525,29 +614,30 @@ internal sealed class InstallerForm : Form
         };
         Controls.Add(_btnBrowse);
 
-        // 2x2 Animated Toggle Switches
-        _tDesktop   = new SetupToggle("Create Desktop shortcut", true, 260)      { Location = new Point(44, 298) };
-        _tStartMenu = new SetupToggle("Create Start Menu shortcut", true, 260)   { Location = new Point(324, 298) };
-        _tStartup   = new SetupToggle("Start with Windows", true, 260)           { Location = new Point(44, 338) };
-        _tLaunch    = new SetupToggle("Launch after installation", true, 260)    { Location = new Point(324, 338) };
+        // 2x2 Mechanical Toggles
+        _tDesktop   = new SetupToggle("Create Desktop shortcut", true, 260)    { Location = new Point(44, 294) };
+        _tStartMenu = new SetupToggle("Create Start Menu shortcut", true, 260) { Location = new Point(324, 294) };
+        _tStartup   = new SetupToggle("Start with Windows", true, 260)         { Location = new Point(44, 332) };
+        _tLaunch    = new SetupToggle("Launch after installation", true, 260)  { Location = new Point(324, 332) };
         Controls.AddRange([_tDesktop, _tStartMenu, _tStartup, _tLaunch]);
 
-        _btnInstall = new SetupButton("Install Wonder Widgets", 220, 40, primary: true) { Location = new Point(392, 464) };
+        _btnInstall = new SetupButton("Install Wonder Widgets", 216, 38, primary: true) { Location = new Point(396, 456) };
         _btnInstall.Click += OnInstallClick;
         Controls.Add(_btnInstall);
 
-        _animTimer = new System.Windows.Forms.Timer { Interval = 24 };
-        _animTimer.Tick += (_, _) =>
+        _progressTimer = new System.Windows.Forms.Timer { Interval = 16 };
+        _progressTimer.Tick += (_, _) =>
         {
-            _phase = (_phase + 0.035f) % (MathF.PI * 2f);
-            if (MathF.Abs(_targetProgress - _visualProgress) > 0.1f)
-                _visualProgress += (_targetProgress - _visualProgress) * 0.18f;
+            if (MathF.Abs(_targetProgress - _visualProgress) > 0.2f)
+                _visualProgress += (_targetProgress - _visualProgress) * 0.22f;
             else
+            {
                 _visualProgress = _targetProgress;
-            Invalidate(new Rectangle(0, 0, Width, 200));
-            Invalidate(new Rectangle(0, 392, Width, 66));
+                if (!_installing) _progressTimer.Stop();
+            }
+            Invalidate(new Rectangle(0, 96, Width, 96));
+            Invalidate(new Rectangle(0, 392, Width, 56));
         };
-        _animTimer.Start();
     }
 
     protected override CreateParams CreateParams
@@ -555,7 +645,7 @@ internal sealed class InstallerForm : Form
         get
         {
             var cp = base.CreateParams;
-            cp.ExStyle |= 0x02000000; // WS_EX_COMPOSITED
+            cp.ExStyle |= 0x02000000;
             return cp;
         }
     }
@@ -565,18 +655,18 @@ internal sealed class InstallerForm : Form
         base.OnHandleCreated(e);
         int dark = 1;
         DwmSetWindowAttribute(Handle, 20, ref dark, sizeof(int));
-        int corner = 2; // DWMWCP_ROUND
+        int corner = 3; // DWMWCP_ROUNDSMALL (tight Precision Matte corner)
         DwmSetWindowAttribute(Handle, 33, ref corner, sizeof(int));
     }
 
     protected override void Dispose(bool disposing)
     {
-        if (disposing) { _animTimer.Stop(); _animTimer.Dispose(); }
+        if (disposing) { _progressTimer.Stop(); _progressTimer.Dispose(); }
         base.Dispose(disposing);
     }
 
-    private Rectangle CloseBtnRect => new(Width - 44, 12, 30, 28);
-    private Rectangle MinBtnRect => new(Width - 78, 12, 30, 28);
+    private Rectangle CloseBtnRect => new(Width - 40, 12, 28, 28);
+    private Rectangle MinBtnRect => new(Width - 72, 12, 28, 28);
 
     protected override void OnMouseMove(MouseEventArgs e)
     {
@@ -587,7 +677,7 @@ internal sealed class InstallerForm : Form
             _hoverClose = hc;
             _hoverMin = hm;
             Cursor = (hc || hm) ? Cursors.Hand : Cursors.Default;
-            Invalidate(new Rectangle(Width - 90, 0, 90, 48));
+            Invalidate(new Rectangle(Width - 84, 0, 84, 48));
         }
         base.OnMouseMove(e);
     }
@@ -609,7 +699,7 @@ internal sealed class InstallerForm : Form
             if (e.Y < 180)
             {
                 ReleaseCapture();
-                SendMessage(Handle, 0x00A1, 2, 0); // HT_CAPTION drag
+                SendMessage(Handle, 0x00A1, 2, 0);
                 return;
             }
         }
@@ -621,177 +711,139 @@ internal sealed class InstallerForm : Form
         var g = e.Graphics;
         SetupTheme.SetupGfx(g);
 
-        // 1. Animated Emerald Aurora Hero Glow
-        float driftX = MathF.Sin(_phase) * 42f;
-        float driftY = MathF.Cos(_phase * 0.7f) * 14f;
-        using (var gp = new GraphicsPath())
-        {
-            gp.AddEllipse(80f + driftX, -90f + driftY, 480f, 240f);
-            using var pgb = new PathGradientBrush(gp)
-            {
-                CenterColor = Color.FromArgb(46, SetupTheme.Brand500),
-                SurroundColors = [Color.FromArgb(0, SetupTheme.Brand500)]
-            };
-            g.FillPath(pgb, gp);
-        }
+        // Top header band (Surface1 + 1px hairline bottom border — zero aurora blobs, zero gradients)
+        using (var hdrBg = new SolidBrush(SetupTheme.Surface1))
+            g.FillRectangle(hdrBg, 1, 1, Width - 2, 88);
+        using (var hdrDiv = new Pen(SetupTheme.BorderDefault, 1f))
+            g.DrawLine(hdrDiv, 1, 89, Width - 2, 89);
 
         // Window controls (— and ×)
-        using (var fWin = new Font("Segoe UI", 13f, FontStyle.Regular, GraphicsUnit.Pixel))
         using (var fmtC = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center })
         {
             if (_hoverMin)
             {
-                using var mp = SetupTheme.RoundRect(MinBtnRect, 8);
-                using var mb = new SolidBrush(SetupTheme.BgHover);
+                using var mp = SetupTheme.RoundRect(MinBtnRect, SetupTheme.RadiusControl);
+                using var mb = new SolidBrush(SetupTheme.Surface2);
                 g.FillPath(mb, mp);
             }
-            using (var mTxt = new SolidBrush(_hoverMin ? SetupTheme.TextMain : SetupTheme.TextMuted))
-                g.DrawString("—", fWin, mTxt, MinBtnRect, fmtC);
+            using (var mTxt = new SolidBrush(_hoverMin ? SetupTheme.TextPrimary : SetupTheme.TextSecondary))
+                g.DrawString("—", SetupTheme.FontBody, mTxt, MinBtnRect, fmtC);
 
             if (_hoverClose)
             {
-                using var cp = SetupTheme.RoundRect(CloseBtnRect, 8);
-                using var cb = new SolidBrush(Color.FromArgb(65, SetupTheme.Danger));
+                using var cp = SetupTheme.RoundRect(CloseBtnRect, SetupTheme.RadiusControl);
+                using var cb = new SolidBrush(SetupTheme.DangerTint);
                 g.FillPath(cb, cp);
             }
-            using (var cTxt = new SolidBrush(_hoverClose ? SetupTheme.Danger : SetupTheme.TextMuted))
-                g.DrawString("✕", fWin, cTxt, CloseBtnRect, fmtC);
+            using (var cTxt = new SolidBrush(_hoverClose ? SetupTheme.Danger : SetupTheme.TextSecondary))
+                g.DrawString("×", SetupTheme.FontTitle, cTxt, CloseBtnRect, fmtC);
         }
 
-        // 2. Branded Hero Header
-        var emblem = new RectangleF(28, 28, 46, 46);
-        using (var eg = SetupTheme.RoundRect(new RectangleF(24, 24, 54, 54), 16))
-        using (var egb = new SolidBrush(Color.FromArgb(42, SetupTheme.Brand500)))
-            g.FillPath(egb, eg);
-        using (var ep = SetupTheme.RoundRect(emblem, 13))
-        using (var eGrad = new LinearGradientBrush(emblem, SetupTheme.Brand600, SetupTheme.Brand300, -45f))
-            g.FillPath(eGrad, ep);
-        using (var barBr = new SolidBrush(SetupTheme.BgWindow))
+        // Crisp 4px-radius flat Signal Lime emblem with dark #0C0D0C bars
+        var emblem = new RectangleF(28, 22, 40, 40);
+        using (var ep = SetupTheme.RoundRect(emblem, SetupTheme.RadiusControl))
+        using (var eBg = new SolidBrush(SetupTheme.Accent))
+            g.FillPath(eBg, ep);
+        using (var barBr = new SolidBrush(SetupTheme.TextOnAccent))
         {
-            g.FillRectangle(barBr, 40f, 48f, 4.5f, 14f);
-            g.FillRectangle(barBr, 48.5f, 39f, 5.0f, 23f);
-            g.FillRectangle(barBr, 57.5f, 44f, 4.5f, 18f);
+            g.FillRectangle(barBr, 37.5f, 39.5f, 4.0f, 12.5f);
+            g.FillRectangle(barBr, 45.5f, 31.5f, 4.0f, 20.5f);
+            g.FillRectangle(barBr, 53.5f, 35.5f, 4.0f, 16.5f);
         }
 
-        using (var fHero = new Font("Segoe UI", 22f, FontStyle.Bold, GraphicsUnit.Pixel))
-        using (var fSub = new Font("Segoe UI", 12.5f, FontStyle.Regular, GraphicsUnit.Pixel))
-        using (var bMain = new SolidBrush(SetupTheme.TextMain))
-        using (var bBrand = new SolidBrush(SetupTheme.Brand500))
-        using (var bMuted = new SolidBrush(SetupTheme.TextMuted))
+        using (var bPri = new SolidBrush(SetupTheme.TextPrimary))
+        using (var bSec = new SolidBrush(SetupTheme.TextSecondary))
+        using (var bMeta = new SolidBrush(SetupTheme.TextMetadata))
         {
-            g.DrawString("WONDER", fHero, bMain, 88, 28);
-            g.DrawString("WIDGETS", fHero, bBrand, 192, 28);
-            g.DrawString("Modular Desktop Widgets Suite  •  No Admin Required", fSub, bMuted, 89, 58);
+            SetupTheme.DrawTracked(g, "Wonder Widgets", SetupTheme.FontTitle, bPri, 80f, 21f, -0.025f);
+            float titleW = SetupTheme.MeasureTracked(g, "Wonder Widgets", SetupTheme.FontTitle, -0.025f);
 
-            // Version pill
-            var vp = new RectangleF(302, 32, 56, 22);
-            using var vPath = SetupTheme.RoundRect(vp, 11);
-            using var vBg = new SolidBrush(Color.FromArgb(26, SetupTheme.Brand500));
-            using var vBd = new Pen(Color.FromArgb(80, SetupTheme.Brand500), 1f);
-            using var fmtC = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center };
-            using var fVer = new Font("Segoe UI Semibold", 11f, FontStyle.Bold, GraphicsUnit.Pixel);
+            // 2px micro version badge
+            string verStr = $"V{Program.InstallerVersion}";
+            float vw = MathF.Max(48f, SetupTheme.MeasureTracked(g, verStr, SetupTheme.FontMicro, 0.08f) + 12f);
+            var vp = new RectangleF(80f + titleW + 12f, 23f, vw, 20f);
+            using var vPath = SetupTheme.RoundRect(vp, SetupTheme.RadiusBadge);
+            using var vBg = new SolidBrush(SetupTheme.Surface2);
+            using var vBd = new Pen(SetupTheme.BorderDefault, 1f);
             g.FillPath(vBg, vPath);
             g.DrawPath(vBd, vPath);
-            g.DrawString($"v{Program.InstallerVersion}", fVer, bBrand, vp, fmtC);
+            float vtw = SetupTheme.MeasureTracked(g, verStr, SetupTheme.FontMicro, 0.08f);
+            SetupTheme.DrawTracked(g, verStr, SetupTheme.FontMicro, bSec, vp.X + (vp.Width - vtw) * 0.5f, vp.Y + 4f, 0.08f);
+
+            SetupTheme.DrawTracked(g, "MODULAR DESKTOP SUITE  /  NO ADMIN REQUIRED", SetupTheme.FontMicro, bMeta, 80f, 49f, 0.08f);
         }
 
-        // 3. Interactive Addon Chips Row (light up sequentially during install!)
+        // Included module micro tags (2px radius, JetBrains Mono uppercase)
         float chipX = 28f;
-        float chipY = 102f;
-        using (var fChip = new Font("Segoe UI Semibold", 11f, FontStyle.Bold, GraphicsUnit.Pixel))
-        using (var fmtC = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center })
+        float chipY = 104f;
+        int litCount = _installed ? ModuleTags.Length : (_installing ? (int)MathF.Ceiling((_visualProgress / 100f) * ModuleTags.Length) : 0);
+        for (int i = 0; i < ModuleTags.Length; i++)
         {
-            int litCount = _installed ? AddonChips.Length : (_installing ? (int)MathF.Ceiling((_visualProgress / 100f) * AddonChips.Length) : AddonChips.Length);
-            for (int i = 0; i < AddonChips.Length; i++)
+            string label = ModuleTags[i];
+            float tw = SetupTheme.MeasureTracked(g, label, SetupTheme.FontMicro, 0.08f);
+            float cw = tw + 14f;
+            if (chipX + cw > Width - 28f)
             {
-                string label = $"{AddonChips[i].Glyph}  {AddonChips[i].Name}";
-                float cw = g.MeasureString(label, fChip).Width + 16f;
-                if (chipX + cw > Width - 28f)
-                {
-                    chipX = 28f;
-                    chipY += 32f;
-                }
-                bool active = i < litCount;
-                var cr = new RectangleF(chipX, chipY, cw, 25f);
-                using var cp = SetupTheme.RoundRect(cr, 12.5f);
-                using var cBg = new SolidBrush(active ? Color.FromArgb(_installing || _installed ? 38 : 20, SetupTheme.Brand500) : SetupTheme.BgCard);
-                using var cBd = new Pen(active ? Color.FromArgb(_installing || _installed ? 120 : 60, SetupTheme.Brand500) : SetupTheme.Border, 1f);
-                using var cTxt = new SolidBrush(active ? SetupTheme.Brand300 : SetupTheme.TextMuted);
-                g.FillPath(cBg, cp);
-                g.DrawPath(cBd, cp);
-                g.DrawString(label, fChip, cTxt, cr, fmtC);
-                chipX += cw + 8f;
+                chipX = 28f;
+                chipY += 28f;
             }
+            bool lit = (_installing || _installed) && i < litCount;
+            var cr = new RectangleF(chipX, chipY, cw, 22f);
+            using var cp = SetupTheme.RoundRect(cr, SetupTheme.RadiusBadge);
+            using var cBg = new SolidBrush(lit ? SetupTheme.AccentTint : SetupTheme.Surface1);
+            using var cBd = new Pen(lit ? SetupTheme.AccentBorderTint : SetupTheme.BorderDefault, 1f);
+            using var cTxt = new SolidBrush(lit ? SetupTheme.Accent : SetupTheme.TextSecondary);
+            g.FillPath(cBg, cp);
+            g.DrawPath(cBd, cp);
+            SetupTheme.DrawTracked(g, label, SetupTheme.FontMicro, cTxt, cr.X + 7f, cr.Y + 5f, 0.08f);
+            chipX += cw + 6f;
         }
 
-        // 4. Main Settings Glass Card
-        var cardR = new RectangleF(28, 196, Width - 56, 190);
-        using (var cardP = SetupTheme.RoundRect(cardR, 16))
+        // Flat Surface1 configuration card (6px radius, 1px hairline border)
+        var cardR = new RectangleF(28, 192, Width - 56, 186);
+        using (var cardP = SetupTheme.RoundRect(cardR, SetupTheme.RadiusCard))
+        using (var fill = new SolidBrush(SetupTheme.Surface1))
+        using (var bd = new Pen(SetupTheme.BorderDefault, 1f))
         {
-            using (var fill = new LinearGradientBrush(cardR, SetupTheme.BgCardTop, SetupTheme.BgCard, 90f))
-                g.FillPath(fill, cardP);
-            using (var rim = new Pen(Color.FromArgb(45, SetupTheme.Brand300), 1f))
-                g.DrawLine(rim, cardR.X + 16, cardR.Y + 1f, cardR.Right - 16, cardR.Y + 1f);
-            using (var bd = new Pen(SetupTheme.Border, 1f))
-                g.DrawPath(bd, cardP);
+            g.FillPath(fill, cardP);
+            g.DrawPath(bd, cardP);
         }
 
-        using (var fLbl = new Font("Segoe UI Semibold", 11.5f, FontStyle.Bold, GraphicsUnit.Pixel))
-        using (var bMuted = new SolidBrush(SetupTheme.TextMuted))
-            g.DrawString("INSTALL LOCATION", fLbl, bMuted, 44, 216);
+        using (var bMeta = new SolidBrush(SetupTheme.TextMetadata))
+            SetupTheme.DrawTracked(g, "INSTALL LOCATION", SetupTheme.FontMicro, bMeta, 44f, 212f, 0.08f);
 
-        // 5. Luminous Shimmer Progress Bar + Live Status
-        using (var fSt = new Font("Segoe UI", 12f, FontStyle.Regular, GraphicsUnit.Pixel))
-        using (var fPct = new Font("Consolas", 12f, FontStyle.Bold, GraphicsUnit.Pixel))
-        using (var bSt = new SolidBrush(_failed ? SetupTheme.Danger : (_installed ? SetupTheme.Brand400 : SetupTheme.TextMuted)))
-        using (var bPct = new SolidBrush(SetupTheme.Brand400))
+        // Status & flat 4px progress bar (zero glow, zero gradient, zero shimmer)
+        using (var bSt = new SolidBrush(_failed ? SetupTheme.Danger : (_installed ? SetupTheme.Success : SetupTheme.TextSecondary)))
+        using (var bPct = new SolidBrush(SetupTheme.Accent))
         using (var rFmt = new StringFormat { Alignment = StringAlignment.Far })
         {
-            g.DrawString(_statusText, fSt, bSt, new RectangleF(28, 404, Width - 120, 20));
+            g.DrawString(_statusText, SetupTheme.FontSmall, bSt, new RectangleF(28, 398, Width - 120, 20));
             if (_installing || _installed)
-                g.DrawString($"{(int)MathF.Round(_visualProgress)}%", fPct, bPct, new RectangleF(Width - 100, 404, 72, 20), rFmt);
+                g.DrawString($"{(int)MathF.Round(_visualProgress)}%", SetupTheme.FontMicro, bPct, new RectangleF(Width - 100, 399, 72, 20), rFmt);
         }
 
-        var trackR = new RectangleF(28, 430, Width - 56, 10);
-        using (var tp = SetupTheme.RoundRect(trackR, 5))
-        using (var tBg = new SolidBrush(SetupTheme.BgInput))
-        using (var tBd = new Pen(SetupTheme.Border, 1f))
+        var trackR = new RectangleF(28, 424, Width - 56, 4);
+        using (var tp = SetupTheme.RoundRect(trackR, SetupTheme.RadiusBadge))
+        using (var tBg = new SolidBrush(SetupTheme.Surface2))
         {
             g.FillPath(tBg, tp);
-            g.DrawPath(tBd, tp);
-
             if (_visualProgress > 0.5f)
             {
-                float fw = MathF.Max(10f, trackR.Width * Math.Clamp(_visualProgress, 0f, 100f) / 100f);
+                float fw = MathF.Max(4f, trackR.Width * Math.Clamp(_visualProgress, 0f, 100f) / 100f);
                 var fillR = new RectangleF(trackR.X, trackR.Y, fw, trackR.Height);
-                using var fp = SetupTheme.RoundRect(fillR, 5);
-                using var fGlow = new SolidBrush(Color.FromArgb(42, SetupTheme.Brand500));
-                g.FillRectangle(fGlow, fillR.X, fillR.Y - 2f, fillR.Width, fillR.Height + 4f);
-                using var fGrad = new LinearGradientBrush(trackR, SetupTheme.Brand600, SetupTheme.Brand300, 0f);
-                g.FillPath(fGrad, fp);
-
-                // Shimmer sweep while installing
-                if (_installing)
-                {
-                    var st = g.Save();
-                    g.SetClip(fp);
-                    float sweepX = trackR.X + ((_phase / (MathF.PI * 2f)) * (fw + 120f)) - 60f;
-                    var swR = new RectangleF(sweepX, trackR.Y, 60f, trackR.Height);
-                    using var swBr = new LinearGradientBrush(swR, Color.FromArgb(0, 255, 255, 255), Color.FromArgb(145, 255, 255, 255), 0f);
-                    g.FillRectangle(swBr, swR);
-                    g.Restore(st);
-                }
+                using var fp = SetupTheme.RoundRect(fillR, SetupTheme.RadiusBadge);
+                using var fBr = new SolidBrush(_failed ? SetupTheme.Danger : SetupTheme.Accent);
+                g.FillPath(fBr, fp);
             }
         }
 
-        // Bottom left subtle footer note
-        using (var fFoot = new Font("Segoe UI", 11f, FontStyle.Regular, GraphicsUnit.Pixel))
-        using (var bMuted = new SolidBrush(SetupTheme.TextMuted))
-            g.DrawString("Your existing Config\\ settings are always preserved.", fFoot, bMuted, 28, 478);
+        // Bottom left footer note
+        using (var bMeta = new SolidBrush(SetupTheme.TextMetadata))
+            g.DrawString("Your existing Config\\ settings are preserved across updates.", SetupTheme.FontSmall, bMeta, 28, 468);
 
-        // Outer window subtle emerald hairline frame
-        using (var frameP = SetupTheme.RoundRect(new RectangleF(0.5f, 0.5f, Width - 1.5f, Height - 1.5f), 12))
-        using (var framePen = new Pen(Color.FromArgb(90, SetupTheme.BorderLit), 1f))
+        // Outer window 1px hairline border
+        using (var frameP = SetupTheme.RoundRect(new RectangleF(0.5f, 0.5f, Width - 1.5f, Height - 1.5f), SetupTheme.RadiusCard))
+        using (var framePen = new Pen(SetupTheme.BorderHover, 1f))
             g.DrawPath(framePen, frameP);
     }
 
@@ -815,6 +867,7 @@ internal sealed class InstallerForm : Form
         _tStartMenu.Enabled = false;
         _tStartup.Enabled = false;
         _tLaunch.Enabled = false;
+        _progressTimer.Start();
 
         bool desk = _tDesktop.Checked;
         bool sm = _tStartMenu.Checked;

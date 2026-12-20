@@ -57,102 +57,88 @@ public sealed class DashboardForm : Form
         Icon = _bigIcon;
         Text = "Wonder Widgets";
 
-        // 1. Ambient Emerald Branded Header Bar
-        var titleBar = new Panel { Dock = DockStyle.Top, Size = new Size(ClientSize.Width, 54), BackColor = WonderTheme.BgSidebar };
+        // 1. Flat Precision Matte Header Bar (Surface1 + 1px bottom hairline — zero glow, zero gradient)
+        var titleBar = new Panel { Dock = DockStyle.Top, Size = new Size(ClientSize.Width, 52), BackColor = WonderTheme.Surface1 };
         titleBar.Paint += (_, e) =>
         {
             var g = e.Graphics;
             WonderTheme.SetupGfx(g);
 
-            // Subtle ambient emerald glow behind emblem
-            using (var gp = new GraphicsPath())
+            // Crisp 4px-radius flat Signal Lime emblem with dark #0C0D0C bars
+            var logoR = new RectangleF(16, 14, 24, 24);
+            using (var logoP = WonderTheme.RoundRect(logoR, WonderTheme.RadiusControl))
+            using (var logoBr = new SolidBrush(WonderTheme.Accent))
+                g.FillPath(logoBr, logoP);
+
+            using (var bar = new SolidBrush(WonderTheme.TextOnAccent))
             {
-                gp.AddEllipse(-30, -36, 260, 126);
-                using var pgb = new PathGradientBrush(gp)
-                {
-                    CenterColor = Color.FromArgb(34, WonderTheme.Brand500),
-                    SurroundColors = [Color.FromArgb(0, WonderTheme.Brand500)]
-                };
-                g.FillPath(pgb, gp);
+                g.FillRectangle(bar, 21.5f, 24.5f, 2.5f, 7.5f);
+                g.FillRectangle(bar, 26.5f, 19.5f, 2.5f, 12.5f);
+                g.FillRectangle(bar, 31.5f, 22.0f, 2.5f, 10.0f);
             }
 
-            // Glowing rounded emblem
-            var logoR = new RectangleF(18, 13, 28, 28);
-            using (var glowR = WonderTheme.RoundRect(new RectangleF(16, 11, 32, 32), 10))
-            using (var glowBr = new SolidBrush(Color.FromArgb(45, WonderTheme.Brand500)))
-                g.FillPath(glowBr, glowR);
+            using var tbPri = new SolidBrush(WonderTheme.TextPrimary);
+            using var tbSec = new SolidBrush(WonderTheme.TextSecondary);
+            WonderTheme.DrawTrackedString(g, "Wonder", WonderTheme.FontBrand, tbPri, 48f, 17f, WonderTheme.TrackingDisplay);
+            float w1 = WonderTheme.MeasureTrackedWidth(g, "Wonder", WonderTheme.FontBrand, WonderTheme.TrackingDisplay);
+            WonderTheme.DrawTrackedString(g, "Widgets", WonderTheme.FontBrand, tbSec, 48f + w1 + 5f, 17f, WonderTheme.TrackingDisplay);
+            float w2 = WonderTheme.MeasureTrackedWidth(g, "Widgets", WonderTheme.FontBrand, WonderTheme.TrackingDisplay);
 
-            using (var logoP = WonderTheme.RoundRect(logoR, 8))
-            using (var grad = new LinearGradientBrush(logoR, WonderTheme.Brand600, WonderTheme.Brand300, -45f))
-                g.FillPath(grad, logoP);
-
-            using (var bar = new SolidBrush(WonderTheme.BgWindow))
-            {
-                g.FillRectangle(bar, 25f, 25, 3.0f, 8.5f);
-                g.FillRectangle(bar, 30.5f, 19.5f, 3.2f, 14f);
-                g.FillRectangle(bar, 36.2f, 22.5f, 3.0f, 11f);
-            }
-
-            using var tbW = new SolidBrush(WonderTheme.TextMain);
-            using var tbG = new SolidBrush(WonderTheme.Brand500);
-            g.DrawString("WONDER", WonderTheme.FontBrand, tbW, 56, 16);
-            g.DrawString("WIDGETS", WonderTheme.FontBrand, tbG, 131, 16);
-
-            // Version pill badge
-            var verRect = new RectangleF(214, 17, 50, 20);
-            using (var vp = WonderTheme.RoundRect(verRect, 10))
-            using (var vBg = new SolidBrush(Color.FromArgb(24, WonderTheme.Brand500)))
-            using (var vBd = new Pen(Color.FromArgb(65, WonderTheme.Brand500), 1f))
-            using (var vTxt = new SolidBrush(WonderTheme.Brand400))
-            using (var fmtC = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center })
+            // Crisp 2px-radius micro version badge
+            string verStr = $"V{AppVersion}";
+            float vw = MathF.Max(46f, WonderTheme.MeasureTrackedWidth(g, verStr, WonderTheme.FontMicro, WonderTheme.TrackingMicro) + 12f);
+            var verRect = new RectangleF(48f + w1 + w2 + 16f, 16f, vw, 20f);
+            using (var vp = WonderTheme.RoundRect(verRect, WonderTheme.RadiusBadge))
+            using (var vBg = new SolidBrush(WonderTheme.Surface2))
+            using (var vBd = new Pen(WonderTheme.BorderDefault, 1f))
+            using (var vTxt = new SolidBrush(WonderTheme.TextSecondary))
             {
                 g.FillPath(vBg, vp);
                 g.DrawPath(vBd, vp);
-                g.DrawString($"v{AppVersion}", WonderTheme.FontSmall, vTxt, verRect, fmtC);
+                float tw = WonderTheme.MeasureTrackedWidth(g, verStr, WonderTheme.FontMicro, WonderTheme.TrackingMicro);
+                WonderTheme.DrawTrackedString(g, verStr, WonderTheme.FontMicro, vTxt, verRect.X + (verRect.Width - tw) * 0.5f, verRect.Y + 4f, WonderTheme.TrackingMicro);
             }
 
-            // Neon gradient bottom divider
-            using var divGrad = new LinearGradientBrush(new PointF(0, titleBar.Height - 1), new PointF(titleBar.Width, titleBar.Height - 1),
-                Color.FromArgb(120, WonderTheme.Brand500), Color.FromArgb(30, WonderTheme.Border));
-            using var div = new Pen(divGrad, 1f);
+            // Live status dot + micro count (left of Exit button)
+            int activeCount = _manager.Addons.Count(a => a.IsRunning);
+            string statusStr = activeCount == 1 ? "1 ACTIVE" : $"{activeCount} ACTIVE";
+            float sw = WonderTheme.MeasureTrackedWidth(g, statusStr, WonderTheme.FontMicro, WonderTheme.TrackingMicro);
+            float sx = titleBar.Width - 96f - sw;
+            using (var dotBr = new SolidBrush(activeCount > 0 ? WonderTheme.Accent : WonderTheme.TextMetadata))
+                g.FillEllipse(dotBr, sx - 12f, 23f, 6f, 6f);
+            using (var stBr = new SolidBrush(WonderTheme.TextSecondary))
+                WonderTheme.DrawTrackedString(g, statusStr, WonderTheme.FontMicro, stBr, sx, 20f, WonderTheme.TrackingMicro);
+
+            // Crisp 1px hairline bottom border
+            using var div = new Pen(WonderTheme.BorderDefault, 1f);
             g.DrawLine(div, 0, titleBar.Height - 1, titleBar.Width, titleBar.Height - 1);
         };
 
         _statusPill = new Label
         {
-            AutoSize = false,
-            Size = new Size(180, 26),
-            Location = new Point(titleBar.Width - 270, 14),
-            Anchor = AnchorStyles.Top | AnchorStyles.Right,
-            TextAlign = ContentAlignment.MiddleRight,
-            ForeColor = WonderTheme.Brand400,
-            BackColor = Color.Transparent,
-            Font = WonderTheme.FontSmall
+            Visible = false,
+            Size = Size.Empty
         };
         titleBar.Controls.Add(_statusPill);
 
-        var btnExit = new WonderButton("Exit App", 78, 30, danger: true)
+        var btnExit = new WonderButton("Exit", 68, 28, danger: true)
         {
-            Location = new Point(titleBar.Width - 88, 12),
+            Location = new Point(titleBar.Width - 82, 12),
             Anchor = AnchorStyles.Top | AnchorStyles.Right
         };
         btnExit.Click += (_, _) => _exitAppAction();
         titleBar.Controls.Add(btnExit);
 
-        // 2. Elevated Glass Sidebar
-        _sidebar = new Panel { Dock = DockStyle.Left, Size = new Size(212, ClientSize.Height - 54), BackColor = WonderTheme.BgSidebar };
+        // 2. Flat Matte Sidebar (Surface1 + 1px right hairline — zero gradient wash)
+        _sidebar = new Panel { Dock = DockStyle.Left, Size = new Size(212, ClientSize.Height - 52), BackColor = WonderTheme.Surface1 };
         _sidebar.Paint += (_, e) =>
         {
-            var g = e.Graphics;
-            using var wash = new LinearGradientBrush(new Rectangle(0, 0, _sidebar.Width, 140),
-                Color.FromArgb(14, WonderTheme.Brand500), Color.FromArgb(0, WonderTheme.Brand500), 90f);
-            g.FillRectangle(wash, 0, 0, _sidebar.Width, 140);
-            using var p = new Pen(WonderTheme.Border, 1f);
-            g.DrawLine(p, _sidebar.Width - 1, 0, _sidebar.Width - 1, _sidebar.Height);
+            using var p = new Pen(WonderTheme.BorderDefault, 1f);
+            e.Graphics.DrawLine(p, _sidebar.Width - 1, 0, _sidebar.Width - 1, _sidebar.Height);
         };
 
-        // 3. Main Content Host
-        _contentHost = new Panel { Dock = DockStyle.Fill, BackColor = WonderTheme.BgWindow, Padding = new Padding(20, 16, 16, 16) };
+        // 3. Main Content Host (Canvas #0C0D0C)
+        _contentHost = new Panel { Dock = DockStyle.Fill, BackColor = WonderTheme.Canvas, Padding = new Padding(20, 16, 16, 16) };
 
         Controls.Add(_contentHost);
         Controls.Add(_sidebar);
@@ -334,8 +320,8 @@ public sealed class DashboardForm : Form
 
     private void UpdateStatusPill()
     {
-        int active = _manager.Addons.Count(a => a.IsRunning);
-        _statusPill.Text = active == 1 ? "● 1 Widget Active" : $"● {active} Widgets Active";
+        // Trigger titleBar repaint so the live dot + active count updates cleanly
+        _statusPill.Parent?.Invalidate();
     }
 
     private void BuildSidebar()
@@ -344,27 +330,31 @@ public sealed class DashboardForm : Form
         _navButtons.Clear();
 
         int y = 16;
-        int btnW = 178;
-        var homeBtn = new WonderNavButton("⊞  Addons", btnW, 38) { Location = new Point(12, y) };
+        int btnW = 186;
+        var homeBtn = new WonderNavButton("Addons", btnW, 34) { Location = new Point(12, y) };
         homeBtn.Click += (_, _) => SelectView("home");
         _sidebar.Controls.Add(homeBtn);
         _navButtons["home"] = homeBtn;
-        y += 44;
+        y += 38;
 
-        var statusBtn = new WonderNavButton("◈  Status", btnW, 38) { Location = new Point(12, y) };
+        var statusBtn = new WonderNavButton("Status", btnW, 34) { Location = new Point(12, y) };
         statusBtn.Click += (_, _) => SelectView("status");
         _sidebar.Controls.Add(statusBtn);
         _navButtons["status"] = statusBtn;
-        y += 50;
+        y += 46;
+
+        var sep = new Panel { Location = new Point(12, y), Size = new Size(btnW, 1), BackColor = WonderTheme.BorderDefaultOpaque };
+        _sidebar.Controls.Add(sep);
+        y += 12;
 
         var lbl = new Label
         {
-            Text = "WIDGETS",
-            Location = new Point(22, y),
+            Text = "MODULES",
+            Location = new Point(16, y),
             AutoSize = true,
-            ForeColor = WonderTheme.TextMuted,
+            ForeColor = WonderTheme.TextMetadata,
             BackColor = Color.Transparent,
-            Font = new Font("Segoe UI Semibold", 10f, FontStyle.Bold, GraphicsUnit.Pixel)
+            Font = WonderTheme.FontMicro
         };
         _sidebar.Controls.Add(lbl);
         y += 22;
@@ -372,28 +362,28 @@ public sealed class DashboardForm : Form
         foreach (var addon in _manager.Addons)
         {
             var id = addon.Id;
-            var btn = new WonderNavButton($"{addon.IconGlyph}  {addon.Name}", btnW, 38) { Location = new Point(12, y) };
+            var btn = new WonderNavButton(addon.Name, btnW, 34) { Location = new Point(12, y) };
             btn.Click += (_, _) => SelectView(id);
             _sidebar.Controls.Add(btn);
             _navButtons[id] = btn;
-            y += 44;
+            y += 38;
         }
 
-        int bottomY = Math.Max(y + 20, _sidebar.ClientSize.Height - 92);
-        var btnInstall = new WonderButton("+ Install Addon", btnW, 34, primary: true)
+        int bottomY = Math.Max(y + 16, _sidebar.ClientSize.Height - 88);
+        var btnInstall = new WonderButton("+ Install Addon", btnW, 32, primary: true)
         {
             Location = new Point(12, bottomY),
             Anchor = AnchorStyles.Bottom | AnchorStyles.Left,
-            BackColor = WonderTheme.BgSidebar
+            BackColor = WonderTheme.Surface1
         };
         btnInstall.Click += (_, _) => BrowseInstallAddon();
         _sidebar.Controls.Add(btnInstall);
 
-        var btnFolder = new WonderButton("Addons Folder", btnW, 32)
+        var btnFolder = new WonderButton("Addons Folder", btnW, 30)
         {
-            Location = new Point(12, bottomY + 42),
+            Location = new Point(12, bottomY + 40),
             Anchor = AnchorStyles.Bottom | AnchorStyles.Left,
-            BackColor = WonderTheme.BgSidebar
+            BackColor = WonderTheme.Surface1
         };
         btnFolder.Click += (_, _) =>
         {
@@ -486,70 +476,64 @@ public sealed class DashboardForm : Form
         var scroll = new WonderScrollPanel { Dock = DockStyle.Fill };
         var cards = new List<Control>();
 
-        // Hero Command Banner
+        // Clean Structural Header Band (Surface1, 6px radius, 1px hairline — zero gradients or radial blobs)
         int activeCount = _manager.Addons.Count(a => a.IsRunning);
-        var hero = new Panel { Size = new Size(cw, 84), BackColor = WonderTheme.BgWindow };
-        hero.Paint += (_, e) =>
+        var headerBand = new Panel { Size = new Size(cw, 76), BackColor = WonderTheme.Canvas };
+        headerBand.Paint += (_, e) =>
         {
             var g = e.Graphics;
             WonderTheme.SetupGfx(g);
-            var r = new RectangleF(0.5f, 0.5f, hero.Width - 1.5f, hero.Height - 1.5f);
-            using var path = WonderTheme.RoundRect(r, 18);
-            using (var bg = new LinearGradientBrush(r, Color.FromArgb(19, 32, 24), WonderTheme.BgCard, 12f))
-                g.FillPath(bg, path);
-
-            var st = g.Save();
-            g.SetClip(path);
-            using (var gp = new GraphicsPath())
-            {
-                gp.AddEllipse(-40, -50, 280, 180);
-                using var pgb = new PathGradientBrush(gp)
-                {
-                    CenterColor = Color.FromArgb(46, WonderTheme.Brand500),
-                    SurroundColors = [Color.FromArgb(0, WonderTheme.Brand500)]
-                };
-                g.FillPath(pgb, gp);
-            }
-            using (var rim = new Pen(Color.FromArgb(70, WonderTheme.Brand400), 1f))
-                g.DrawLine(rim, r.X + 18, r.Y + 1f, r.Right - 18, r.Y + 1f);
-            g.Restore(st);
-
-            using var bd = new Pen(Color.FromArgb(95, WonderTheme.BorderLit), 1f);
+            var r = new RectangleF(0.5f, 0.5f, headerBand.Width - 1.5f, headerBand.Height - 1.5f);
+            using var path = WonderTheme.RoundRect(r, WonderTheme.RadiusCard);
+            using var bg = new SolidBrush(WonderTheme.Surface1);
+            using var bd = new Pen(WonderTheme.BorderDefault, 1f);
+            g.FillPath(bg, path);
             g.DrawPath(bd, path);
 
-            using var fHero = new Font("Segoe UI Semibold", 18f, FontStyle.Bold, GraphicsUnit.Pixel);
-            using var bMain = new SolidBrush(WonderTheme.TextMain);
-            using var bSub = new SolidBrush(WonderTheme.TextMuted);
-            g.DrawString("Your Desktop Suite", fHero, bMain, 22, 16);
-            g.DrawString($"{activeCount} of {_manager.Addons.Count} widgets active  •  Select any widget below to customize", WonderTheme.FontSmall, bSub, 23, 46);
+            using var bMain = new SolidBrush(WonderTheme.TextPrimary);
+            using var bMeta = new SolidBrush(WonderTheme.TextSecondary);
+            WonderTheme.DrawTrackedString(g, "Installed Modules", WonderTheme.FontTitle, bMain, 18f, 15f, WonderTheme.TrackingDisplay);
+            string meta = $"{activeCount} / {_manager.Addons.Count} ACTIVE  —  SELECT ANY MODULE TO CONFIGURE";
+            WonderTheme.DrawTrackedString(g, meta, WonderTheme.FontMicro, bMeta, 18f, 45f, WonderTheme.TrackingMicro);
         };
-        var btnStatusQuick = new WonderButton("Status & Updates", 142, 34) { Location = new Point(cw - 160, 25) };
+        var btnStatusQuick = new WonderButton("Status & Updates", 142, 32) { Location = new Point(cw - 158, 22) };
         btnStatusQuick.Click += (_, _) => SelectView("status");
-        hero.Controls.Add(btnStatusQuick);
-        cards.Add(hero);
+        headerBand.Controls.Add(btnStatusQuick);
+        cards.Add(headerBand);
 
         if (_latestUpdate is { UpdateAvailable: true } upd)
         {
-            var banner = new WonderCard("", cw, 68);
+            var banner = new Panel { Size = new Size(cw, 68), BackColor = WonderTheme.Canvas };
+            banner.Paint += (_, e) =>
+            {
+                var g = e.Graphics;
+                WonderTheme.SetupGfx(g);
+                var r = new RectangleF(0.5f, 0.5f, banner.Width - 1.5f, banner.Height - 1.5f);
+                using var path = WonderTheme.RoundRect(r, WonderTheme.RadiusCard);
+                using var bg = new SolidBrush(WonderTheme.Surface1);
+                using var bd = new Pen(WonderTheme.AccentBorderTint, 1f);
+                g.FillPath(bg, path);
+                g.DrawPath(bd, path);
+            };
             var bLbl = new Label
             {
-                Text = $"✦  Wonder Widgets v{upd.LatestVersion} is available!",
-                Location = new Point(20, 14),
+                Text = $"Update Available — v{upd.LatestVersion}",
+                Location = new Point(18, 12),
                 AutoSize = true,
-                ForeColor = WonderTheme.Brand400,
+                ForeColor = WonderTheme.Accent,
                 BackColor = Color.Transparent,
-                Font = WonderTheme.FontTitle
+                Font = WonderTheme.FontSection
             };
             var bSub = new Label
             {
-                Text = $"You are currently on v{upd.CurrentVersion}. Click to update without losing your settings.",
-                Location = new Point(20, 38),
+                Text = $"Currently installed: v{upd.CurrentVersion}. Updating preserves your local configuration.",
+                Location = new Point(18, 36),
                 AutoSize = true,
-                ForeColor = WonderTheme.TextMuted,
+                ForeColor = WonderTheme.TextSecondary,
                 BackColor = Color.Transparent,
                 Font = WonderTheme.FontSmall
             };
-            var btnUpd = new WonderButton("Download & Install", 156, 34, primary: true) { Location = new Point(cw - 174, 17) };
+            var btnUpd = new WonderButton("Download & Install", 156, 32, primary: true) { Location = new Point(cw - 172, 18) };
             btnUpd.Click += (_, _) => _ = DownloadAndInstallUpdateAsync(upd, bSub, btnUpd);
             banner.Controls.AddRange([bLbl, bSub, btnUpd]);
             cards.Add(banner);
@@ -562,7 +546,7 @@ public sealed class DashboardForm : Form
             bool isRunning = addon.IsRunning;
             bool hovered = false;
 
-            var row = new Panel { Size = new Size(cw, 74), BackColor = WonderTheme.BgWindow, Cursor = Cursors.Hand };
+            var row = new Panel { Size = new Size(cw, 68), BackColor = WonderTheme.Canvas, Cursor = Cursors.Hand };
             row.MouseEnter += (_, _) => { hovered = true; row.Invalidate(); };
             row.MouseLeave += (_, _) => { hovered = false; row.Invalidate(); };
             row.Paint += (_, e) =>
@@ -570,64 +554,47 @@ public sealed class DashboardForm : Form
                 var g = e.Graphics;
                 WonderTheme.SetupGfx(g);
                 var r = new RectangleF(0.5f, 0.5f, row.Width - 1.5f, row.Height - 1.5f);
-                using var path = WonderTheme.RoundRect(r, 15);
-                using (var fill = new LinearGradientBrush(r,
-                    hovered ? WonderTheme.BgHover : WonderTheme.BgCardTop,
-                    hovered ? WonderTheme.BgCardTop : WonderTheme.BgCard, 90f))
+                using var path = WonderTheme.RoundRect(r, WonderTheme.RadiusCard);
+
+                // Flat matte luminance stepping: Surface1 idle -> Surface2 hover (zero gradients, zero icon circles)
+                using (var fill = new SolidBrush(hovered ? WonderTheme.Surface2 : WonderTheme.Surface1))
                     g.FillPath(fill, path);
 
-                using (var bd = new Pen(hovered ? WonderTheme.BorderLit : WonderTheme.Border, 1f))
+                using (var bd = new Pen(hovered ? WonderTheme.BorderHover : WonderTheme.BorderDefault, 1f))
                     g.DrawPath(bd, path);
 
-                // Squircle icon badge
-                var badge = new RectangleF(16, 16, 42, 42);
-                using var bp = WonderTheme.RoundRect(badge, 12);
-                if (isRunning)
-                {
-                    using var bGlow = new SolidBrush(Color.FromArgb(30, WonderTheme.Brand500));
-                    g.FillEllipse(bGlow, 12, 12, 50, 50);
-                    using var bFill = new LinearGradientBrush(badge, Color.FromArgb(46, WonderTheme.Brand500), Color.FromArgb(18, WonderTheme.Brand600), 45f);
-                    using var bRim = new Pen(Color.FromArgb(115, WonderTheme.Brand500), 1f);
-                    g.FillPath(bFill, bp);
-                    g.DrawPath(bRim, bp);
-                }
-                else
-                {
-                    using var bFill = new SolidBrush(WonderTheme.BgInput);
-                    using var bRim = new Pen(WonderTheme.Border, 1f);
-                    g.FillPath(bFill, bp);
-                    g.DrawPath(bRim, bp);
-                }
+                // Live status dot (Signal Lime when active, muted when idle)
+                using (var dotBr = new SolidBrush(isRunning ? WonderTheme.Accent : WonderTheme.TextMetadata))
+                    g.FillEllipse(dotBr, 18f, 20f, 7f, 7f);
 
-                using var fGlyph = new Font("Segoe UI Semibold", 17f, FontStyle.Bold, GraphicsUnit.Pixel);
-                using var gBr = new SolidBrush(isRunning ? WonderTheme.Brand400 : WonderTheme.TextMuted);
-                using var fmtC = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center };
-                g.DrawString(addon.IconGlyph, fGlyph, gBr, badge, fmtC);
+                // Module title + 2px micro badge + single-line description
+                float tx = 36f;
+                using var nameBr = new SolidBrush(WonderTheme.TextPrimary);
+                WonderTheme.DrawTrackedString(g, addon.Name, WonderTheme.FontSection, nameBr, tx, 15f, WonderTheme.TrackingSection);
 
-                // Title + status chip + 1-line description
-                float tx = 72f;
-                using var nameBr = new SolidBrush(WonderTheme.TextMain);
-                g.DrawString(addon.Name, WonderTheme.FontTitle, nameBr, tx, 15f);
-
-                float nameW = g.MeasureString(addon.Name, WonderTheme.FontTitle).Width;
-                var chipR = new RectangleF(tx + nameW + 10f, 16f, 54f, 18f);
-                using (var cp = WonderTheme.RoundRect(chipR, 9f))
-                using (var cBg = new SolidBrush(isRunning ? Color.FromArgb(32, WonderTheme.Brand500) : Color.FromArgb(30, WonderTheme.TextMuted)))
-                using (var cTxt = new SolidBrush(isRunning ? WonderTheme.Brand400 : WonderTheme.TextMuted))
-                using (var fChip = new Font("Segoe UI Semibold", 9.5f, FontStyle.Bold, GraphicsUnit.Pixel))
+                float nameW = WonderTheme.MeasureTrackedWidth(g, addon.Name, WonderTheme.FontSection, WonderTheme.TrackingSection);
+                string stateText = isRunning ? "ACTIVE" : "IDLE";
+                float badgeW = MathF.Max(50f, WonderTheme.MeasureTrackedWidth(g, stateText, WonderTheme.FontMicro, WonderTheme.TrackingMicro) + 12f);
+                var chipR = new RectangleF(tx + nameW + 10f, 14f, badgeW, 18f);
+                using (var cp = WonderTheme.RoundRect(chipR, WonderTheme.RadiusBadge))
+                using (var cBg = new SolidBrush(isRunning ? WonderTheme.AccentTint : WonderTheme.Surface2))
+                using (var cBd = new Pen(isRunning ? WonderTheme.AccentBorderTint : WonderTheme.BorderDefault, 1f))
+                using (var cTxt = new SolidBrush(isRunning ? WonderTheme.Accent : WonderTheme.TextMetadata))
                 {
                     g.FillPath(cBg, cp);
-                    g.DrawString(isRunning ? "ACTIVE" : "PAUSED", fChip, cTxt, chipR, fmtC);
+                    g.DrawPath(cBd, cp);
+                    float stw = WonderTheme.MeasureTrackedWidth(g, stateText, WonderTheme.FontMicro, WonderTheme.TrackingMicro);
+                    WonderTheme.DrawTrackedString(g, stateText, WonderTheme.FontMicro, cTxt, chipR.X + (chipR.Width - stw) * 0.5f, chipR.Y + 3f, WonderTheme.TrackingMicro);
                 }
 
-                using var descBr = new SolidBrush(WonderTheme.TextMuted);
+                using var descBr = new SolidBrush(WonderTheme.TextSecondary);
                 using var descFmt = new StringFormat { Trimming = StringTrimming.EllipsisCharacter, FormatFlags = StringFormatFlags.NoWrap };
-                g.DrawString(addon.Description, WonderTheme.FontSmall, descBr, new RectangleF(tx, 39f, MathF.Max(120f, cw - tx - 160f), 20f), descFmt);
+                g.DrawString(addon.Description, WonderTheme.FontSmall, descBr, new RectangleF(tx, 37f, MathF.Max(120f, cw - tx - 160f), 20f), descFmt);
             };
 
-            var btnUp = new WonderButton("▲", 30, 28)
+            var btnUp = new WonderButton("▲", 28, 26)
             {
-                Location = new Point(cw - 142, 23),
+                Location = new Point(cw - 134, 21),
                 Enabled = i > 0
             };
             btnUp.Click += (_, _) =>
@@ -637,9 +604,9 @@ public sealed class DashboardForm : Form
                 SelectView("home", preserveScroll: true);
             };
 
-            var btnDown = new WonderButton("▼", 30, 28)
+            var btnDown = new WonderButton("▼", 28, 26)
             {
-                Location = new Point(cw - 108, 23),
+                Location = new Point(cw - 102, 21),
                 Enabled = i < _manager.Addons.Count - 1
             };
             btnDown.Click += (_, _) =>
@@ -649,7 +616,7 @@ public sealed class DashboardForm : Form
                 SelectView("home", preserveScroll: true);
             };
 
-            var toggle = new WonderToggle("", isRunning, 46) { Location = new Point(cw - 64, 23) };
+            var toggle = new WonderToggle("", isRunning, 42) { Location = new Point(cw - 58, 20) };
             toggle.Toggled += enabled =>
             {
                 isRunning = enabled;
@@ -662,7 +629,7 @@ public sealed class DashboardForm : Form
             cards.Add(row);
         }
 
-        scroll.SetContent(cards, gap: 10);
+        scroll.SetContent(cards, gap: 8);
         return scroll;
     }
 
@@ -672,47 +639,47 @@ public sealed class DashboardForm : Form
         var cards = new List<Control>();
 
         // Overview & Updates card
-        var cVer = new WonderCard("Wonder Widgets Status & Updates", cw, 134);
+        var cVer = new WonderCard("System Status & Updates", cw, 134);
         cVer.Controls.Add(new Label
         {
-            Text = $"Version {AppVersion}   •   {_manager.Addons.Count} Addon(s) Installed   •   {_manager.Addons.Count(a => a.IsRunning)} Active",
-            Location = new Point(18, 48),
+            Text = $"VERSION {AppVersion}   /   {_manager.Addons.Count} MODULES   /   {_manager.Addons.Count(a => a.IsRunning)} ACTIVE",
+            Location = new Point(16, 48),
             AutoSize = true,
-            ForeColor = WonderTheme.TextMain,
+            ForeColor = WonderTheme.TextPrimary,
             BackColor = Color.Transparent,
-            Font = WonderTheme.FontBody
+            Font = WonderTheme.FontMicro
         });
         _uptimeLabel = new Label
         {
-            Text = "Uptime: 00:00:00",
-            Location = new Point(18, 70),
+            Text = "UPTIME  00:00:00",
+            Location = new Point(16, 68),
             AutoSize = true,
-            ForeColor = WonderTheme.TextMuted,
+            ForeColor = WonderTheme.TextMetadata,
             BackColor = Color.Transparent,
-            Font = WonderTheme.FontSmall
+            Font = WonderTheme.FontMicro
         };
 
         string initUpdText = _latestUpdate == null
-            ? "Click 'Check for Updates' to check GitHub Releases."
+            ? "Click Check for Updates to query GitHub Releases."
             : (!string.IsNullOrEmpty(_latestUpdate.ErrorMessage)
                 ? _latestUpdate.ErrorMessage
                 : (_latestUpdate.UpdateAvailable
                     ? $"Update available: v{_latestUpdate.LatestVersion} (current: v{_latestUpdate.CurrentVersion})"
-                    : $"You're up to date (v{_latestUpdate.CurrentVersion})"));
+                    : $"Up to date (v{_latestUpdate.CurrentVersion})"));
 
         var lblUpd = new Label
         {
             Text = initUpdText,
-            Location = new Point(18, 96),
+            Location = new Point(16, 94),
             Size = new Size(cw - 320, 22),
-            ForeColor = _latestUpdate is { UpdateAvailable: true } ? WonderTheme.Brand400 : WonderTheme.TextMuted,
+            ForeColor = _latestUpdate is { UpdateAvailable: true } ? WonderTheme.Accent : WonderTheme.TextSecondary,
             BackColor = Color.Transparent,
             Font = WonderTheme.FontSmall
         };
 
         var btnInstallUpd = new WonderButton("Download & Install", 146, 32, primary: true)
         {
-            Location = new Point(cw - 318, 88),
+            Location = new Point(cw - 314, 88),
             Visible = _latestUpdate is { UpdateAvailable: true }
         };
         btnInstallUpd.Click += (_, _) =>
@@ -723,7 +690,7 @@ public sealed class DashboardForm : Form
 
         var btnCheckUpd = new WonderButton("Check for Updates", 146, 32)
         {
-            Location = new Point(cw - 164, 88)
+            Location = new Point(cw - 160, 88)
         };
         btnCheckUpd.Click += (_, _) => _ = RunUpdateCheckAsync(silent: false, statusLabel: lblUpd, installBtn: btnInstallUpd);
 
@@ -731,16 +698,16 @@ public sealed class DashboardForm : Form
         cards.Add(cVer);
 
         // Live Performance Graphs
-        var cPerf = new WonderCard("Live Performance", cw, 424);
-        _ramGraph = new WonderSparkGraph("Memory (RAM)", 64f, cw - 36, 100) { Location = new Point(18, 48) };
-        _cpuGraph = new WonderSparkGraph("CPU Usage", 15f, cw - 36, 100) { Location = new Point(18, 158) };
-        _gpuGraph = new WonderSparkGraph("GPU Usage", 15f, cw - 36, 100) { Location = new Point(18, 268) };
+        var cPerf = new WonderCard("Live Telemetry", cw, 424);
+        _ramGraph = new WonderSparkGraph("Memory (RAM)", 64f, cw - 32, 100) { Location = new Point(16, 48) };
+        _cpuGraph = new WonderSparkGraph("CPU Usage", 15f, cw - 32, 100) { Location = new Point(16, 156) };
+        _gpuGraph = new WonderSparkGraph("GPU Usage", 15f, cw - 32, 100) { Location = new Point(16, 264) };
         var ramNote = new Label
         {
-            Text = "Note: Keeping this dashboard open temporarily raises memory usage. When closed to the tray, Wonder Widgets typically uses around 5–10 MB of RAM.",
-            Location = new Point(18, 378),
-            Size = new Size(cw - 36, 36),
-            ForeColor = WonderTheme.TextMuted,
+            Text = "Keeping this dashboard open temporarily raises working-set RAM. Closed to the tray, Wonder Widgets typically uses 5–10 MB.",
+            Location = new Point(16, 376),
+            Size = new Size(cw - 32, 36),
+            ForeColor = WonderTheme.TextMetadata,
             BackColor = Color.Transparent,
             Font = WonderTheme.FontSmall
         };
@@ -794,7 +761,7 @@ public sealed class DashboardForm : Form
             if (_uptimeLabel != null)
             {
                 var up = DateTime.Now - proc.StartTime;
-                _uptimeLabel.Text = $"Uptime: {(int)up.TotalHours:D2}:{up.Minutes:D2}:{up.Seconds:D2}";
+                _uptimeLabel.Text = $"UPTIME  {(int)up.TotalHours:D2}:{up.Minutes:D2}:{up.Seconds:D2}";
             }
         }
         catch { }

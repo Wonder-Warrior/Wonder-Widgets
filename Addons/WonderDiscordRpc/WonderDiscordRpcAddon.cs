@@ -963,28 +963,8 @@ public sealed class WonderDiscordRpcAddon : IWidgetAddon
         Font = WonderTheme.FontSmall
     };
 
-    private static Panel MakeDarkTextBox(string initial, int width, Action<string> onChanged)
-    {
-        var host = new Panel { Size = new Size(width, 32), BackColor = WonderTheme.BgInput };
-        host.Paint += (_, e) =>
-        {
-            using var pen = new Pen(WonderTheme.Border, 1f);
-            e.Graphics.DrawRectangle(pen, 0, 0, host.Width - 1, host.Height - 1);
-        };
-        var tb = new TextBox
-        {
-            Text = initial,
-            BorderStyle = BorderStyle.None,
-            BackColor = WonderTheme.BgInput,
-            ForeColor = WonderTheme.TextMain,
-            Font = WonderTheme.FontBody,
-            Location = new Point(10, 7),
-            Size = new Size(width - 20, 20)
-        };
-        tb.TextChanged += (_, _) => onChanged(tb.Text);
-        host.Controls.Add(tb);
-        return host;
-    }
+    private static Panel MakeDarkTextBox(string initial, int width, Action<string> onChanged) =>
+        new WonderTextBox(initial, width, onChanged, height: 32);
 
     private void LoadConfig()
     {

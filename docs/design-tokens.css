@@ -1,0 +1,81 @@
+/* ==========================================================================
+   Wonder Widgets — Precision Matte (Lime & Obsidian) Design Tokens
+   1:1 parity with WonderTheme in WonderWidgets.SDK/WonderControls.cs
+   ========================================================================== */
+
+@import url('https://fonts.googleapis.com/css2?family=Instrument+Sans:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap');
+
+:root {
+  /* 1. Surfaces (Matte Obsidian Luminance Stepping — never pure #000000) */
+  --canvas: #0C0D0C;
+  --surface-1: #131513;
+  --surface-2: #1B1E1B;
+
+  /* 2. Hairline Borders */
+  --border-default: rgba(240, 245, 235, 0.08);
+  --border-hover: rgba(240, 245, 235, 0.18);
+
+  /* 3. Text Hierarchy */
+  --text-primary: #F2F4F0;
+  --text-secondary: #9BA097;
+  --text-muted: #5F645C;
+
+  /* 4. Primary Accent (Signal Lime — CTAs, active nav, live dots, focus only) */
+  --accent: #B4F030;
+  --accent-hover: #A0D924;
+  --accent-tint: rgba(180, 240, 48, 0.10);
+  --accent-border-tint: rgba(180, 240, 48, 0.30);
+  --text-on-accent: #0C0D0C;
+
+  /* 5. Semantic (Desaturated, harmonious with lime) */
+  --success: #4CB86A;
+  --success-tint: rgba(76, 184, 106, 0.10);
+  --warning: #D9A126;
+  --warning-tint: rgba(217, 161, 38, 0.10);
+  --danger: #D94B4B;
+  --danger-tint: rgba(217, 75, 75, 0.10);
+  --danger-border-tint: rgba(217, 75, 75, 0.35);
+
+  /* 6. Typography */
+  --font-sans: 'Instrument Sans', 'Inter', system-ui, -apple-system, sans-serif;
+  --font-mono: 'JetBrains Mono', 'Cascadia Mono', ui-monospace, monospace;
+
+  --tracking-display: -0.025em;
+  --tracking-section: -0.015em;
+  --tracking-micro: 0.08em;
+
+  --leading-display: 1.15;
+  --leading-body: 1.55;
+
+  /* 7. Geometry & Spacing (4px / 8px Grid) */
+  --radius-card: 6px;
+  --radius-control: 4px;
+  --radius-badge: 2px;
+
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 20px;
+  --space-6: 24px;
+  --space-8: 32px;
+  --space-12: 48px;
+
+  /* 8. Elevation (Floating overlays only — zero card/button shadows or glows) */
+  --shadow-overlay: 0 12px 32px rgba(0, 0, 0, 0.55);
+
+  /* 9. Motion (Fast & Mechanical) */
+  --ease-mechanical: cubic-bezier(0.2, 0, 0, 1);
+  --duration-fast: 150ms;
+  --transition-ui: 150ms cubic-bezier(0.2, 0, 0, 1);
+}
+
+/* Micro-label utility (tabular uppercase JetBrains Mono) */
+.pm-micro {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  line-height: 1.2;
+  letter-spacing: var(--tracking-micro);
+  text-transform: uppercase;
+  font-variant-numeric: tabular-nums;
+}

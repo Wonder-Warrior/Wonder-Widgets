@@ -2281,29 +2281,8 @@ public sealed class WonderLyricsAddon : IWidgetAddon
         Font = WonderTheme.FontSmall
     };
 
-    private static Panel MakeDarkTextBox(string initial, int width, Action<string> onChanged, bool password = false)
-    {
-        var host = new Panel { Size = new Size(width, 32), BackColor = WonderTheme.BgInput };
-        host.Paint += (_, e) =>
-        {
-            using var p = new Pen(WonderTheme.Border, 1f);
-            e.Graphics.DrawRectangle(p, 0, 0, host.Width - 1, host.Height - 1);
-        };
-        var tb = new TextBox
-        {
-            Text = initial,
-            BorderStyle = BorderStyle.None,
-            BackColor = WonderTheme.BgInput,
-            ForeColor = WonderTheme.TextMain,
-            Font = WonderTheme.FontBody,
-            UseSystemPasswordChar = password,
-            Location = new Point(9, 8),
-            Size = new Size(Math.Max(20, width - 18), 18)
-        };
-        tb.TextChanged += (_, _) => onChanged(tb.Text);
-        host.Controls.Add(tb);
-        return host;
-    }
+    private static Panel MakeDarkTextBox(string initial, int width, Action<string> onChanged, bool password = false) =>
+        new WonderTextBox(initial, width, onChanged, password: password, height: 32);
 
     private void LoadConfig()
     {
