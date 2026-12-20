@@ -160,7 +160,8 @@ public sealed class DashboardForm : Form
         };
         Resize += (_, _) =>
         {
-            if (WindowState == FormWindowState.Minimized || !IsHandleCreated) return;
+            if (WindowState == FormWindowState.Minimized || !IsHandleCreated || !Visible) return;
+            if (Math.Abs(GetContentWidth() - _lastContentWidth) < 10) return;
             _resizeTimer?.Stop();
             _resizeTimer?.Start();
         };
@@ -268,16 +269,6 @@ public sealed class DashboardForm : Form
             ? _contentHost.ClientSize.Width - _contentHost.Padding.Horizontal - 20
             : ClientSize.Width - _sidebar.Width - _contentHost.Padding.Horizontal - 20;
         return Math.Clamp(w, 580, 1280);
-    }
-
-    protected override CreateParams CreateParams
-    {
-        get
-        {
-            var cp = base.CreateParams;
-            cp.ExStyle |= 0x02000000; // WS_EX_COMPOSITED: flicker-free atomic child compositing
-            return cp;
-        }
     }
 
     [DllImport("user32.dll")]

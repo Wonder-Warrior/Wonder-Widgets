@@ -198,9 +198,7 @@ internal sealed class HostApplicationContext : ApplicationContext
             if (_dashboard.WindowState == FormWindowState.Minimized)
                 _dashboard.WindowState = FormWindowState.Normal;
             if (!string.IsNullOrEmpty(addonId)) _dashboard.SelectView(addonId);
-            // Briefly toggle TopMost to reliably bring the window above other apps on Windows
-            _dashboard.TopMost = true;
-            _dashboard.TopMost = false;
+            Win32.SetWindowPos(_dashboard.Handle, Win32.HWND_TOP, 0, 0, 0, 0, 0x0001 | 0x0002);
             _dashboard.BringToFront();
             _dashboard.Activate();
             return;
