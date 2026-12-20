@@ -1239,29 +1239,30 @@ internal sealed unsafe class DockOverlayForm : Form
                 ? new RectangleF(ix - spacing * 0.5f, MathF.Min(iy - 6f, pillY), sz + spacing, MathF.Max(pillY + pillH, iy + sz) - MathF.Min(iy - 6f, pillY))
                 : new RectangleF(MathF.Min(ix - 6f, pillX), iy - spacing * 0.5f, MathF.Max(pillX + pillW, ix + sz) - MathF.Min(ix - 6f, pillX), sz + spacing);
 
-            // Clean subtle highlight matching Dock Corner Radius, framed cleanly inside the dock bar
-            // so lifted icons never get sliced across the top by the dock's outer border
+            // Highlight lifts & zooms seamlessly with the icon (matching Dock Corner Radius).
+            // When hovered over a visible dock bar, use a sleek dock-matched elevated surface fill so
+            // the lifted portion above the dock edge stays uniform with zero horizontal border seam.
             if (item.IsFocused || item.HoverGlow > 0.03f)
             {
-                RectangleF hlRect;
-                if (bgOp > 2)
+                float tileRad = MathF.Min(Math.Clamp(_cfg.CornerRadius, 0, 36), sz * 0.5f);
+                using var gp = WonderTheme.RoundRect(tileRect, tileRad);
+
+                if (bgOp > 2 && item.HoverGlow > 0.03f)
                 {
-                    float slotPad = MathF.Max(4f, pad * 0.55f);
-                    hlRect = !IsVertical
-                        ? new RectangleF(ix, pillY + slotPad, sz, MathF.Max(16f, pillH - slotPad * 2f))
-                        : new RectangleF(pillX + slotPad, iy, MathF.Max(16f, pillW - slotPad * 2f), sz);
+                    Color dockMid = Blend(bgCol1, bgCol2, 0.5f);
+                    Color liftSurface = Blend(dockMid, Color.White, 0.09f);
+                    int liftA = Math.Clamp((int)(Math.Max(bgAlpha, 215) * item.HoverGlow * easedReveal), 0, 236);
+                    using var liftBr = new SolidBrush(Color.FromArgb(liftA, liftSurface));
+                    g.FillPath(liftBr, gp);
                 }
                 else
                 {
-                    hlRect = tileRect;
+                    int fillA = Math.Clamp((int)((item.IsFocused ? 16f : 0f) + item.HoverGlow * 24f), 0, 38);
+                    using var gbr = new SolidBrush(Color.FromArgb(fillA, 255, 255, 255));
+                    g.FillPath(gbr, gp);
                 }
 
-                int fillA = Math.Clamp((int)((item.IsFocused ? 14f : 0f) + item.HoverGlow * 22f), 0, 36);
-                int rimA = Math.Clamp((int)((item.IsFocused ? 16f : 0f) + item.HoverGlow * 32f), 0, 48);
-                float tileRad = MathF.Min(Math.Clamp(_cfg.CornerRadius, 0, 36), MathF.Min(hlRect.Width, hlRect.Height) * 0.5f);
-                using var gp = WonderTheme.RoundRect(hlRect, tileRad);
-                using var gbr = new SolidBrush(Color.FromArgb(fillA, 255, 255, 255));
-                g.FillPath(gbr, gp);
+                int rimA = Math.Clamp((int)((item.IsFocused ? 18f : 0f) + item.HoverGlow * 34f), 0, 48);
                 if (rimA > 4)
                 {
                     using var rpen = new Pen(Color.FromArgb(rimA, 255, 255, 255), 1f);
