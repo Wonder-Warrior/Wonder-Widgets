@@ -379,7 +379,7 @@ internal sealed class SeelenFlyoutOverlay : IDisposable
         _targetOpacity = (byte)Math.Clamp((int)MathF.Round(Math.Clamp(_opts.OpacityPct, 40, 100) * 2.55f), 100, 255);
 
         var scr = Screen.PrimaryScreen!.Bounds;
-        int side = (int)MathF.Round(Math.Clamp(_opts.SideMargin, 4, 120) * sc);
+        int side = (int)MathF.Round(Math.Clamp(_opts.SideMargin, 0, 200) * sc);
         (_winX, _winY) = _opts.Placement switch
         {
             "Bottom Center" => (scr.Left + (scr.Width - _winW) / 2, scr.Bottom - _winH - side - 48),

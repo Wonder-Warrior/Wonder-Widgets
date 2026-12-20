@@ -204,7 +204,34 @@ internal sealed unsafe class DockOverlayForm : Form
         ApplyWindowSnapshot(_tracker.SnapshotRunningWindows(IsHandleCreated ? Handle : IntPtr.Zero));
         if (_cfg.HideMode == "Never") _wantVisible = true;
         RenderAndCommit(forceFull: true);
+        if (_startMenu != null && !_startMenu.IsDisposed)
+            _startMenu.RefreshLayoutFromConfig(_cfg, GetStartMenuAnchor());
         WakeAnimator();
+    }
+
+    private Point GetStartMenuAnchor(DockItemModel? triggerItem = null)
+    {
+        var startBtn = triggerItem ?? _items.FirstOrDefault(i => i.Kind == DockEntryKind.StartButton);
+        if (IsVertical)
+        {
+            int ax = _cfg.Position == "Left"
+                ? Left + (int)_pillBounds.Right
+                : Left + (int)_pillBounds.Left;
+            int ay = startBtn != null && startBtn.LastHitRect.Height > 0
+                ? Top + (int)(startBtn.LastHitRect.Y + startBtn.LastHitRect.Height * 0.5f)
+                : Top + Height / 2;
+            return new Point(ax, ay);
+        }
+        else
+        {
+            int ax = startBtn != null && startBtn.LastHitRect.Width > 0
+                ? Left + (int)(startBtn.LastHitRect.X + startBtn.LastHitRect.Width * 0.5f)
+                : Left + Width / 2;
+            int ay = _cfg.Position == "Top"
+                ? Top + (int)_pillBounds.Bottom
+                : Top + (int)_pillBounds.Top;
+            return new Point(ax, ay);
+        }
     }
 
     public void PreviewStartMenu()
@@ -220,14 +247,10 @@ internal sealed unsafe class DockOverlayForm : Form
             _lastStartMenuClosedTick = 0;
             return;
         }
-        int ax = Left + Width / 2;
-        int ay = _cfg.Position == "Top"
-            ? Top + (int)_pillBounds.Bottom + 8
-            : Top + (int)_pillBounds.Top;
-        OpenStartMenuAt(new Point(ax, ay));
+        OpenStartMenuAt(GetStartMenuAnchor(), previewMode: true);
     }
 
-    private void OpenStartMenuAt(Point anchorScreenPt)
+    private void OpenStartMenuAt(Point anchorScreenPt, bool previewMode = false)
     {
         _menuOpen = true;
         _startMenu = new DockStartMenuForm(
@@ -246,7 +269,8 @@ internal sealed unsafe class DockOverlayForm : Form
                 _lastStartMenuClosedTick = Environment.TickCount64;
                 _lastIdleRenderKey = "";
                 WakeAnimator();
-            });
+            },
+            previewMode: previewMode);
         _startMenu.Show();
         _lastIdleRenderKey = "";
         RenderAndCommit(forceFull: false);
@@ -326,15 +350,17 @@ internal sealed unsafe class DockOverlayForm : Form
         int zoomSz = _cfg.EnableMagnification ? Math.Max(baseSz, Math.Clamp(_cfg.ZoomSize, 44, 108)) : baseSz;
         int lift = _cfg.EnableMagnification ? Math.Clamp(_cfg.PopLiftPx, 0, 32) : 0;
         int pad = Math.Clamp(_cfg.Padding, 4, 20);
-        int margin = Math.Clamp(_cfg.EdgeMargin, 0, 32);
+        int margin = Math.Clamp(_cfg.EdgeMargin, 0, 180);
         int depth = margin + pad * 2 + zoomSz + lift + 46;
+        int maxH = (scr.Height * 2) / 3;
+        int maxW = (scr.Width * 2) / 3;
 
         return _cfg.Position switch
         {
-            "Top"   => new Rectangle(scr.Left, scr.Top, scr.Width, Math.Min(scr.Height / 2, depth)),
-            "Left"  => new Rectangle(scr.Left, scr.Top, Math.Min(scr.Width / 2, depth + 64), scr.Height),
-            "Right" => new Rectangle(scr.Right - Math.Min(scr.Width / 2, depth + 64), scr.Top, Math.Min(scr.Width / 2, depth + 64), scr.Height),
-            _       => new Rectangle(scr.Left, scr.Bottom - Math.Min(scr.Height / 2, depth), scr.Width, Math.Min(scr.Height / 2, depth))
+            "Top"   => new Rectangle(scr.Left, scr.Top, scr.Width, Math.Min(maxH, depth)),
+            "Left"  => new Rectangle(scr.Left, scr.Top, Math.Min(maxW, depth + 64), scr.Height),
+            "Right" => new Rectangle(scr.Right - Math.Min(maxW, depth + 64), scr.Top, Math.Min(maxW, depth + 64), scr.Height),
+            _       => new Rectangle(scr.Left, scr.Bottom - Math.Min(maxH, depth), scr.Width, Math.Min(maxH, depth))
         };
     }
 
@@ -354,7 +380,7 @@ internal sealed unsafe class DockOverlayForm : Form
     private Rectangle GetOverlapCheckBand()
     {
         var scr = Screen.PrimaryScreen!.Bounds;
-        int band = Math.Clamp(_cfg.IconSize, 28, 68) + Math.Clamp(_cfg.Padding, 4, 20) * 2 + Math.Clamp(_cfg.EdgeMargin, 0, 32);
+        int band = Math.Clamp(_cfg.IconSize, 28, 68) + Math.Clamp(_cfg.Padding, 4, 20) * 2 + Math.Clamp(_cfg.EdgeMargin, 0, 180);
         return _cfg.Position switch
         {
             "Top"   => new Rectangle(scr.Left + 80, scr.Top, Math.Max(200, scr.Width - 160), band),
@@ -1118,7 +1144,7 @@ internal sealed unsafe class DockOverlayForm : Form
         float baseSz = Math.Clamp(_cfg.IconSize, 28, 68);
         float spacing = Math.Clamp(_cfg.ItemSpacing, 2, 20);
         float pad = Math.Clamp(_cfg.Padding, 4, 20);
-        float margin = Math.Clamp(_cfg.EdgeMargin, 0, 32);
+        float margin = Math.Clamp(_cfg.EdgeMargin, 0, 180);
         float sepSpan = 14f;
 
         float contentSpan = 0f;
@@ -1137,7 +1163,7 @@ internal sealed unsafe class DockOverlayForm : Form
 
         if (!IsVertical)
         {
-            pillW = fullWidth ? (_surfW - margin * 2f) : MathF.Round(MathF.Min(_surfW - 16f, contentSpan + pad * 2.2f));
+            pillW = fullWidth ? MathF.Max(220f, _surfW - margin * 2f) : MathF.Round(MathF.Min(_surfW - 16f, contentSpan + pad * 2.2f));
             pillH = pillCross;
             pillX = MathF.Round((_surfW - pillW) * 0.5f);
             pillY = MathF.Round(_cfg.Position == "Top"
@@ -1147,7 +1173,7 @@ internal sealed unsafe class DockOverlayForm : Form
         else
         {
             pillW = pillCross;
-            pillH = fullWidth ? (_surfH - margin * 2f) : MathF.Round(MathF.Min(_surfH - 16f, contentSpan + pad * 2.2f));
+            pillH = fullWidth ? MathF.Max(220f, _surfH - margin * 2f) : MathF.Round(MathF.Min(_surfH - 16f, contentSpan + pad * 2.2f));
             pillY = MathF.Round((_surfH - pillH) * 0.5f);
             pillX = MathF.Round(_cfg.Position == "Left"
                 ? (margin - slideDist)
@@ -1735,11 +1761,7 @@ internal sealed unsafe class DockOverlayForm : Form
             _lastStartMenuClosedTick = 0;
             return;
         }
-        int ax = Left + Width / 2;
-        int ay = _cfg.Position == "Top"
-            ? Top + (int)_pillBounds.Bottom + 8
-            : Top + (int)_pillBounds.Top;
-        OpenStartMenuAt(new Point(ax, ay));
+        OpenStartMenuAt(GetStartMenuAnchor());
     }
 
     private void ToggleCustomStartMenu(DockItemModel startItem)
@@ -1756,11 +1778,7 @@ internal sealed unsafe class DockOverlayForm : Form
             return;
         }
 
-        int ax = Left + (int)(startItem.LastHitRect.X + startItem.LastHitRect.Width * 0.5f);
-        int ay = _cfg.Position == "Top"
-            ? Top + (int)_pillBounds.Bottom + 8
-            : Top + (int)_pillBounds.Top;
-        OpenStartMenuAt(new Point(ax, ay));
+        OpenStartMenuAt(GetStartMenuAnchor(startItem));
     }
 
     protected override void OnMouseDown(MouseEventArgs e)

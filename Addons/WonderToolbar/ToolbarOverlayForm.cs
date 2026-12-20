@@ -229,7 +229,7 @@ internal sealed unsafe class ToolbarOverlayForm : Form
         var scr = _screen.Bounds;
         float d = Dpi;
         int barH = Math.Clamp(_cfg.BarHeight, 20, 40);
-        int margin = _cfg.BarStyle == "Full Bar" ? 0 : Math.Clamp(_cfg.EdgeMargin, 0, 20);
+        int margin = _cfg.BarStyle == "Full Bar" ? 0 : Math.Clamp(_cfg.EdgeMargin, 0, 120);
         int surfH = (int)MathF.Ceiling((barH + margin + 8) * d);
         return IsBottom
             ? new Rectangle(scr.Left, scr.Bottom - surfH, scr.Width, surfH)
@@ -249,7 +249,7 @@ internal sealed unsafe class ToolbarOverlayForm : Form
     {
         var scr = _screen.Bounds;
         float d = Dpi;
-        int h = (int)MathF.Ceiling((Math.Clamp(_cfg.BarHeight, 20, 40) + (_cfg.BarStyle == "Full Bar" ? 0 : Math.Clamp(_cfg.EdgeMargin, 0, 20))) * d);
+        int h = (int)MathF.Ceiling((Math.Clamp(_cfg.BarHeight, 20, 40) + (_cfg.BarStyle == "Full Bar" ? 0 : Math.Clamp(_cfg.EdgeMargin, 0, 120))) * d);
         return IsBottom
             ? new Rectangle(scr.Left + 40, scr.Bottom - h, Math.Max(200, scr.Width - 80), h)
             : new Rectangle(scr.Left + 40, scr.Top, Math.Max(200, scr.Width - 80), h);
@@ -522,7 +522,7 @@ internal sealed unsafe class ToolbarOverlayForm : Form
 
         int barH = Math.Clamp(_cfg.BarHeight, 20, 40);
         bool isFull = _cfg.BarStyle == "Full Bar";
-        int margin = isFull ? 0 : Math.Clamp(_cfg.EdgeMargin, 2, 20);
+        int margin = isFull ? 0 : Math.Clamp(_cfg.EdgeMargin, 0, 120);
         int sidePad = Math.Clamp(_cfg.SidePadding, 4, 20);
         float radius = isFull ? 0f : (_cfg.CornerRadius > 0 ? Math.Clamp(_cfg.CornerRadius, 0, barH / 2) : barH * 0.35f);
 

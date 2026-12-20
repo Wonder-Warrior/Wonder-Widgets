@@ -35,7 +35,7 @@ internal sealed unsafe class DockStartMenuForm : Form
         public bool IsPinned;
     }
 
-    private readonly WonderDockConfig _cfg;
+    private WonderDockConfig _cfg;
     private readonly DockWindowTracker _tracker;
     private readonly Action<DockPinnedApp> _onPinDockApp;
     private readonly Action<string> _onUnpinDockApp;
@@ -43,18 +43,19 @@ internal sealed unsafe class DockStartMenuForm : Form
     private readonly Action<string> _onUnpinStartApp;
     private readonly Action<string, int> _onMoveStartApp;
     private readonly Action _onClosed;
+    private readonly bool _previewMode;
 
     private IntPtr _hdcMem, _hDib, _hOldBmp, _pBits;
     private Bitmap? _surfaceBmp;
     private Graphics? _surfaceGfx;
 
     private const int ShadowPad = 18;
-    private readonly int _panelW;
-    private readonly int _panelH;
-    private readonly int _surfW;
-    private readonly int _surfH;
+    private int _panelW;
+    private int _panelH;
+    private int _surfW;
+    private int _surfH;
 
-    private readonly bool _openFromTop;
+    private bool _openFromTop;
     private float _openAnim;
     private float _scrollOffset;
     private float _scrollTarget;
@@ -100,7 +101,8 @@ internal sealed unsafe class DockStartMenuForm : Form
         Action<DockPinnedApp> onPinStartApp,
         Action<string> onUnpinStartApp,
         Action<string, int> onMoveStartApp,
-        Action onClosed)
+        Action onClosed,
+        bool previewMode = false)
     {
         _cfg = cfg;
         _tracker = tracker;
@@ -110,34 +112,16 @@ internal sealed unsafe class DockStartMenuForm : Form
         _onUnpinStartApp = onUnpinStartApp;
         _onMoveStartApp = onMoveStartApp;
         _onClosed = onClosed;
-        _openFromTop = cfg.Position.Equals("Top", StringComparison.OrdinalIgnoreCase);
+        _previewMode = previewMode;
         _activeTab = cfg.StartMenuDefaultTab.Equals("All", StringComparison.OrdinalIgnoreCase) ? "All" : "Pinned";
-
-        _panelW = Math.Clamp(cfg.StartMenuWidth, 440, 760);
-        _panelH = Math.Clamp(cfg.StartMenuHeight, 420, 720);
-        _surfW = _panelW + ShadowPad * 2;
-        _surfH = _panelH + ShadowPad * 2 + 16;
 
         Text = "Wonder Widgets - Start Menu";
         FormBorderStyle = FormBorderStyle.None;
         ShowInTaskbar = false;
         StartPosition = FormStartPosition.Manual;
-        Size = new Size(_surfW, _surfH);
         KeyPreview = true;
 
-        var scr = Screen.FromPoint(anchorScreenPt).Bounds;
-        int x = cfg.StartMenuAlignment switch
-        {
-            "Left"        => scr.Left + 8,
-            "Above Start" => Math.Clamp(anchorScreenPt.X - _surfW / 2, scr.Left + 4, scr.Right - _surfW - 4),
-            _             => scr.Left + (scr.Width - _surfW) / 2
-        };
-        int y = _openFromTop
-            ? Math.Min(scr.Bottom - _surfH - 4, anchorScreenPt.Y - ShadowPad + 4)
-            : Math.Max(scr.Top + 4, anchorScreenPt.Y - _panelH - ShadowPad - 10);
-        Location = new Point(x, y);
-
-        CreateSurface(_surfW, _surfH);
+        ApplyGeometry(anchorScreenPt);
 
         _caretTimer = new System.Windows.Forms.Timer { Interval = 520 };
         _caretTimer.Tick += (_, _) =>
@@ -271,10 +255,102 @@ internal sealed unsafe class DockStartMenuForm : Form
             _animWake.Reset();
     }
 
+    public void RefreshLayoutFromConfig(WonderDockConfig cfg, Point anchorScreenPt)
+    {
+        if (IsDisposed) return;
+        _cfg = cfg;
+        ApplyGeometry(anchorScreenPt);
+        RenderAndCommit();
+    }
+
+    private void ApplyGeometry(Point anchorScreenPt)
+    {
+        _openFromTop = _cfg.Position.Equals("Top", StringComparison.OrdinalIgnoreCase);
+
+        int newPanelW = Math.Clamp(_cfg.StartMenuWidth, 440, 760);
+        int newPanelH = Math.Clamp(_cfg.StartMenuHeight, 420, 720);
+        int newSurfW = newPanelW + ShadowPad * 2;
+        int newSurfH = newPanelH + ShadowPad * 2 + 16;
+        bool sizeChanged = newSurfW != _surfW || newSurfH != _surfH || _surfaceGfx == null;
+
+        _panelW = newPanelW;
+        _panelH = newPanelH;
+        _surfW = newSurfW;
+        _surfH = newSurfH;
+
+        var scr = Screen.FromPoint(anchorScreenPt).Bounds;
+        int edgeGap = Math.Clamp(_cfg.StartMenuEdgeGap, 0, 180);
+        int offX = Math.Clamp(_cfg.StartMenuOffsetX, -600, 600);
+        int offY = Math.Clamp(_cfg.StartMenuOffsetY, -400, 400);
+
+        int minX = scr.Left - ShadowPad + 4;
+        int maxX = Math.Max(minX, scr.Right - ShadowPad - _panelW - 4);
+        int minY = scr.Top - ShadowPad - 4;
+        int maxY = Math.Max(minY, scr.Bottom - ShadowPad - 8 - _panelH - 4);
+
+        bool isLeftDock = _cfg.Position.Equals("Left", StringComparison.OrdinalIgnoreCase);
+        bool isRightDock = _cfg.Position.Equals("Right", StringComparison.OrdinalIgnoreCase);
+
+        int baseX, baseY;
+        if (isLeftDock || isRightDock)
+        {
+            baseX = _cfg.StartMenuAlignment switch
+            {
+                "Left"  => isLeftDock ? (anchorScreenPt.X - ShadowPad + edgeGap) : (scr.Left + 12 - ShadowPad),
+                "Right" => isRightDock ? (anchorScreenPt.X - _panelW - ShadowPad - edgeGap) : (scr.Right - 12 - _panelW - ShadowPad),
+                "Above Start" => isLeftDock
+                    ? (anchorScreenPt.X - ShadowPad + edgeGap)
+                    : (anchorScreenPt.X - _panelW - ShadowPad - edgeGap),
+                _ => scr.Left + (scr.Width - _surfW) / 2
+            };
+            baseY = _cfg.StartMenuAlignment.Equals("Above Start", StringComparison.OrdinalIgnoreCase)
+                ? (anchorScreenPt.Y - _surfH / 2)
+                : (scr.Top + (scr.Height - _surfH) / 2);
+        }
+        else
+        {
+            baseX = _cfg.StartMenuAlignment switch
+            {
+                "Left"        => scr.Left + 12 - ShadowPad,
+                "Right"       => scr.Right - 12 - _panelW - ShadowPad,
+                "Above Start" => anchorScreenPt.X - _surfW / 2,
+                _             => scr.Left + (scr.Width - _surfW) / 2
+            };
+            baseY = _openFromTop
+                ? (anchorScreenPt.Y - ShadowPad - 8 + edgeGap)
+                : (anchorScreenPt.Y - _panelH - ShadowPad - 8 - edgeGap);
+        }
+
+        int x = Math.Clamp(baseX + offX, minX, maxX);
+        int y = Math.Clamp(baseY + offY, minY, maxY);
+
+        Size = new Size(_surfW, _surfH);
+        Location = new Point(x, y);
+
+        if (sizeChanged)
+            CreateSurface(_surfW, _surfH);
+    }
+
     protected override void OnDeactivate(EventArgs e)
     {
         base.OnDeactivate(e);
-        if (!_menuOpen && !IsDisposed) Close();
+        if (_menuOpen || IsDisposed) return;
+        if (_previewMode)
+        {
+            try
+            {
+                BeginInvoke(() =>
+                {
+                    if (_menuOpen || IsDisposed) return;
+                    GetWindowThreadProcessId(GetForegroundWindow(), out uint fgPid);
+                    if (fgPid != (uint)Environment.ProcessId)
+                        Close();
+                });
+            }
+            catch { }
+            return;
+        }
+        Close();
     }
 
     protected override void OnFormClosed(FormClosedEventArgs e)
@@ -1080,8 +1156,24 @@ internal sealed unsafe class DockStartMenuForm : Form
         catch { }
     }
 
+    private void DisposeSurface()
+    {
+        _surfaceGfx?.Dispose();
+        _surfaceGfx = null;
+        _surfaceBmp?.Dispose();
+        _surfaceBmp = null;
+        if (_hdcMem != IntPtr.Zero)
+        {
+            if (_hOldBmp != IntPtr.Zero) Win32.SelectObject(_hdcMem, _hOldBmp);
+            if (_hDib != IntPtr.Zero) Win32.DeleteObject(_hDib);
+            Win32.DeleteDC(_hdcMem);
+            _hdcMem = _hDib = _hOldBmp = _pBits = IntPtr.Zero;
+        }
+    }
+
     private void CreateSurface(int w, int h)
     {
+        DisposeSurface();
         var bmi = new Win32.BITMAPINFOHEADER
         {
             biSize = (uint)Marshal.SizeOf<Win32.BITMAPINFOHEADER>(),
@@ -1126,20 +1218,14 @@ internal sealed unsafe class DockStartMenuForm : Form
             _centerFmt.Dispose();
             _leftFmt.Dispose();
 
-            _surfaceGfx?.Dispose();
-            _surfaceBmp?.Dispose();
-            if (_hdcMem != IntPtr.Zero)
-            {
-                if (_hOldBmp != IntPtr.Zero) Win32.SelectObject(_hdcMem, _hOldBmp);
-                if (_hDib != IntPtr.Zero) Win32.DeleteObject(_hDib);
-                Win32.DeleteDC(_hdcMem);
-                _hdcMem = _hDib = _hOldBmp = _pBits = IntPtr.Zero;
-            }
+            DisposeSurface();
         }
         base.Dispose(disposing);
     }
 
     [DllImport("dwmapi.dll")] private static extern int DwmFlush();
+    [DllImport("user32.dll")] private static extern IntPtr GetForegroundWindow();
+    [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId);
     [DllImport("user32.dll")] private static extern bool LockWorkStation();
     [DllImport("powrprof.dll")] private static extern bool SetSuspendState(bool hibernate, bool forceCritical, bool disableWakeEvent);
 }

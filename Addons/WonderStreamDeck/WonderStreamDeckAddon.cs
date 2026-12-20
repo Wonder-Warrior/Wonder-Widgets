@@ -478,7 +478,7 @@ public sealed class WonderStreamDeckAddon : IWidgetAddon
                         v => { _cfg.FlyoutCornerRadius = v; SyncFlyoutOptions(); SaveConfig(); }, Span: SettingSpan.Third),
                     new SliderItem("Opacity", 40, 100, _cfg.FlyoutOpacityPct, "%", 0,
                         v => { _cfg.FlyoutOpacityPct = (int)v; SyncFlyoutOptions(); }, _ => SaveConfig(), Span: SettingSpan.Third),
-                    new SliderItem("Side Margin", 4, 90, _cfg.FlyoutMargin, " px", 0,
+                    new SliderItem("Side Margin", 0, 200, Math.Clamp(_cfg.FlyoutMargin, 0, 200), " px", 0,
                         v => { _cfg.FlyoutMargin = (int)v; SyncFlyoutOptions(); }, _ => SaveConfig(), Span: SettingSpan.Third),
                     new SliderItem("Scale", 0.75f, 1.50f, _cfg.FlyoutScale, "x", 2,
                         v => { _cfg.FlyoutScale = v; SyncFlyoutOptions(); }, _ => SaveConfig(), Span: SettingSpan.Third),

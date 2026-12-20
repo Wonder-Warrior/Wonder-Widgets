@@ -63,7 +63,7 @@ public sealed class WonderToolbarConfig
     public int BarHeight { get; set; } = 28;              // 20..40 px
     public string FontFamily { get; set; } = "Segoe UI Variable Text";
     public float FontSize { get; set; } = 12.0f;          // 10..15 px
-    public int EdgeMargin { get; set; } = 0;              // 0..20 px
+    public int EdgeMargin { get; set; } = 0;              // 0..120 px
     public int SidePadding { get; set; } = 8;             // 4..20 px
     public int CornerRadius { get; set; } = 0;            // 0..18 px
 

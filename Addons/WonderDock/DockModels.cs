@@ -33,7 +33,7 @@ public sealed class WonderDockConfig
     public bool EnableLaunchBounce { get; set; } = true;
     public int ItemSpacing { get; set; } = 6;              // 2..20 px
     public int Padding { get; set; } = 7;                  // 4..20 px
-    public int EdgeMargin { get; set; } = 8;               // 0..32 px
+    public int EdgeMargin { get; set; } = 8;               // 0..180 px
     public int CornerRadius { get; set; } = 12;            // 0..36 px
 
     // Seelen UI Weg Dock Modules (ordered module manager list)
@@ -74,7 +74,10 @@ public sealed class WonderDockConfig
     public int IconBrightness { get; set; } = 100;         // 60..130 %
 
     // Custom Start Menu Customization
-    public string StartMenuAlignment { get; set; } = "Center"; // Center | Above Start | Left
+    public string StartMenuAlignment { get; set; } = "Center"; // Left | Center | Right | Above Start
+    public int StartMenuEdgeGap { get; set; } = 10;            // 0..180 px gap from dock/edge
+    public int StartMenuOffsetX { get; set; } = 0;             // -600..600 px horizontal offset
+    public int StartMenuOffsetY { get; set; } = 0;             // -400..400 px vertical offset
     public string StartMenuDefaultTab { get; set; } = "Pinned"; // Pinned | All
     public int StartMenuWidth { get; set; } = 580;             // 440..760 px
     public int StartMenuHeight { get; set; } = 556;            // 420..720 px

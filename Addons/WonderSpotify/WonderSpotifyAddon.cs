@@ -99,7 +99,7 @@ public sealed class WonderSpotifyConfig
     public float PopupDurationSec { get; set; } = 4.0f;           // 2.0..8.0 s
     public float PopupScale { get; set; } = 1.00f;                // 0.75..1.40 x
     public int PopupOpacity { get; set; } = 236;                  // 100..255
-    public int PopupMargin { get; set; } = 24;                    // 8..80 px
+    public int PopupMargin { get; set; } = 24;                    // 0..200 px
     public bool PopupShowArt { get; set; } = true;
     public bool PopupDynamicColor { get; set; } = true;
     public string PopupAccentColor { get; set; } = "3BFF53";
@@ -833,7 +833,7 @@ public sealed class WonderSpotifyAddon : IWidgetAddon
         _popupH = (int)Math.Round((bh + 16) * ps);
 
         var scr = Screen.PrimaryScreen!.WorkingArea;
-        int m = Math.Clamp(_cfg.PopupMargin, 8, 80);
+        int m = Math.Clamp(_cfg.PopupMargin, 0, 200);
         (_popupTargetX, _popupTargetY) = _cfg.PopupPosition switch
         {
             "Top Left"      => (scr.Left + m, scr.Top + m),
@@ -2622,8 +2622,8 @@ public sealed class WonderSpotifyAddon : IWidgetAddon
                 behavior.Add(new SliderItem("Popup Scale", 0.75f, 1.40f, _cfg.PopupScale, "x", 2, v => _cfg.PopupScale = v, _ => { SaveConfig(); TriggerSongPopup(); }, SettingSpan.Third));
                 behavior.Add(new SliderItem("Popup Opacity", 100, 255, _cfg.PopupOpacity, "", 0, v => _cfg.PopupOpacity = (int)v, _ => SaveConfig(), SettingSpan.Third));
 
-                behavior.Add(new StepperItem("Edge Margin", 8, 80, _cfg.PopupMargin, 4, " px",
-                    v => { _cfg.PopupMargin = v; SaveConfig(); TriggerSongPopup(); }, SettingSpan.Half));
+                behavior.Add(new SliderItem("Edge Margin", 0, 200, Math.Clamp(_cfg.PopupMargin, 0, 200), " px", 0,
+                    v => _cfg.PopupMargin = (int)v, _ => { SaveConfig(); TriggerSongPopup(); }, SettingSpan.Half));
                 behavior.Add(new ColorItem("Toast Background", _cfg.PopupBgColor,
                     h => { _cfg.PopupBgColor = h; SaveConfig(); TriggerSongPopup(); }, SettingSpan.Half));
 

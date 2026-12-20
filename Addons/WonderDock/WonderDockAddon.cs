@@ -198,6 +198,10 @@ public sealed class WonderDockAddon : IWidgetAddon
                         bool hasCustomStart = _cfg.HasCustomStartPins;
                         bool hideTb = _cfg.HideWindowsTaskbar;
                         bool pauseGm = _cfg.PauseInGameMode;
+                        string smAlign = _cfg.StartMenuAlignment;
+                        int smGap = _cfg.StartMenuEdgeGap;
+                        int smOffX = _cfg.StartMenuOffsetX;
+                        int smOffY = _cfg.StartMenuOffsetY;
                         _cfg = factory();
                         _cfg.PinnedApps = pins;
                         _cfg.StartMenuPinnedApps = startPins;
@@ -205,6 +209,10 @@ public sealed class WonderDockAddon : IWidgetAddon
                         _cfg.ImportedTaskbarPins = true;
                         _cfg.HideWindowsTaskbar = hideTb;
                         _cfg.PauseInGameMode = pauseGm;
+                        _cfg.StartMenuAlignment = smAlign;
+                        _cfg.StartMenuEdgeGap = smGap;
+                        _cfg.StartMenuOffsetX = smOffX;
+                        _cfg.StartMenuOffsetY = smOffY;
                         SaveAndApply();
                     }
                 }, Span: SettingSpan.Full, RebuildOnChange: true),
@@ -231,7 +239,8 @@ public sealed class WonderDockAddon : IWidgetAddon
         appearance.AddRange([
             new StepperItem("Icon Spacing", 2, 20, _cfg.ItemSpacing, 1, " px", v => { _cfg.ItemSpacing = v; SaveAndApply(); }, Span: SettingSpan.Half),
             new StepperItem("Dock Padding", 4, 20, _cfg.Padding, 1, " px", v => { _cfg.Padding = v; SaveAndApply(); }, Span: SettingSpan.Half),
-            new StepperItem("Edge Margin", 0, 32, _cfg.EdgeMargin, 2, " px", v => { _cfg.EdgeMargin = v; SaveAndApply(); }, Span: SettingSpan.Half),
+            new SliderItem("Edge Margin", 0, 180, Math.Clamp(_cfg.EdgeMargin, 0, 180), " px", 0,
+                v => { _cfg.EdgeMargin = (int)v; _overlay?.UpdateConfig(_cfg); }, _ => SaveAndApply(), Span: SettingSpan.Half),
             new StepperItem("Corner Radius", 0, 36, _cfg.CornerRadius, 2, " px", v => { _cfg.CornerRadius = v; SaveAndApply(); }, Span: SettingSpan.Half),
             new SegmentedItem("Icon Color Filter", ["Normal", "Monochrome", "Accent Tint"], _cfg.IconFilter,
                 v => { _cfg.IconFilter = v; SaveAndApply(); }, Span: SettingSpan.Half),
@@ -269,25 +278,39 @@ public sealed class WonderDockAddon : IWidgetAddon
                 new ToggleItem("End Task in Right-Click", _cfg.ShowEndTask,
                     v => { _cfg.ShowEndTask = v; SaveAndApply(); }, Span: SettingSpan.Half),
 
-                // Start Menu Customization (always visible directly in Dashboard!)
+                // Start Menu Customization & Positioning (always visible directly in Dashboard!)
                 new SegmentedItem("Start Menu Engine", ["Custom", "Windows"], startMode,
                     v => { _cfg.UseCustomStartMenu = v == "Custom"; SaveAndApply(); }, Span: SettingSpan.Half),
-                new ActionRowItem("Start Menu Live Preview",
-                [
-                    new SettingAction("Preview Start Menu", () => _overlay?.PreviewStartMenu(), Primary: true)
-                ]),
-                new SegmentedItem("Start Alignment", ["Center", "Above Start", "Left"], _cfg.StartMenuAlignment,
-                    v => { _cfg.StartMenuAlignment = v; SaveAndApply(); }, Span: SettingSpan.Half),
                 new SegmentedItem("Start Default Tab", ["Pinned", "All"], _cfg.StartMenuDefaultTab,
                     v => { _cfg.StartMenuDefaultTab = v; SaveAndApply(); }, Span: SettingSpan.Half),
+                new ActionRowItem("Start Menu Live Preview",
+                [
+                    new SettingAction("Preview Start Menu", () => _overlay?.PreviewStartMenu(), Primary: true),
+                    new SettingAction("Reset Position", () =>
+                    {
+                        _cfg.StartMenuAlignment = "Center";
+                        _cfg.StartMenuEdgeGap = 10;
+                        _cfg.StartMenuOffsetX = 0;
+                        _cfg.StartMenuOffsetY = 0;
+                        SaveAndApply();
+                    }, RebuildOnClick: true)
+                ]),
+                new SegmentedItem("Start Alignment", ["Left", "Center", "Right", "Above Start"], _cfg.StartMenuAlignment,
+                    v => { _cfg.StartMenuAlignment = v; SaveAndApply(); }, Span: SettingSpan.Full),
+                new SliderItem("Start Edge Gap", 0, 180, Math.Clamp(_cfg.StartMenuEdgeGap, 0, 180), " px", 0,
+                    v => { _cfg.StartMenuEdgeGap = (int)v; _overlay?.UpdateConfig(_cfg); }, _ => SaveAndApply(), Span: SettingSpan.Third),
+                new SliderItem("Start Offset X", -600, 600, Math.Clamp(_cfg.StartMenuOffsetX, -600, 600), " px", 0,
+                    v => { _cfg.StartMenuOffsetX = (int)v; _overlay?.UpdateConfig(_cfg); }, _ => SaveAndApply(), Span: SettingSpan.Third),
+                new SliderItem("Start Offset Y", -400, 400, Math.Clamp(_cfg.StartMenuOffsetY, -400, 400), " px", 0,
+                    v => { _cfg.StartMenuOffsetY = (int)v; _overlay?.UpdateConfig(_cfg); }, _ => SaveAndApply(), Span: SettingSpan.Third),
                 new StepperItem("Start Width", 440, 760, _cfg.StartMenuWidth, 20, " px",
                     v => { _cfg.StartMenuWidth = v; SaveAndApply(); }, Span: SettingSpan.Third),
                 new StepperItem("Start Height", 420, 720, _cfg.StartMenuHeight, 20, " px",
                     v => { _cfg.StartMenuHeight = v; SaveAndApply(); }, Span: SettingSpan.Third),
                 new StepperItem("Start Grid Columns", 4, 7, _cfg.StartMenuColumns, 1, "",
                     v => { _cfg.StartMenuColumns = v; SaveAndApply(); }, Span: SettingSpan.Third),
-                new SliderItem("Start Opacity", 160, 255, _cfg.StartMenuOpacity, "", 0,
-                    v => _cfg.StartMenuOpacity = (int)v, _ => SaveAndApply(), Span: SettingSpan.Third),
+                new SliderItem("Start Opacity", 160, 255, Math.Clamp(_cfg.StartMenuOpacity, 160, 255), "", 0,
+                    v => { _cfg.StartMenuOpacity = (int)v; _overlay?.UpdateConfig(_cfg); }, _ => SaveAndApply(), Span: SettingSpan.Third),
                 new StepperItem("Start Radius", 4, 24, _cfg.StartMenuCornerRadius, 2, " px",
                     v => { _cfg.StartMenuCornerRadius = v; SaveAndApply(); }, Span: SettingSpan.Third),
                 new ColorItem("Start Bg Color", string.IsNullOrWhiteSpace(_cfg.StartMenuBgColor) ? _cfg.BgColor : _cfg.StartMenuBgColor,
