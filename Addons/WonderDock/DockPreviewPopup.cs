@@ -104,7 +104,7 @@ internal sealed class DockPreviewPopup : Form
 
         _cfg = cfg;
         Color bg = WonderTheme.FromHex(cfg.BgColor, 255);
-        BackColor = bg;
+        if (BackColor != bg) BackColor = bg;
 
         var validHwnds = item.Windows.Where(h => h != IntPtr.Zero && IsWindow(h)).Take(4).ToList();
         if (validHwnds.Count == 0)

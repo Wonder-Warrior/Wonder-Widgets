@@ -72,20 +72,21 @@ internal sealed class HostApplicationContext : ApplicationContext
             Visible = true
         };
 
-        var trayMenu = new ContextMenuStrip
+        // Single-click opens/focuses Dashboard; right-click opens Precision Matte menu; double-click exits
+        _trayIcon.MouseUp += (_, e) =>
         {
-            BackColor = WonderTheme.Surface1,
-            ForeColor = WonderTheme.TextPrimary,
-            Font = WonderTheme.FontSmall,
-            ShowImageMargin = false,
-            Renderer = new PrecisionMatteMenuRenderer()
+            if (e.Button == MouseButtons.Right)
+            {
+                WonderContextMenu.ShowMenu(
+                [
+                    new("Wonder Widgets", IsHeader: true),
+                    new("", IsSeparator: true),
+                    new("Open Dashboard", () => OpenDashboard(null), Shortcut: "Ctrl+Alt+M"),
+                    new("", IsSeparator: true),
+                    new("Exit Wonder Widgets", ExitThread, IsDanger: true)
+                ], Cursor.Position);
+            }
         };
-        trayMenu.Items.Add("Open Dashboard", null, (_, _) => OpenDashboard(null));
-        trayMenu.Items.Add(new ToolStripSeparator());
-        trayMenu.Items.Add("Exit Wonder Widgets", null, (_, _) => ExitThread());
-        _trayIcon.ContextMenuStrip = trayMenu;
-
-        // Single-click opens or focuses the Dashboard; double-click exits Wonder Widgets
         _trayIcon.MouseClick += (_, e) =>
         {
             if (e.Button == MouseButtons.Left)
@@ -390,53 +391,5 @@ internal sealed class HostApplicationContext : ApplicationContext
             }
             base.WndProc(ref m);
         }
-    }
-}
-
-internal sealed class PrecisionMatteMenuRenderer : ToolStripProfessionalRenderer
-{
-    public PrecisionMatteMenuRenderer() : base(new PrecisionMatteColorTable()) { }
-
-    protected override void OnRenderToolStripBackground(ToolStripRenderEventArgs e)
-    {
-        using var br = new SolidBrush(WonderTheme.Surface1);
-        e.Graphics.FillRectangle(br, e.AffectedBounds);
-    }
-
-    protected override void OnRenderToolStripBorder(ToolStripRenderEventArgs e)
-    {
-        using var pen = new Pen(WonderTheme.BorderHoverOpaque, 1f);
-        e.Graphics.DrawRectangle(pen, 0, 0, e.AffectedBounds.Width - 1, e.AffectedBounds.Height - 1);
-    }
-
-    protected override void OnRenderMenuItemBackground(ToolStripItemRenderEventArgs e)
-    {
-        var r = new Rectangle(3, 1, e.Item.Width - 6, e.Item.Height - 2);
-        using var br = new SolidBrush(e.Item.Selected ? WonderTheme.Surface2 : WonderTheme.Surface1);
-        e.Graphics.FillRectangle(br, r);
-    }
-
-    protected override void OnRenderItemText(ToolStripItemTextRenderEventArgs e)
-    {
-        e.TextColor = e.Item.Selected ? WonderTheme.TextPrimary : WonderTheme.TextSecondary;
-        base.OnRenderItemText(e);
-    }
-
-    protected override void OnRenderSeparator(ToolStripSeparatorRenderEventArgs e)
-    {
-        using var pen = new Pen(WonderTheme.BorderDefaultOpaque, 1f);
-        int y = e.Item.Height / 2;
-        e.Graphics.DrawLine(pen, 8, y, e.Item.Width - 8, y);
-    }
-
-    private sealed class PrecisionMatteColorTable : ProfessionalColorTable
-    {
-        public override Color MenuBorder => WonderTheme.BorderHoverOpaque;
-        public override Color MenuItemBorder => WonderTheme.BorderDefaultOpaque;
-        public override Color MenuItemSelected => WonderTheme.Surface2;
-        public override Color ToolStripDropDownBackground => WonderTheme.Surface1;
-        public override Color ImageMarginGradientBegin => WonderTheme.Surface1;
-        public override Color ImageMarginGradientMiddle => WonderTheme.Surface1;
-        public override Color ImageMarginGradientEnd => WonderTheme.Surface1;
     }
 }

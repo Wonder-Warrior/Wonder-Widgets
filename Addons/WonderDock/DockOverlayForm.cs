@@ -59,6 +59,10 @@ internal sealed unsafe class DockOverlayForm : Form
     private DockStartMenuForm? _startMenu;
     private DockPreviewPopup? _previewPopup;
     private long _previewHideTick;
+    private string _previewTargetKey = "";
+    private long _previewHoverStartTick;
+    private bool _previewShownForTarget;
+    private bool _needSettledPass;
 
     private int _hoveredIndex = -1;
     private int _pressedIndex = -1;
@@ -557,11 +561,26 @@ internal sealed unsafe class DockOverlayForm : Form
 
         // Smooth critically-damped macOS parabolic wave magnification & bounce
         bool animating = UpdateIconPhysics(dt, local, overDockNow && !_menuOpen);
-        bool activeAnim = animating || sliding || overDockNow || _tooltipAlpha > 0.005f;
+        bool waitingForPreview = _cfg.ShowTooltips && overDockNow && !_menuOpen && !_previewShownForTarget && !string.IsNullOrEmpty(_previewTargetKey);
+        bool activeAnim = animating || sliding || _tooltipAlpha > 0.005f;
 
-        RenderAndCommit(forceFull: false, animating: activeAnim);
+        if (activeAnim)
+        {
+            _needSettledPass = true;
+            RenderAndCommit(forceFull: false, animating: true);
+        }
+        else if (_needSettledPass)
+        {
+            // One final crisp HighQualityBicubic pass once springs settle
+            _needSettledPass = false;
+            RenderAndCommit(forceFull: false, animating: false);
+        }
+        else if (overDockNow)
+        {
+            RenderAndCommit(forceFull: false, animating: false);
+        }
 
-        if (!activeAnim)
+        if (!activeAnim && !waitingForPreview)
             _animWake.Reset();
     }
 
@@ -589,33 +608,22 @@ internal sealed unsafe class DockOverlayForm : Form
 
         if (hovering)
         {
-            // Hysteresis lock: if cursor remains within the currently hovered item's padded slot, keep it locked (zero boundary shake)
-            if (_hoveredIndex >= 0 && _hoveredIndex < _items.Count && _items[_hoveredIndex].Kind != DockEntryKind.Separator)
+            float cursorAxis = IsVertical ? localCursor.Y : localCursor.X;
+            float bestDist = float.MaxValue;
+            for (int i = 0; i < _items.Count; i++)
             {
-                var sticky = RectangleF.Inflate(_items[_hoveredIndex].LastHitRect, 3f, 6f);
-                if (sticky.Contains(localCursor))
-                    newHovered = _hoveredIndex;
-            }
-
-            if (newHovered < 0)
-            {
-                float cursorAxis = IsVertical ? localCursor.Y : localCursor.X;
-                float bestDist = float.MaxValue;
-                for (int i = 0; i < _items.Count; i++)
+                var it = _items[i];
+                if (it.Kind == DockEntryKind.Separator) continue;
+                if (it.LastHitRect.Contains(localCursor))
                 {
-                    var it = _items[i];
-                    if (it.Kind == DockEntryKind.Separator) continue;
-                    if (it.LastHitRect.Contains(localCursor))
+                    float center = IsVertical
+                        ? it.LastHitRect.Y + it.LastHitRect.Height * 0.5f
+                        : it.LastHitRect.X + it.LastHitRect.Width * 0.5f;
+                    float d = MathF.Abs(cursorAxis - center);
+                    if (d < bestDist)
                     {
-                        float center = IsVertical
-                            ? it.LastHitRect.Y + it.LastHitRect.Height * 0.5f
-                            : it.LastHitRect.X + it.LastHitRect.Width * 0.5f;
-                        float d = MathF.Abs(cursorAxis - center);
-                        if (d < bestDist)
-                        {
-                            bestDist = d;
-                            newHovered = i;
-                        }
+                        bestDist = d;
+                        newHovered = i;
                     }
                 }
             }
@@ -697,7 +705,7 @@ internal sealed unsafe class DockOverlayForm : Form
         _tooltipAlpha = 0f;
         _hasTooltipPos = false;
 
-        // Live DWM window preview popup replaces text tooltips on running apps
+        // Live DWM window preview popup (dwell-gated + anchored to stable dock edge so it never spams SetWindowPos or jitters)
         long nowMs = Environment.TickCount64;
         bool overPreview = _previewPopup is { IsCursorInside: true };
         if (_cfg.ShowTooltips && hovering && !_menuOpen && newHovered >= 0 && newHovered < _items.Count)
@@ -706,36 +714,60 @@ internal sealed unsafe class DockOverlayForm : Form
             if (hovItem.IsRunning && hovItem.Windows.Count > 0)
             {
                 _previewHideTick = 0;
-                _previewPopup ??= new DockPreviewPopup(
-                    onActivateWindow: hwnd => { DockWindowTracker.ActivateWindow(hwnd); _lastWindowPollTick = 0; },
-                    onCloseWindow: hwnd => { DockWindowTracker.CloseWindow(hwnd); _lastWindowPollTick = 0; });
-
-                int ax = Left + (int)(hovItem.LastHitRect.X + hovItem.LastHitRect.Width * 0.5f);
-                int ay = _cfg.Position switch
+                if (!string.Equals(_previewTargetKey, hovItem.Key, StringComparison.Ordinal))
                 {
-                    "Top"   => Top + (int)(hovItem.LastHitRect.Bottom + 4f),
-                    "Left"  => Top + (int)(hovItem.LastHitRect.Y + hovItem.LastHitRect.Height * 0.5f),
-                    "Right" => Top + (int)(hovItem.LastHitRect.Y + hovItem.LastHitRect.Height * 0.5f),
-                    _       => Top + (int)(hovItem.LastHitRect.Top - 4f)
-                };
-                if (_cfg.Position == "Left") ax = Left + (int)(hovItem.LastHitRect.Right + 4f);
-                else if (_cfg.Position == "Right") ax = Left + (int)(hovItem.LastHitRect.Left - 4f);
+                    _previewTargetKey = hovItem.Key;
+                    _previewHoverStartTick = nowMs;
+                    _previewShownForTarget = false;
+                }
 
-                _previewPopup.ShowForItem(hovItem, new Point(ax, ay), _cfg);
+                int dwellMs = (_previewPopup is { Visible: true }) ? 45 : 150;
+                if (!_previewShownForTarget && nowMs - _previewHoverStartTick >= dwellMs)
+                {
+                    _previewShownForTarget = true;
+                    _previewPopup ??= new DockPreviewPopup(
+                        onActivateWindow: hwnd => { DockWindowTracker.ActivateWindow(hwnd); _lastWindowPollTick = 0; },
+                        onCloseWindow: hwnd => { DockWindowTracker.CloseWindow(hwnd); _lastWindowPollTick = 0; });
+
+                    float zoomExtra = _cfg.EnableMagnification
+                        ? MathF.Max(0f, Math.Clamp(_cfg.ZoomSize, 44, 108) - Math.Clamp(_cfg.IconSize, 28, 68)) + Math.Clamp(_cfg.PopLiftPx, 0, 32)
+                        : 0f;
+                    int ax = Left + (int)(hovItem.LastHitRect.X + hovItem.LastHitRect.Width * 0.5f);
+                    int ay = _cfg.Position switch
+                    {
+                        "Top"   => Top + (int)(_pillBounds.Bottom + zoomExtra + 6f),
+                        "Left"  => Top + (int)(hovItem.LastHitRect.Y + hovItem.LastHitRect.Height * 0.5f),
+                        "Right" => Top + (int)(hovItem.LastHitRect.Y + hovItem.LastHitRect.Height * 0.5f),
+                        _       => Top + (int)(_pillBounds.Top - zoomExtra - 6f)
+                    };
+                    if (_cfg.Position == "Left") ax = Left + (int)(_pillBounds.Right + zoomExtra + 6f);
+                    else if (_cfg.Position == "Right") ax = Left + (int)(_pillBounds.Left - zoomExtra - 6f);
+
+                    _previewPopup.ShowForItem(hovItem, new Point(ax, ay), _cfg);
+                }
             }
             else if (!overPreview)
             {
+                _previewTargetKey = "";
+                _previewShownForTarget = false;
                 _previewPopup?.HidePreview();
             }
         }
         else if (!overPreview && _previewPopup is { Visible: true })
         {
+            _previewTargetKey = "";
+            _previewShownForTarget = false;
             if (_previewHideTick == 0) _previewHideTick = nowMs;
             else if (nowMs - _previewHideTick >= 180)
             {
                 _previewPopup.HidePreview();
                 _previewHideTick = 0;
             }
+        }
+        else if (!hovering)
+        {
+            _previewTargetKey = "";
+            _previewShownForTarget = false;
         }
 
         return anyMoving;
@@ -774,10 +806,9 @@ internal sealed unsafe class DockOverlayForm : Form
 
         if (_revealProgress > 0.004f && _items.Count > 0)
         {
-            var oldClip = _surfaceGfx.Clip;
             _surfaceGfx.SetClip(dirty);
-            DrawDock(_surfaceGfx);
-            _surfaceGfx.Clip = oldClip;
+            DrawDock(_surfaceGfx, fastFrame: animating);
+            _surfaceGfx.ResetClip();
         }
 
         _prevDirtyRect = currDirty;
@@ -834,7 +865,7 @@ internal sealed unsafe class DockOverlayForm : Form
             if (i > 0) span += spacing;
             span += _items[i].Kind == DockEntryKind.Separator ? 14f : MathF.Max(28f, _items[i].CurrentSize);
         }
-        float pillSpan = span + pad * 2.6f + 80f; // extra margin for tooltip + soft drop shadow
+        float pillSpan = span + pad * 2.6f + 160f; // generous margin so magnified icons never clip or ghost
 
         if (!IsVertical)
         {
@@ -864,12 +895,12 @@ internal sealed unsafe class DockOverlayForm : Form
             new Span<byte>(basePtr + row * stride, rowBytes).Clear();
     }
 
-    private void DrawDock(Graphics g)
+    private void DrawDock(Graphics g, bool fastFrame = false)
     {
         g.SmoothingMode = SmoothingMode.AntiAlias;
-        g.InterpolationMode = InterpolationMode.HighQualityBicubic;
-        g.PixelOffsetMode = PixelOffsetMode.HighQuality;
-        g.CompositingQuality = CompositingQuality.HighQuality;
+        g.InterpolationMode = fastFrame ? InterpolationMode.Bilinear : InterpolationMode.HighQualityBicubic;
+        g.PixelOffsetMode = fastFrame ? PixelOffsetMode.Half : PixelOffsetMode.HighQuality;
+        g.CompositingQuality = fastFrame ? CompositingQuality.HighSpeed : CompositingQuality.HighQuality;
         g.TextRenderingHint = TextRenderingHint.AntiAlias;
 
         float baseSz = Math.Clamp(_cfg.IconSize, 28, 68);
@@ -1331,24 +1362,24 @@ internal sealed unsafe class DockOverlayForm : Form
 
     private void ShowItemContextMenu(DockItemModel? item, Point localPt)
     {
-        var entries = new List<DockMenuEntry>();
+        var entries = new List<WonderMenuEntry>();
 
         if (item != null && item.Kind != DockEntryKind.StartButton)
         {
-            entries.Add(new DockMenuEntry(item.DisplayName, IsHeader: true));
-            entries.Add(new DockMenuEntry("", IsSeparator: true));
+            entries.Add(new WonderMenuEntry(item.DisplayName, IsHeader: true));
+            entries.Add(new WonderMenuEntry("", IsSeparator: true));
 
-            entries.Add(new DockMenuEntry(item.IsRunning ? "Focus / Switch" : "Open", () => _tracker.HandleItemClick(item)));
+            entries.Add(new WonderMenuEntry(item.IsRunning ? "Focus / Switch" : "Open", () => _tracker.HandleItemClick(item)));
             if (!string.IsNullOrWhiteSpace(item.LaunchPath))
-                entries.Add(new DockMenuEntry("New Window", () => DockWindowTracker.LaunchApp(item.LaunchPath, item.LaunchArgs)));
+                entries.Add(new WonderMenuEntry("New Window", () => DockWindowTracker.LaunchApp(item.LaunchPath, item.LaunchArgs)));
 
             if (item.IsPinned)
             {
-                entries.Add(new DockMenuEntry("Unpin from Dock", () => _onUnpinApp(item.LaunchPath)));
+                entries.Add(new WonderMenuEntry("Unpin from Dock", () => _onUnpinApp(item.LaunchPath)));
             }
             else if (!string.IsNullOrWhiteSpace(item.LaunchPath))
             {
-                entries.Add(new DockMenuEntry("Pin to Dock", () => _onPinApp(new DockPinnedApp
+                entries.Add(new WonderMenuEntry("Pin to Dock", () => _onPinApp(new DockPinnedApp
                 {
                     Name = item.DisplayName,
                     TargetPath = item.LaunchPath,
@@ -1359,26 +1390,29 @@ internal sealed unsafe class DockOverlayForm : Form
 
             if (item.IsRunning && item.PrimaryHwnd != IntPtr.Zero)
             {
-                entries.Add(new DockMenuEntry("", IsSeparator: true));
-                entries.Add(new DockMenuEntry("Close Window", () =>
+                entries.Add(new WonderMenuEntry("", IsSeparator: true));
+                entries.Add(new WonderMenuEntry("Close Window", () =>
                 {
                     DockWindowTracker.CloseWindow(item.PrimaryHwnd);
                     _lastWindowPollTick = 0;
                 }, IsDanger: true));
             }
-            entries.Add(new DockMenuEntry("", IsSeparator: true));
+            entries.Add(new WonderMenuEntry("", IsSeparator: true));
+        }
+        else
+        {
+            entries.Add(new WonderMenuEntry("Wonder Dock", IsHeader: true));
+            entries.Add(new WonderMenuEntry("", IsSeparator: true));
         }
 
-        entries.Add(new DockMenuEntry("Dock Settings...", () => _onOpenSettings()));
+        entries.Add(new WonderMenuEntry("Dock Settings...", () => _onOpenSettings()));
 
-        var menu = new DockContextMenuForm(entries, PointToScreen(localPt));
         _menuOpen = true;
-        menu.FormClosed += (_, _) =>
+        WonderContextMenu.ShowMenu(entries, PointToScreen(localPt), onClosed: () =>
         {
             _menuOpen = false;
             WakeAnimator();
-        };
-        menu.Show();
+        });
     }
 
     private void CreateSurface(int w, int h)
@@ -1460,24 +1494,4 @@ internal sealed unsafe class DockOverlayForm : Form
         Math.Clamp((int)MathF.Round(a.R * (1f - t) + b.R * t), 0, 255),
         Math.Clamp((int)MathF.Round(a.G * (1f - t) + b.G * t), 0, 255),
         Math.Clamp((int)MathF.Round(a.B * (1f - t) + b.B * t), 0, 255));
-
-    private sealed class DarkMenuRenderer : ToolStripProfessionalRenderer
-    {
-        public DarkMenuRenderer() : base(new DarkColorTable()) { }
-        protected override void OnRenderItemText(ToolStripItemTextRenderEventArgs e)
-        {
-            e.TextColor = e.Item.Enabled ? WonderTheme.TextMain : WonderTheme.TextMuted;
-            base.OnRenderItemText(e);
-        }
-    }
-
-    private sealed class DarkColorTable : ProfessionalColorTable
-    {
-        public override Color ToolStripDropDownBackground => Color.FromArgb(14, 19, 16);
-        public override Color MenuBorder => Color.FromArgb(59, 255, 83);
-        public override Color MenuItemSelected => Color.FromArgb(26, 52, 34);
-        public override Color MenuItemBorder => Color.FromArgb(59, 255, 83);
-        public override Color SeparatorDark => Color.FromArgb(36, 52, 42);
-        public override Color SeparatorLight => Color.FromArgb(36, 52, 42);
-    }
 }

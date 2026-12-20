@@ -847,32 +847,33 @@ internal sealed unsafe class DockStartMenuForm : Form
 
     private void ShowAppContextMenu(DisplayApp app, Point pt)
     {
-        var menu = new ContextMenuStrip { Renderer = new StartDarkMenuRenderer(), ShowImageMargin = false };
-        menu.Items.Add("Open", null, (_, _) => LaunchAndClose(app));
-        menu.Items.Add("Pin to Dock", null, (_, _) =>
+        var entries = new List<WonderMenuEntry>
         {
-            _onPinApp(new DockPinnedApp
+            new(app.Name, IsHeader: true),
+            new("", IsSeparator: true),
+            new("Open", () => LaunchAndClose(app)),
+            new("Pin to Dock", () =>
             {
-                Name = app.Name,
-                TargetPath = app.TargetPath,
-                ProcessName = app.ProcessName,
-                IconPath = app.IconPath,
-                Arguments = app.Arguments
-            });
-            app.IsPinned = true;
-            RenderAndCommit();
-        });
+                _onPinApp(new DockPinnedApp
+                {
+                    Name = app.Name,
+                    TargetPath = app.TargetPath,
+                    ProcessName = app.ProcessName,
+                    IconPath = app.IconPath,
+                    Arguments = app.Arguments
+                });
+                app.IsPinned = true;
+                RenderAndCommit();
+            })
+        };
         if (File.Exists(app.TargetPath))
-            menu.Items.Add("Open File Location", null, (_, _) => TryStart("explorer.exe", $"/select,\"{app.TargetPath}\""));
+            entries.Add(new("Open File Location", () => TryStart("explorer.exe", $"/select,\"{app.TargetPath}\"")));
 
         _menuOpen = true;
-        menu.Closed += (_, _) =>
+        WonderContextMenu.ShowMenu(entries, PointToScreen(pt), onClosed: () =>
         {
             _menuOpen = false;
-            if (!IsDisposed && IsHandleCreated)
-                BeginInvoke(() => { try { menu.Dispose(); } catch { } });
-        };
-        menu.Show(this, pt);
+        });
     }
 
     private static void TryStart(string file, string args)
@@ -943,26 +944,6 @@ internal sealed unsafe class DockStartMenuForm : Form
     [DllImport("dwmapi.dll")] private static extern int DwmFlush();
     [DllImport("user32.dll")] private static extern bool LockWorkStation();
     [DllImport("powrprof.dll")] private static extern bool SetSuspendState(bool hibernate, bool forceCritical, bool disableWakeEvent);
-
-    private sealed class StartDarkMenuRenderer : ToolStripProfessionalRenderer
-    {
-        public StartDarkMenuRenderer() : base(new StartDarkColorTable()) { }
-        protected override void OnRenderItemText(ToolStripItemTextRenderEventArgs e)
-        {
-            e.TextColor = WonderTheme.TextMain;
-            base.OnRenderItemText(e);
-        }
-    }
-
-    private sealed class StartDarkColorTable : ProfessionalColorTable
-    {
-        public override Color ToolStripDropDownBackground => Color.FromArgb(14, 19, 16);
-        public override Color MenuBorder => Color.FromArgb(59, 255, 83);
-        public override Color MenuItemSelected => Color.FromArgb(26, 52, 34);
-        public override Color MenuItemBorder => Color.FromArgb(59, 255, 83);
-        public override Color SeparatorDark => Color.FromArgb(36, 52, 42);
-        public override Color SeparatorLight => Color.FromArgb(36, 52, 42);
-    }
 }
 
 /// <summary>

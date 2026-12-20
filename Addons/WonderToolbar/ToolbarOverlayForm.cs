@@ -1396,24 +1396,27 @@ internal sealed unsafe class ToolbarOverlayForm : Form
     private void ShowContextMenu(Point localPt)
     {
         _tooltipPopup?.HideTooltip();
-        var items = new List<ContextMenuEntry>
+        static Action<Graphics, RectangleF, Color> Icon(string name) =>
+            (g, r, c) => ToolbarSvgIcons.Draw(g, name, r.X + r.Width * 0.5f, r.Y + r.Height * 0.5f, 14f, c);
+
+        var items = new List<WonderMenuEntry>
         {
-            new("Fancy Toolbar Settings...", "IoSettingsOutline", null, () => _onOpenSettings()),
+            new("Fancy Toolbar", IsHeader: true),
             new("", IsSeparator: true),
-            new("System Telemetry", "TbNetwork", null, () => ToggleFlyout(ToolbarFlyoutKind.Performance, "cpu")),
-            new("Quick Settings", "IoWifiSharp", null, () => ToggleFlyout(ToolbarFlyoutKind.QuickSettings, "quick-settings")),
+            new("Fancy Toolbar Settings...", () => _onOpenSettings(), DrawIcon: Icon("IoSettingsOutline")),
             new("", IsSeparator: true),
-            new("Power Menu", "IoPowerOutline", null, OpenPowerModal, IsDanger: true)
+            new("System Telemetry", () => ToggleFlyout(ToolbarFlyoutKind.Performance, "cpu"), DrawIcon: Icon("TbNetwork")),
+            new("Quick Settings", () => ToggleFlyout(ToolbarFlyoutKind.QuickSettings, "quick-settings"), DrawIcon: Icon("IoWifiSharp")),
+            new("", IsSeparator: true),
+            new("Power Menu", OpenPowerModal, IsDanger: true, DrawIcon: Icon("IoPowerOutline"))
         };
 
-        var menu = new ToolbarContextMenuForm(_cfg, items, PointToScreen(localPt));
         _popupOpen = true;
-        menu.FormClosed += (_, _) =>
+        WonderContextMenu.ShowMenu(items, PointToScreen(localPt), onClosed: () =>
         {
             _popupOpen = false;
             WakeAnimator();
-        };
-        menu.Show();
+        });
     }
 
     private static void OpenTaskView()
@@ -1484,24 +1487,4 @@ internal sealed unsafe class ToolbarOverlayForm : Form
 
     [DllImport("dwmapi.dll")] private static extern int DwmFlush();
     [DllImport("user32.dll")] private static extern void keybd_event(byte bVk, byte bScan, uint dwFlags, UIntPtr dwExtraInfo);
-
-    private sealed class DarkMenuRenderer : ToolStripProfessionalRenderer
-    {
-        public DarkMenuRenderer() : base(new DarkColorTable()) { }
-        protected override void OnRenderItemText(ToolStripItemTextRenderEventArgs e)
-        {
-            e.TextColor = e.Item.Enabled ? WonderTheme.TextMain : WonderTheme.TextMuted;
-            base.OnRenderItemText(e);
-        }
-    }
-
-    private sealed class DarkColorTable : ProfessionalColorTable
-    {
-        public override Color ToolStripDropDownBackground => Color.FromArgb(18, 22, 20);
-        public override Color MenuBorder => Color.FromArgb(44, 52, 48);
-        public override Color MenuItemSelected => Color.FromArgb(26, 52, 34);
-        public override Color MenuItemBorder => Color.FromArgb(59, 255, 83);
-        public override Color SeparatorDark => Color.FromArgb(36, 46, 40);
-        public override Color SeparatorLight => Color.FromArgb(36, 46, 40);
-    }
 }

@@ -365,7 +365,7 @@ internal sealed class DockWindowTracker : IDisposable
                     {
                         using var raw = BitmapFromHBitmapWithAlpha(hBmp);
                         if (raw != null && !IsTinyCornerIcon(raw))
-                            return ResizeToIconBitmap(raw, 192);
+                            return ResizeToIconBitmap(raw, 128);
                     }
                 }
                 finally
@@ -398,7 +398,7 @@ internal sealed class DockWindowTracker : IDisposable
                                 using var raw = ico.ToBitmap();
                                 if (shil == 4 && IsTinyCornerIcon(raw))
                                     continue;
-                                return ResizeToIconBitmap(raw, 192);
+                                return ResizeToIconBitmap(raw, 128);
                             }
                         }
                         finally
@@ -418,7 +418,7 @@ internal sealed class DockWindowTracker : IDisposable
             if (ico != null)
             {
                 using var raw = ico.ToBitmap();
-                return ResizeToIconBitmap(raw, 192);
+                return ResizeToIconBitmap(raw, 128);
             }
         }
         catch { }
