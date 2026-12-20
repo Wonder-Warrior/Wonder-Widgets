@@ -1034,8 +1034,11 @@ internal sealed unsafe class DockOverlayForm : Form
         float rad = fullWidth ? Math.Clamp(_cfg.CornerRadius, 0, 16) : MathF.Min(Math.Clamp(_cfg.CornerRadius, 0, 36), MathF.Min(pillW, pillH) * 0.5f);
 
         int bgOp = Math.Clamp(_cfg.BgOpacity, 0, 250);
-        // 1. Soft multi-layer elevation shadow + pill body (only when Background Opacity > 0)
-        Color bgCol = WonderTheme.FromHex(_cfg.BgColor, (int)(bgOp * easedReveal));
+        // 1. Soft multi-layer elevation shadow + clean 2-color gradient pill body (only when Background Opacity > 0)
+        int bgAlpha = (int)(bgOp * easedReveal);
+        Color bgCol1 = WonderTheme.FromHex(_cfg.BgColor, bgAlpha);
+        string hex2 = string.IsNullOrWhiteSpace(_cfg.BgColor2) ? _cfg.BgColor : _cfg.BgColor2;
+        Color bgCol2 = WonderTheme.FromHex(hex2, bgAlpha);
         Color bdCol = WonderTheme.FromHex(_cfg.BorderColor, (int)(Math.Clamp(_cfg.BorderOpacity, 0, 255) * easedReveal));
         Color accentCol = WonderTheme.FromHex(_cfg.AccentColor, 255);
         Color indCol = WonderTheme.FromHex(_cfg.IndicatorColor, 255);
@@ -1056,16 +1059,16 @@ internal sealed unsafe class DockOverlayForm : Form
 
             using (var pillPath = WonderTheme.RoundRect(_pillBounds, rad))
             {
-                using (var fillBr = new SolidBrush(bgCol))
+                if (bgCol1.ToArgb() == bgCol2.ToArgb())
+                {
+                    using var fillBr = new SolidBrush(bgCol1);
                     g.FillPath(fillBr, pillPath);
-
-                using (var sheenBr = new LinearGradientBrush(_pillBounds,
-                    Color.FromArgb((int)(20 * easedReveal * bgFactor), 255, 255, 255),
-                    Color.FromArgb(0, 255, 255, 255), 90f))
-                    g.FillPath(sheenBr, pillPath);
-
-                using (var rimPen = new Pen(Color.FromArgb((int)(26 * easedReveal * bgFactor), 255, 255, 255), 1f))
-                    g.DrawPath(rimPen, pillPath);
+                }
+                else
+                {
+                    using var gradBr = new LinearGradientBrush(_pillBounds, bgCol1, bgCol2, _cfg.BgGradientAngle);
+                    g.FillPath(gradBr, pillPath);
+                }
 
                 if (bdCol.A > 2)
                 {
@@ -1135,11 +1138,12 @@ internal sealed unsafe class DockOverlayForm : Form
                 ? new RectangleF(ix - spacing * 0.5f, MathF.Min(iy - 6f, pillY), sz + spacing, MathF.Max(pillY + pillH, iy + sz) - MathF.Min(iy - 6f, pillY))
                 : new RectangleF(MathF.Min(ix - 6f, pillX), iy - spacing * 0.5f, MathF.Max(pillX + pillW, ix + sz) - MathF.Min(ix - 6f, pillX), sz + spacing);
 
-            // Clean neutral frosted tile highlight on focus/hover (no weird color shift)
+            // Clean neutral tile highlight on focus/hover matching Dock Corner Radius
             if (item.IsFocused || item.HoverGlow > 0.03f)
             {
                 int ga = Math.Clamp((int)((item.IsFocused ? 18f : 0f) + item.HoverGlow * 22f), 0, 38);
-                using var gp = WonderTheme.RoundRect(tileRect, sz * 0.24f);
+                float tileRad = MathF.Min(Math.Clamp(_cfg.CornerRadius, 0, 36), sz * 0.5f);
+                using var gp = WonderTheme.RoundRect(tileRect, tileRad);
                 using var gbr = new SolidBrush(Color.FromArgb(ga, 255, 255, 255));
                 g.FillPath(gbr, gp);
             }

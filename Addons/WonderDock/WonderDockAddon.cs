@@ -146,7 +146,7 @@ public sealed class WonderDockAddon : IWidgetAddon
                 v => { _cfg.EnableMagnification = v == "Magnify"; SaveAndApply(); }, Span: SettingSpan.Half, RebuildOnChange: true),
             new SliderItem("Base Icon Size", 28, 68, _cfg.IconSize, " px", 0,
                 v => { _cfg.IconSize = (int)v; _overlay?.UpdateConfig(_cfg); }, _ => SaveAndApply(), Span: SettingSpan.Half),
-            new SliderItem("Glass Opacity", 0, 250, _cfg.BgOpacity, "", 0,
+            new SliderItem("Bg Opacity", 0, 250, _cfg.BgOpacity, "", 0,
                 v => { _cfg.BgOpacity = (int)v; _overlay?.UpdateConfig(_cfg); }, _ => SaveAndApply(), Span: SettingSpan.Half)
         };
 
@@ -169,9 +169,12 @@ public sealed class WonderDockAddon : IWidgetAddon
                 v => { _cfg.IconFilter = v; SaveAndApply(); }, Span: SettingSpan.Half),
             new SliderItem("Icon Brightness", 60, 130, _cfg.IconBrightness, "%", 0,
                 v => { _cfg.IconBrightness = (int)v; _overlay?.UpdateConfig(_cfg); }, _ => SaveAndApply(), Span: SettingSpan.Half),
-            new ColorItem("Glass Bg", _cfg.BgColor, h => { _cfg.BgColor = h; SaveAndApply(); }, Span: SettingSpan.Third),
-            new ColorItem("Border", _cfg.BorderColor, h => { _cfg.BorderColor = h; SaveAndApply(); }, Span: SettingSpan.Third),
-            new ColorItem("Accent", _cfg.AccentColor, h => { _cfg.AccentColor = h; SaveAndApply(); }, Span: SettingSpan.Third)
+            new ColorItem("Color 1", _cfg.BgColor, h => { _cfg.BgColor = h; SaveAndApply(); }, Span: SettingSpan.Third),
+            new ColorItem("Color 2", string.IsNullOrWhiteSpace(_cfg.BgColor2) ? _cfg.BgColor : _cfg.BgColor2, h => { _cfg.BgColor2 = h; SaveAndApply(); }, Span: SettingSpan.Third),
+            new SegmentedItem("Gradient", ["0°", "45°", "90°", "135°"], $"{_cfg.BgGradientAngle}°",
+                v => { _cfg.BgGradientAngle = int.TryParse(v.TrimEnd('°'), out int a) ? a : 90; SaveAndApply(); }, Span: SettingSpan.Third),
+            new ColorItem("Border", _cfg.BorderColor, h => { _cfg.BorderColor = h; SaveAndApply(); }, Span: SettingSpan.Half),
+            new ColorItem("Accent", _cfg.AccentColor, h => { _cfg.AccentColor = h; SaveAndApply(); }, Span: SettingSpan.Half)
         ]);
 
         return new WidgetSettingsSchema

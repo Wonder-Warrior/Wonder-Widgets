@@ -52,8 +52,10 @@ public sealed class WonderDockConfig
     public bool SeparateRunningApps { get; set; } = true;
     public bool MiddleClickNewInstance { get; set; } = true;
 
-    // Appearance & Icon Filter (Seelen UI / Precision Matte default)
+    // Appearance & Icon Filter (Seelen UI / 2-color gradient background)
     public string BgColor { get; set; } = "131513";
+    public string BgColor2 { get; set; } = "1E231E";
+    public int BgGradientAngle { get; set; } = 90;         // 0 | 45 | 90 | 135 deg
     public int BgOpacity { get; set; } = 228;              // 0..250 (0 = transparent floating icons)
     public string BorderColor { get; set; } = "FFFFFF";
     public int BorderOpacity { get; set; } = 28;
@@ -136,7 +138,7 @@ internal static class DockPresets
             ShowStartButton = true, ShowSearchButton = true, ShowTaskViewButton = true,
             ShowMediaModule = true, ShowRecycleBin = true, ShowDesktopButton = true, ShowEndTask = true,
             ItemSpacing = 6, Padding = 7, EdgeMargin = 8, CornerRadius = 12,
-            BgColor = "131513", BgOpacity = 228, BorderColor = "FFFFFF", BorderOpacity = 28,
+            BgColor = "131513", BgColor2 = "1E231E", BgGradientAngle = 90, BgOpacity = 228, BorderColor = "FFFFFF", BorderOpacity = 28,
             AccentColor = "B4F030", IndicatorColor = "B4F030", IconFilter = "Normal", IconBrightness = 100
         },
         ["Wonder Emerald"] = () => new WonderDockConfig
