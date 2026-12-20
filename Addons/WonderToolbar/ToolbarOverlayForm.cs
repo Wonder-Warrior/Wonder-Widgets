@@ -747,13 +747,13 @@ internal sealed unsafe class ToolbarOverlayForm : Form
                         Id = "ram",
                         TooltipTitle = $"Memory: {s.RamPct}%",
                         TooltipSub = $"{s.RamUsedGb:0.0} / {s.RamTotalGb:0.0} GB used",
-                        Width = 22f + MeasureTextW(g, txt, _textFont) + 8f,
+                        Width = 24f + MeasureTextW(g, txt, _textFont) + 8f,
                         OnLeftClick = () => ToggleFlyout(ToolbarFlyoutKind.Performance, "ram"),
                         Draw = (gfx, r, _) =>
                         {
-                            DrawRamGlyph(gfx, r.X + 6f, MathF.Round(r.Y + (r.Height - 12f) * 0.5f), muted);
+                            DrawRamGlyph(gfx, r.X + 6f, MathF.Round(r.Y + (r.Height - 14f) * 0.5f), muted);
                             using var tb = new SolidBrush(text);
-                            gfx.DrawString(txt, _textFont, tb, new RectangleF(r.X + 22f, r.Y, r.Width - 24f, r.Height), _leftFmt);
+                            gfx.DrawString(txt, _textFont, tb, new RectangleF(r.X + 24f, r.Y, r.Width - 26f, r.Height), _leftFmt);
                         }
                     });
                     break;
@@ -767,13 +767,13 @@ internal sealed unsafe class ToolbarOverlayForm : Form
                         Id = "cpu",
                         TooltipTitle = $"Processor: {s.CpuPct}%",
                         TooltipSub = "Click for live telemetry",
-                        Width = 22f + MeasureTextW(g, txt, _textFont) + 8f,
+                        Width = 24f + MeasureTextW(g, txt, _textFont) + 8f,
                         OnLeftClick = () => ToggleFlyout(ToolbarFlyoutKind.Performance, "cpu"),
                         Draw = (gfx, r, _) =>
                         {
-                            DrawCpuGlyph(gfx, r.X + 6f, MathF.Round(r.Y + (r.Height - 12f) * 0.5f), muted);
+                            DrawCpuGlyph(gfx, r.X + 6f, MathF.Round(r.Y + (r.Height - 14f) * 0.5f), muted);
                             using var tb = new SolidBrush(text);
-                            gfx.DrawString(txt, _textFont, tb, new RectangleF(r.X + 22f, r.Y, r.Width - 24f, r.Height), _leftFmt);
+                            gfx.DrawString(txt, _textFont, tb, new RectangleF(r.X + 24f, r.Y, r.Width - 26f, r.Height), _leftFmt);
                         }
                     });
                     break;
@@ -787,13 +787,13 @@ internal sealed unsafe class ToolbarOverlayForm : Form
                         Id = "gpu",
                         TooltipTitle = $"GPU 3D Engine: {s.GpuPct}%",
                         TooltipSub = "Click for live telemetry",
-                        Width = 22f + MeasureTextW(g, txt, _textFont) + 8f,
+                        Width = 24f + MeasureTextW(g, txt, _textFont) + 8f,
                         OnLeftClick = () => ToggleFlyout(ToolbarFlyoutKind.Performance, "gpu"),
                         Draw = (gfx, r, _) =>
                         {
-                            DrawGpuGlyph(gfx, r.X + 6f, MathF.Round(r.Y + (r.Height - 11f) * 0.5f), muted);
+                            DrawGpuGlyph(gfx, r.X + 6f, MathF.Round(r.Y + (r.Height - 14f) * 0.5f), muted);
                             using var tb = new SolidBrush(text);
-                            gfx.DrawString(txt, _textFont, tb, new RectangleF(r.X + 22f, r.Y, r.Width - 24f, r.Height), _leftFmt);
+                            gfx.DrawString(txt, _textFont, tb, new RectangleF(r.X + 24f, r.Y, r.Width - 26f, r.Height), _leftFmt);
                         }
                     });
                     break;
@@ -807,13 +807,13 @@ internal sealed unsafe class ToolbarOverlayForm : Form
                         Id = "disk",
                         TooltipTitle = $"Disk Activity: {s.DiskPct}%",
                         TooltipSub = s.DiskTotalGb > 0 ? $"System Drive: {s.DiskUsedGb:0} / {s.DiskTotalGb:0} GB" : null,
-                        Width = 22f + MeasureTextW(g, txt, _textFont) + 8f,
+                        Width = 24f + MeasureTextW(g, txt, _textFont) + 8f,
                         OnLeftClick = () => ToggleFlyout(ToolbarFlyoutKind.Performance, "disk"),
                         Draw = (gfx, r, _) =>
                         {
-                            DrawDiskGlyph(gfx, r.X + 6f, MathF.Round(r.Y + (r.Height - 11f) * 0.5f), muted);
+                            DrawDiskGlyph(gfx, r.X + 6f, MathF.Round(r.Y + (r.Height - 14f) * 0.5f), muted);
                             using var tb = new SolidBrush(text);
-                            gfx.DrawString(txt, _textFont, tb, new RectangleF(r.X + 22f, r.Y, r.Width - 24f, r.Height), _leftFmt);
+                            gfx.DrawString(txt, _textFont, tb, new RectangleF(r.X + 24f, r.Y, r.Width - 26f, r.Height), _leftFmt);
                         }
                     });
                     break;
@@ -849,7 +849,7 @@ internal sealed unsafe class ToolbarOverlayForm : Form
                             TooltipSub = "Click for Audio & Mixer",
                             Width = 26f,
                             OnLeftClick = () => ToggleFlyout(ToolbarFlyoutKind.Media, "media-idle"),
-                            Draw = (gfx, r, _) => DrawMusicNoteGlyph(gfx, MathF.Round(r.X + (r.Width - 12f) * 0.5f), MathF.Round(r.Y + (r.Height - 12f) * 0.5f), muted)
+                            Draw = (gfx, r, _) => DrawMusicNoteGlyph(gfx, MathF.Round(r.X + (r.Width - 14f) * 0.5f), MathF.Round(r.Y + (r.Height - 14f) * 0.5f), muted)
                         });
                     }
                     else
@@ -865,24 +865,24 @@ internal sealed unsafe class ToolbarOverlayForm : Form
                             TooltipTitle = s.MediaTitle,
                             TooltipSub = timeSub,
                             TooltipThumb = s.MediaThumb,
-                            Width = 22f + tw + 10f,
+                            Width = 24f + tw + 10f,
                             OnLeftClick = () => ToggleFlyout(ToolbarFlyoutKind.Media, "media-title"),
                             Draw = (gfx, r, _) =>
                             {
                                 if (s.MediaThumb != null)
                                 {
-                                    var tr = new RectangleF(r.X + 4f, MathF.Round(r.Y + (r.Height - 16f) * 0.5f), 16f, 16f);
-                                    using var tp = WonderTheme.RoundRect(tr, 4f);
+                                    var tr = new RectangleF(r.X + 5f, MathF.Round(r.Y + (r.Height - 14f) * 0.5f), 14f, 14f);
+                                    using var tp = WonderTheme.RoundRect(tr, 3f);
                                     var old = gfx.Clip; gfx.SetClip(tp); gfx.DrawImage(s.MediaThumb, tr); gfx.Clip = old;
                                 }
-                                else DrawMusicNoteGlyph(gfx, r.X + 6f, MathF.Round(r.Y + (r.Height - 12f) * 0.5f), s.MediaPlaying ? accent : muted);
+                                else DrawMusicNoteGlyph(gfx, r.X + 5f, MathF.Round(r.Y + (r.Height - 14f) * 0.5f), s.MediaPlaying ? accent : muted);
                                 using var tb = new SolidBrush(text);
                                 gfx.DrawString(title, _textFont, tb, new RectangleF(r.X + 24f, r.Y, tw + 6f, r.Height), _leftFmt);
                             }
                         });
-                        list.Add(new ZoneItem { Id = "media-prev", TooltipTitle = "Previous Track", Width = 22f, OnLeftClick = () => { ToolbarSystemMonitor.SendMediaPrev(); _lastTelemetryTick = 0; }, Draw = (gfx, r, _) => DrawSkipGlyph(gfx, r, false, text) });
-                        list.Add(new ZoneItem { Id = "media-play", TooltipTitle = s.MediaPlaying ? "Pause" : "Play", Width = 22f, OnLeftClick = () => { ToolbarSystemMonitor.SendMediaPlayPause(); s.MediaPlaying = !s.MediaPlaying; RenderAndCommit(force: true); }, Draw = (gfx, r, _) => DrawPlayPauseGlyph(gfx, r, s.MediaPlaying, text) });
-                        list.Add(new ZoneItem { Id = "media-next", TooltipTitle = "Next Track", Width = 22f, OnLeftClick = () => { ToolbarSystemMonitor.SendMediaNext(); _lastTelemetryTick = 0; }, Draw = (gfx, r, _) => DrawSkipGlyph(gfx, r, true, text) });
+                        list.Add(new ZoneItem { Id = "media-prev", TooltipTitle = "Previous Track", Width = 24f, OnLeftClick = () => { ToolbarSystemMonitor.SendMediaPrev(); _lastTelemetryTick = 0; }, Draw = (gfx, r, _) => DrawSkipGlyph(gfx, r, false, text) });
+                        list.Add(new ZoneItem { Id = "media-play", TooltipTitle = s.MediaPlaying ? "Pause" : "Play", Width = 24f, OnLeftClick = () => { ToolbarSystemMonitor.SendMediaPlayPause(); s.MediaPlaying = !s.MediaPlaying; RenderAndCommit(force: true); }, Draw = (gfx, r, _) => DrawPlayPauseGlyph(gfx, r, s.MediaPlaying, text) });
+                        list.Add(new ZoneItem { Id = "media-next", TooltipTitle = "Next Track", Width = 24f, OnLeftClick = () => { ToolbarSystemMonitor.SendMediaNext(); _lastTelemetryTick = 0; }, Draw = (gfx, r, _) => DrawSkipGlyph(gfx, r, true, text) });
                     }
                     break;
                 }
@@ -908,7 +908,7 @@ internal sealed unsafe class ToolbarOverlayForm : Form
                         Id = "tray",
                         TooltipTitle = "System Tray",
                         TooltipSub = "Click to view background tray apps",
-                        Width = 24f,
+                        Width = 26f,
                         OnLeftClick = () => ToggleFlyout(ToolbarFlyoutKind.SystemTray, "tray"),
                         Draw = (gfx, r, _) => DrawTrayGlyph(gfx, MathF.Round(r.X + r.Width * 0.5f), MathF.Round(r.Y + r.Height * 0.5f), _cfg.Position == "Top", text)
                     });
@@ -922,7 +922,7 @@ internal sealed unsafe class ToolbarOverlayForm : Form
                         TooltipSub = string.IsNullOrWhiteSpace(s.LocalIp) ? null : $"IP: {s.LocalIp}  •  ↓{ToolbarSystemMonitor.FormatSpeed(s.DownBytesPerSec)}",
                         Width = 26f,
                         OnLeftClick = () => ToggleFlyout(ToolbarFlyoutKind.Network, "network"),
-                        Draw = (gfx, r, _) => DrawNetworkGlyph(gfx, MathF.Round(r.X + (r.Width - 14f) * 0.5f), MathF.Round(r.Y + (r.Height - 12f) * 0.5f), s.IsWifi, s.NetConnected, s.NetConnected ? text : Color.FromArgb(230, 248, 113, 113))
+                        Draw = (gfx, r, _) => DrawNetworkGlyph(gfx, MathF.Round(r.X + (r.Width - 14f) * 0.5f), MathF.Round(r.Y + (r.Height - 14f) * 0.5f), s.IsWifi, s.NetConnected, s.NetConnected ? text : Color.FromArgb(230, 248, 113, 113))
                     });
                     break;
 
@@ -939,7 +939,7 @@ internal sealed unsafe class ToolbarOverlayForm : Form
                             Id = "battery",
                             TooltipTitle = $"Battery: {s.BatteryPct}%",
                             TooltipSub = rem,
-                            Width = boltW + 26f + MeasureTextW(g, batTxt, _textFont) + 6f,
+                            Width = boltW + 24f + MeasureTextW(g, batTxt, _textFont) + 6f,
                             OnLeftClick = () => ToggleFlyout(ToolbarFlyoutKind.QuickSettings, "battery"),
                             Draw = (gfx, r, _) =>
                             {
@@ -956,9 +956,9 @@ internal sealed unsafe class ToolbarOverlayForm : Form
                                     ]);
                                     bx += 9f;
                                 }
-                                DrawBatteryGlyph(gfx, bx, MathF.Round(r.Y + (r.Height - 10f) * 0.5f), s.BatteryPct, text, fill);
+                                DrawBatteryGlyph(gfx, bx, MathF.Round(r.Y + (r.Height - 14f) * 0.5f), s.BatteryPct, text, fill);
                                 using var tb = new SolidBrush(text);
-                                gfx.DrawString(batTxt, _textFont, tb, new RectangleF(bx + 20f, r.Y, r.Width - (bx - r.X) - 20f, r.Height), _leftFmt);
+                                gfx.DrawString(batTxt, _textFont, tb, new RectangleF(bx + 18f, r.Y, r.Width - (bx - r.X) - 18f, r.Height), _leftFmt);
                             }
                         });
                     }
@@ -970,9 +970,9 @@ internal sealed unsafe class ToolbarOverlayForm : Form
                         Id = "bluetooth",
                         TooltipTitle = "Bluetooth",
                         TooltipSub = "Click for paired devices & battery",
-                        Width = 24f,
+                        Width = 26f,
                         OnLeftClick = () => ToggleFlyout(ToolbarFlyoutKind.Bluetooth, "bluetooth"),
-                        Draw = (gfx, r, _) => DrawBluetoothGlyph(gfx, MathF.Round(r.X + (r.Width - 10f) * 0.5f), MathF.Round(r.Y + (r.Height - 13f) * 0.5f), text)
+                        Draw = (gfx, r, _) => DrawBluetoothGlyph(gfx, MathF.Round(r.X + (r.Width - 14f) * 0.5f), MathF.Round(r.Y + (r.Height - 14f) * 0.5f), text)
                     });
                     break;
 
@@ -986,7 +986,7 @@ internal sealed unsafe class ToolbarOverlayForm : Form
                         SupportsVolumeWheel = true,
                         OnLeftClick = () => ToggleFlyout(ToolbarFlyoutKind.Media, "volume"),
                         OnRightClick = () => { _monitor.ToggleMute(); RenderAndCommit(force: true); },
-                        Draw = (gfx, r, _) => DrawVolumeGlyph(gfx, MathF.Round(r.X + (r.Width - 14f) * 0.5f), MathF.Round(r.Y + (r.Height - 12f) * 0.5f), s.VolumePct, s.IsMuted, s.IsMuted ? muted : text)
+                        Draw = (gfx, r, _) => DrawVolumeGlyph(gfx, MathF.Round(r.X + (r.Width - 14f) * 0.5f), MathF.Round(r.Y + (r.Height - 14f) * 0.5f), s.VolumePct, s.IsMuted, s.IsMuted ? muted : text)
                     });
                     break;
 
@@ -998,7 +998,7 @@ internal sealed unsafe class ToolbarOverlayForm : Form
                         TooltipSub = "Wi-Fi, Bluetooth, Brightness, Power Mode",
                         Width = 26f,
                         OnLeftClick = () => ToggleFlyout(ToolbarFlyoutKind.QuickSettings, "quick-settings"),
-                        Draw = (gfx, r, _) => DrawQuickSettingsGlyph(gfx, MathF.Round(r.X + (r.Width - 13f) * 0.5f), MathF.Round(r.Y + (r.Height - 11f) * 0.5f), text)
+                        Draw = (gfx, r, _) => DrawQuickSettingsGlyph(gfx, MathF.Round(r.X + (r.Width - 14f) * 0.5f), MathF.Round(r.Y + (r.Height - 14f) * 0.5f), text)
                     });
                     break;
 
@@ -1022,7 +1022,7 @@ internal sealed unsafe class ToolbarOverlayForm : Form
                         TooltipSub = "Lock, Sleep, Hibernate, Restart, Shut Down",
                         Width = 26f,
                         OnLeftClick = OpenPowerModal,
-                        Draw = (gfx, r, _) => DrawPowerGlyph(gfx, MathF.Round(r.X + (r.Width - 12f) * 0.5f), MathF.Round(r.Y + (r.Height - 12f) * 0.5f), text)
+                        Draw = (gfx, r, _) => DrawPowerGlyph(gfx, MathF.Round(r.X + (r.Width - 14f) * 0.5f), MathF.Round(r.Y + (r.Height - 14f) * 0.5f), text)
                     });
                     break;
 
@@ -1035,11 +1035,11 @@ internal sealed unsafe class ToolbarOverlayForm : Form
                         Id = "notifications",
                         TooltipTitle = dnd ? "Notifications (Do Not Disturb On)" : (unread > 0 ? $"Notifications ({unread})" : "Notifications"),
                         TooltipSub = "Recent Windows alerts, DND & Clipboard",
-                        Width = 28f,
+                        Width = (dnd || unread > 0) ? 28f : 26f,
                         OnLeftClick = () => ToggleFlyout(ToolbarFlyoutKind.Notifications, "notifications"),
                         Draw = (gfx, r, _) =>
                         {
-                            DrawBellGlyph(gfx, MathF.Round(r.X + (r.Width - 12f) * 0.5f), MathF.Round(r.Y + (r.Height - 13f) * 0.5f), dnd ? accent : text);
+                            DrawBellGlyph(gfx, MathF.Round(r.X + (r.Width - 14f) * 0.5f), MathF.Round(r.Y + (r.Height - 14f) * 0.5f), dnd ? accent : text);
                             // Exact .ft-bar-item-badge: 12x12 circular pill top-right with inverse text
                             if (dnd || unread > 0)
                             {
@@ -1159,147 +1159,214 @@ internal sealed unsafe class ToolbarOverlayForm : Form
         return ts.TotalHours >= 1 ? $"{(int)ts.TotalHours}:{ts.Minutes:00}:{ts.Seconds:00}" : $"{ts.Minutes}:{ts.Seconds:00}";
     }
 
-    // ---- Flat Crisp Vector Icons ----
+    // ---- Uniform 14x14 Geometric Outline Vector Icon System (1.45px stroke, Round caps/joins) ----
+
+    private static Pen IconPen(Color c) => new(c, 1.45f)
+    {
+        StartCap = LineCap.Round,
+        EndCap = LineCap.Round,
+        LineJoin = LineJoin.Round
+    };
 
     private static void DrawCpuGlyph(Graphics g, float x, float y, Color c)
     {
-        using var pen = new Pen(c, 1.2f);
-        g.DrawRectangle(pen, x + 2.5f, y + 2.5f, 7f, 7f);
-        g.DrawLine(pen, x + 4.5f, y + 0.5f, x + 4.5f, y + 2.5f);
-        g.DrawLine(pen, x + 7.5f, y + 0.5f, x + 7.5f, y + 2.5f);
-        g.DrawLine(pen, x + 4.5f, y + 9.5f, x + 4.5f, y + 11.5f);
-        g.DrawLine(pen, x + 7.5f, y + 9.5f, x + 7.5f, y + 11.5f);
-        g.DrawLine(pen, x + 0.5f, y + 4.5f, x + 2.5f, y + 4.5f);
-        g.DrawLine(pen, x + 0.5f, y + 7.5f, x + 2.5f, y + 7.5f);
-        g.DrawLine(pen, x + 9.5f, y + 4.5f, x + 11.5f, y + 4.5f);
-        g.DrawLine(pen, x + 9.5f, y + 7.5f, x + 11.5f, y + 7.5f);
+        using var pen = IconPen(c);
+        using var body = WonderTheme.RoundRect(new RectangleF(x + 3.2f, y + 3.2f, 7.6f, 7.6f), 1.5f);
+        g.DrawPath(pen, body);
+        g.DrawLine(pen, x + 5.4f, y + 1.2f, x + 5.4f, y + 3.0f);
+        g.DrawLine(pen, x + 8.6f, y + 1.2f, x + 8.6f, y + 3.0f);
+        g.DrawLine(pen, x + 5.4f, y + 11.0f, x + 5.4f, y + 12.8f);
+        g.DrawLine(pen, x + 8.6f, y + 11.0f, x + 8.6f, y + 12.8f);
+        g.DrawLine(pen, x + 1.2f, y + 5.4f, x + 3.0f, y + 5.4f);
+        g.DrawLine(pen, x + 1.2f, y + 8.6f, x + 3.0f, y + 8.6f);
+        g.DrawLine(pen, x + 11.0f, y + 5.4f, x + 12.8f, y + 5.4f);
+        g.DrawLine(pen, x + 11.0f, y + 8.6f, x + 12.8f, y + 8.6f);
     }
 
     private static void DrawRamGlyph(Graphics g, float x, float y, Color c)
     {
-        using var pen = new Pen(c, 1.2f);
-        g.DrawRectangle(pen, x + 0.8f, y + 2.5f, 10.4f, 6f);
-        g.DrawLine(pen, x + 3f, y + 8.5f, x + 3f, y + 11f);
-        g.DrawLine(pen, x + 6f, y + 8.5f, x + 6f, y + 11f);
-        g.DrawLine(pen, x + 9f, y + 8.5f, x + 9f, y + 11f);
+        using var pen = IconPen(c);
+        using var body = WonderTheme.RoundRect(new RectangleF(x + 1.2f, y + 3.0f, 11.6f, 6.4f), 1.5f);
+        g.DrawPath(pen, body);
+        g.DrawLine(pen, x + 3.8f, y + 9.6f, x + 3.8f, y + 12.2f);
+        g.DrawLine(pen, x + 7.0f, y + 9.6f, x + 7.0f, y + 12.2f);
+        g.DrawLine(pen, x + 10.2f, y + 9.6f, x + 10.2f, y + 12.2f);
     }
 
     private static void DrawGpuGlyph(Graphics g, float x, float y, Color c)
     {
-        using var pen = new Pen(c, 1.2f);
-        g.DrawRectangle(pen, x + 1.5f, y + 2f, 10f, 6.5f);
-        g.DrawEllipse(pen, x + 3.2f, y + 3.4f, 3.6f, 3.6f);
-        g.DrawEllipse(pen, x + 7.4f, y + 3.4f, 3.2f, 3.2f);
-        g.DrawLine(pen, x + 0.5f, y + 1f, x + 0.5f, y + 10.5f);
+        using var pen = IconPen(c);
+        using var body = WonderTheme.RoundRect(new RectangleF(x + 2.4f, y + 3.0f, 10.4f, 7.2f), 1.5f);
+        g.DrawPath(pen, body);
+        g.DrawLine(pen, x + 1.2f, y + 2.0f, x + 1.2f, y + 12.0f);
+        g.DrawEllipse(pen, x + 4.2f, y + 4.8f, 3.4f, 3.4f);
+        g.DrawEllipse(pen, x + 8.4f, y + 4.8f, 3.0f, 3.0f);
     }
 
     private static void DrawDiskGlyph(Graphics g, float x, float y, Color c)
     {
-        using var pen = new Pen(c, 1.2f);
-        g.DrawRectangle(pen, x + 1f, y + 1.5f, 10f, 8f);
-        g.DrawLine(pen, x + 1f, y + 7f, x + 11f, y + 7f);
+        using var pen = IconPen(c);
+        using var body = WonderTheme.RoundRect(new RectangleF(x + 1.5f, y + 2.2f, 11.0f, 9.6f), 1.8f);
+        g.DrawPath(pen, body);
+        g.DrawLine(pen, x + 1.8f, y + 8.4f, x + 12.2f, y + 8.4f);
         using var br = new SolidBrush(c);
-        g.FillEllipse(br, x + 8.2f, y + 7.6f, 1.8f, 1.8f);
+        g.FillEllipse(br, x + 9.2f, y + 9.4f, 1.8f, 1.8f);
     }
 
     private static void DrawMusicNoteGlyph(Graphics g, float x, float y, Color c)
     {
-        using var pen = new Pen(c, 1.3f) { StartCap = LineCap.Round, EndCap = LineCap.Round };
-        using var br = new SolidBrush(c);
-        g.DrawLine(pen, x + 4.2f, y + 9.5f, x + 4.2f, y + 2.5f);
-        g.DrawLine(pen, x + 4.2f, y + 2.5f, x + 10.5f, y + 1.2f);
-        g.DrawLine(pen, x + 10.5f, y + 1.2f, x + 10.5f, y + 8.2f);
-        g.FillEllipse(br, x + 1.5f, y + 8.2f, 3.6f, 2.8f);
-        g.FillEllipse(br, x + 7.8f, y + 7.0f, 3.6f, 2.8f);
+        using var pen = IconPen(c);
+        g.DrawLine(pen, x + 5.2f, y + 10.4f, x + 5.2f, y + 3.2f);
+        g.DrawLine(pen, x + 5.2f, y + 3.2f, x + 11.6f, y + 1.8f);
+        g.DrawLine(pen, x + 11.6f, y + 1.8f, x + 11.6f, y + 9.0f);
+        g.DrawEllipse(pen, x + 2.0f, y + 9.0f, 3.2f, 2.8f);
+        g.DrawEllipse(pen, x + 8.4f, y + 7.6f, 3.2f, 2.8f);
     }
 
     private static void DrawPlayPauseGlyph(Graphics g, RectangleF r, bool playing, Color c)
     {
-        using var br = new SolidBrush(c);
+        using var pen = IconPen(c);
         float cx = r.X + r.Width * 0.5f, cy = r.Y + r.Height * 0.5f;
-        if (playing) { g.FillRectangle(br, cx - 3.6f, cy - 4.5f, 2.4f, 9f); g.FillRectangle(br, cx + 1.2f, cy - 4.5f, 2.4f, 9f); }
-        else g.FillPolygon(br, [new PointF(cx - 3.2f, cy - 4.8f), new PointF(cx + 4.8f, cy), new PointF(cx - 3.2f, cy + 4.8f)]);
+        if (playing)
+        {
+            g.DrawLine(pen, cx - 2.6f, cy - 4.4f, cx - 2.6f, cy + 4.4f);
+            g.DrawLine(pen, cx + 2.6f, cy - 4.4f, cx + 2.6f, cy + 4.4f);
+        }
+        else
+        {
+            g.DrawPolygon(pen, [new PointF(cx - 3.2f, cy - 4.6f), new PointF(cx + 4.6f, cy), new PointF(cx - 3.2f, cy + 4.6f)]);
+        }
     }
 
     private static void DrawSkipGlyph(Graphics g, RectangleF r, bool next, Color c)
     {
-        using var br = new SolidBrush(c);
+        using var pen = IconPen(c);
         float cx = r.X + r.Width * 0.5f, cy = r.Y + r.Height * 0.5f;
-        if (next) { g.FillPolygon(br, [new PointF(cx - 4.5f, cy - 4f), new PointF(cx + 2f, cy), new PointF(cx - 4.5f, cy + 4f)]); g.FillRectangle(br, cx + 2.6f, cy - 4f, 1.8f, 8f); }
-        else { g.FillRectangle(br, cx - 4.4f, cy - 4f, 1.8f, 8f); g.FillPolygon(br, [new PointF(cx + 4.5f, cy - 4f), new PointF(cx - 2f, cy), new PointF(cx + 4.5f, cy + 4f)]); }
+        if (next)
+        {
+            g.DrawPolygon(pen, [new PointF(cx - 4.4f, cy - 4.0f), new PointF(cx + 1.6f, cy), new PointF(cx - 4.4f, cy + 4.0f)]);
+            g.DrawLine(pen, cx + 4.0f, cy - 4.0f, cx + 4.0f, cy + 4.0f);
+        }
+        else
+        {
+            g.DrawLine(pen, cx - 4.0f, cy - 4.0f, cx - 4.0f, cy + 4.0f);
+            g.DrawPolygon(pen, [new PointF(cx + 4.4f, cy - 4.0f), new PointF(cx - 1.6f, cy), new PointF(cx + 4.4f, cy + 4.0f)]);
+        }
     }
 
     private static void DrawTrayGlyph(Graphics g, float cx, float cy, bool barAtTop, Color c)
     {
-        using var pen = new Pen(c, 1.5f) { StartCap = LineCap.Round, EndCap = LineCap.Round, LineJoin = LineJoin.Round };
+        using var pen = IconPen(c);
         float dy = barAtTop ? 2.2f : -2.2f;
         g.DrawLines(pen, [new PointF(cx - 4.2f, cy - dy), new PointF(cx, cy + dy), new PointF(cx + 4.2f, cy - dy)]);
     }
 
     private static void DrawNetworkGlyph(Graphics g, float x, float y, bool wifi, bool connected, Color c)
     {
+        using var pen = IconPen(c);
         if (wifi)
         {
-            ToolbarSvgIcons.Draw(g, "IoWifiSharp", x + 7f, y + 6.2f, 15.5f, c);
+            float cx = x + 7.0f, cy = y + 11.4f;
+            g.DrawArc(pen, cx - 3.7f, cy - 3.7f, 7.4f, 7.4f, -135f, 90f);
+            g.DrawArc(pen, cx - 6.5f, cy - 6.5f, 13.0f, 13.0f, -135f, 90f);
+            g.DrawArc(pen, cx - 9.3f, cy - 9.3f, 18.6f, 18.6f, -135f, 90f);
+            using var br = new SolidBrush(c);
+            g.FillEllipse(br, cx - 1.05f, cy - 1.05f, 2.1f, 2.1f);
             if (!connected)
             {
-                using var slash = new Pen(Color.FromArgb(245, 217, 75, 75), 1.6f) { StartCap = LineCap.Round, EndCap = LineCap.Round };
-                g.DrawLine(slash, x + 1.5f, y + 11.2f, x + 12.8f, y + 1.2f);
+                using var slash = IconPen(Color.FromArgb(245, 217, 75, 75));
+                g.DrawLine(slash, x + 2.0f, y + 12.0f, x + 12.2f, y + 1.8f);
             }
             return;
         }
-        using var pen = new Pen(c, 1.35f) { StartCap = LineCap.Round, EndCap = LineCap.Round };
-        g.DrawRectangle(pen, x + 1.5f, y + 1.5f, 11f, 7.5f);
-        g.DrawLine(pen, x + 7f, y + 9f, x + 7f, y + 11.5f);
-        g.DrawLine(pen, x + 4f, y + 11.5f, x + 10f, y + 11.5f);
-        if (!connected) g.DrawLine(pen, x + 1f, y + 11f, x + 13f, y + 1f);
+        using var mon = WonderTheme.RoundRect(new RectangleF(x + 1.5f, y + 2.0f, 11.0f, 7.6f), 1.6f);
+        g.DrawPath(pen, mon);
+        g.DrawLine(pen, x + 7.0f, y + 9.6f, x + 7.0f, y + 12.2f);
+        g.DrawLine(pen, x + 4.2f, y + 12.2f, x + 9.8f, y + 12.2f);
+        if (!connected)
+        {
+            using var slash = IconPen(Color.FromArgb(245, 217, 75, 75));
+            g.DrawLine(slash, x + 2.0f, y + 12.0f, x + 12.2f, y + 1.8f);
+        }
     }
 
     private static void DrawBluetoothGlyph(Graphics g, float x, float y, Color c)
     {
-        using var pen = new Pen(c, 1.25f) { StartCap = LineCap.Round, EndCap = LineCap.Round, LineJoin = LineJoin.Round };
-        float mx = x + 5f;
-        g.DrawLines(pen, [new PointF(x + 1.5f, y + 3.5f), new PointF(x + 8.5f, y + 9.2f), new PointF(mx, y + 12.2f), new PointF(mx, y + 0.8f), new PointF(x + 8.5f, y + 3.8f), new PointF(x + 1.5f, y + 9.5f)]);
+        using var pen = IconPen(c);
+        float mx = x + 6.8f;
+        g.DrawLines(pen, [
+            new PointF(x + 3.2f, y + 4.0f),
+            new PointF(x + 10.6f, y + 9.8f),
+            new PointF(mx, y + 12.6f),
+            new PointF(mx, y + 1.4f),
+            new PointF(x + 10.6f, y + 4.2f),
+            new PointF(x + 3.2f, y + 10.0f)
+        ]);
     }
 
     private static void DrawVolumeGlyph(Graphics g, float x, float y, int pct, bool muted, Color c)
     {
-        using var pen = new Pen(c, 1.3f) { StartCap = LineCap.Round, LineJoin = LineJoin.Round };
-        g.DrawPolygon(pen, [new PointF(x + 0.8f, y + 4.2f), new PointF(x + 3.5f, y + 4.2f), new PointF(x + 7f, y + 1.4f), new PointF(x + 7f, y + 10.6f), new PointF(x + 3.5f, y + 7.8f), new PointF(x + 0.8f, y + 7.8f)]);
-        if (muted || pct == 0) { g.DrawLine(pen, x + 9.2f, y + 4.2f, x + 13f, y + 7.8f); g.DrawLine(pen, x + 13f, y + 4.2f, x + 9.2f, y + 7.8f); }
-        else { if (pct >= 1) g.DrawArc(pen, x + 6.2f, y + 3.5f, 4.2f, 5f, -45, 90); if (pct >= 34) g.DrawArc(pen, x + 6.5f, y + 1.6f, 6.8f, 8.8f, -48, 96); }
+        using var pen = IconPen(c);
+        g.DrawPolygon(pen, [
+            new PointF(x + 1.2f, y + 5.0f),
+            new PointF(x + 3.8f, y + 5.0f),
+            new PointF(x + 7.2f, y + 2.2f),
+            new PointF(x + 7.2f, y + 11.8f),
+            new PointF(x + 3.8f, y + 9.0f),
+            new PointF(x + 1.2f, y + 9.0f)
+        ]);
+        if (muted || pct == 0)
+        {
+            g.DrawLine(pen, x + 9.6f, y + 5.2f, x + 13.0f, y + 8.8f);
+            g.DrawLine(pen, x + 13.0f, y + 5.2f, x + 9.6f, y + 8.8f);
+        }
+        else
+        {
+            if (pct >= 1) g.DrawArc(pen, x + 6.5f, y + 4.5f, 4.2f, 5.0f, -45f, 90f);
+            if (pct >= 34) g.DrawArc(pen, x + 6.4f, y + 2.5f, 6.8f, 9.0f, -48f, 96f);
+        }
     }
 
     private static void DrawBatteryGlyph(Graphics g, float x, float y, int pct, Color outline, Color fill)
     {
-        using (var cap = WonderTheme.RoundRect(new RectangleF(x + 0.5f, y + 0.8f, 14.5f, 8.4f), 2f))
-        using (var pen = new Pen(outline, 1.2f)) g.DrawPath(pen, cap);
-        using (var nub = new SolidBrush(outline)) g.FillRectangle(nub, x + 15.5f, y + 3.2f, 1.8f, 3.6f);
-        float fw = Math.Clamp(pct / 100f, 0f, 1f) * 11.4f;
-        if (fw > 0.5f) { using var fp = WonderTheme.RoundRect(new RectangleF(x + 2f, y + 2.3f, fw, 5.4f), 1.2f); using var fb = new SolidBrush(fill); g.FillPath(fb, fp); }
+        using (var cap = WonderTheme.RoundRect(new RectangleF(x + 0.8f, y + 3.0f, 11.6f, 8.0f), 1.8f))
+        using (var pen = IconPen(outline)) g.DrawPath(pen, cap);
+        using (var nub = new SolidBrush(outline)) g.FillRectangle(nub, x + 13.0f, y + 5.2f, 1.6f, 3.6f);
+        float fw = Math.Clamp(pct / 100f, 0f, 1f) * 8.4f;
+        if (fw > 0.5f)
+        {
+            using var fp = WonderTheme.RoundRect(new RectangleF(x + 2.4f, y + 4.6f, fw, 4.8f), 1.0f);
+            using var fb = new SolidBrush(fill);
+            g.FillPath(fb, fp);
+        }
     }
 
     private static void DrawQuickSettingsGlyph(Graphics g, float x, float y, Color c)
     {
-        using var pen = new Pen(c, 1.25f) { StartCap = LineCap.Round };
-        using var br = new SolidBrush(c);
-        g.DrawLine(pen, x + 0.5f, y + 2.8f, x + 12.5f, y + 2.8f); g.FillEllipse(br, x + 2.5f, y + 0.8f, 4f, 4f);
-        g.DrawLine(pen, x + 0.5f, y + 8.4f, x + 12.5f, y + 8.4f); g.FillEllipse(br, x + 7f, y + 6.4f, 4f, 4f);
+        using var pen = IconPen(c);
+        g.DrawLine(pen, x + 1.4f, y + 4.2f, x + 3.4f, y + 4.2f);
+        g.DrawLine(pen, x + 7.2f, y + 4.2f, x + 12.6f, y + 4.2f);
+        g.DrawEllipse(pen, x + 3.6f, y + 2.4f, 3.6f, 3.6f);
+        g.DrawLine(pen, x + 1.4f, y + 9.8f, x + 6.8f, y + 9.8f);
+        g.DrawLine(pen, x + 10.6f, y + 9.8f, x + 12.6f, y + 9.8f);
+        g.DrawEllipse(pen, x + 6.8f, y + 8.0f, 3.6f, 3.6f);
     }
 
     private static void DrawBellGlyph(Graphics g, float x, float y, Color c)
     {
-        using var pen = new Pen(c, 1.25f) { StartCap = LineCap.Round, LineJoin = LineJoin.Round };
-        g.DrawArc(pen, x + 2f, y + 1f, 8f, 8f, 180, 180);
-        g.DrawLine(pen, x + 2f, y + 5f, x + 1.2f, y + 9.5f); g.DrawLine(pen, x + 10f, y + 5f, x + 10.8f, y + 9.5f);
-        g.DrawLine(pen, x + 0.8f, y + 9.5f, x + 11.2f, y + 9.5f); g.DrawArc(pen, x + 4.4f, y + 9.6f, 3.2f, 2.4f, 0, 180);
+        using var pen = IconPen(c);
+        g.DrawArc(pen, x + 3.0f, y + 1.8f, 8.0f, 8.0f, 180f, 180f);
+        g.DrawLine(pen, x + 3.0f, y + 5.8f, x + 2.0f, y + 10.2f);
+        g.DrawLine(pen, x + 11.0f, y + 5.8f, x + 12.0f, y + 10.2f);
+        g.DrawLine(pen, x + 1.6f, y + 10.2f, x + 12.4f, y + 10.2f);
+        g.DrawArc(pen, x + 5.4f, y + 10.2f, 3.2f, 2.4f, 0f, 180f);
     }
 
     private static void DrawPowerGlyph(Graphics g, float x, float y, Color c)
     {
-        using var pen = new Pen(c, 1.35f) { StartCap = LineCap.Round };
-        g.DrawArc(pen, x + 1f, y + 1.8f, 10f, 10f, -55, 290);
-        g.DrawLine(pen, x + 6f, y + 0.5f, x + 6f, y + 6.2f);
+        using var pen = IconPen(c);
+        g.DrawArc(pen, x + 2.0f, y + 2.6f, 10.0f, 10.0f, -52f, 284f);
+        g.DrawLine(pen, x + 7.0f, y + 1.2f, x + 7.0f, y + 6.6f);
     }
 
     // ---- Interactions ----
@@ -1444,12 +1511,12 @@ internal sealed unsafe class ToolbarOverlayForm : Form
         {
             new("Fancy Toolbar", IsHeader: true),
             new("", IsSeparator: true),
-            new("Fancy Toolbar Settings...", () => _onOpenSettings(), DrawIcon: Icon("IoSettingsOutline")),
+            new("Fancy Toolbar Settings...", () => _onOpenSettings(), DrawIcon: Icon("RiSettings4Fill")),
             new("", IsSeparator: true),
             new("System Telemetry", () => ToggleFlyout(ToolbarFlyoutKind.Performance, "cpu"), DrawIcon: Icon("TbNetwork")),
             new("Quick Settings", () => ToggleFlyout(ToolbarFlyoutKind.QuickSettings, "quick-settings"), DrawIcon: Icon("IoWifiSharp")),
             new("", IsSeparator: true),
-            new("Power Menu", OpenPowerModal, IsDanger: true, DrawIcon: Icon("IoPowerOutline"))
+            new("Power Menu", OpenPowerModal, IsDanger: true, DrawIcon: Icon("IoPower"))
         };
 
         _popupOpen = true;

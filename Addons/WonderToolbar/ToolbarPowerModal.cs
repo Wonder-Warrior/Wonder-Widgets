@@ -355,8 +355,22 @@ internal sealed unsafe class ToolbarPowerModal : Form
                 g.DrawRectangle(pen, cx - 8f, r.Y + 10f, 16f, 11.5f);
                 break;
             case "sleep":
-                g.DrawArc(pen, r.X + 3f, r.Y + 2.5f, 18f, 18f, 35, 225);
+            {
+                // Sleek closed crescent moon (outer 240° arc + concave inner 138° arc)
+                float s = MathF.Min(r.Width, r.Height);
+                float ox = r.X + (r.Width - s) * 0.5f;
+                float oy = r.Y + (r.Height - s) * 0.5f;
+                float rOut = s * 0.42f;
+                float cxOut = ox + s * 0.48f, cyOut = oy + s * 0.52f;
+                float rIn = s * 0.39f;
+                float cxIn = ox + s * 0.7275f, cyIn = oy + s * 0.2725f;
+                using var moon = new GraphicsPath();
+                moon.AddArc(cxOut - rOut, cyOut - rOut, rOut * 2f, rOut * 2f, 15f, 240f);
+                moon.AddArc(cxIn - rIn, cyIn - rIn, rIn * 2f, rIn * 2f, 204f, -138f);
+                moon.CloseFigure();
+                g.DrawPath(pen, moon);
                 break;
+            }
             case "hiber":
                 g.DrawEllipse(pen, r.X + 3f, r.Y + 3f, 18f, 18f);
                 g.DrawLine(pen, cx, r.Y + 7f, cx, cy);

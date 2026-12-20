@@ -540,46 +540,6 @@ internal sealed unsafe class DockStartMenuForm : Form
         RenderAndCommit();
     }
 
-    private void BrowseAndPinToStart()
-    {
-        _menuOpen = true;
-        try
-        {
-            using var dlg = new OpenFileDialog
-            {
-                Title = "Select App or Shortcut to Pin to Start Menu",
-                Filter = "Apps & Shortcuts|*.exe;*.lnk|All Files|*.*",
-                DereferenceLinks = false
-            };
-            if (dlg.ShowDialog(this) == DialogResult.OK)
-            {
-                string path = dlg.FileName;
-                string resolved = path.EndsWith(".lnk", StringComparison.OrdinalIgnoreCase)
-                    ? DockWindowTracker.ResolveShortcutTarget(path) : path;
-                string name = Path.GetFileNameWithoutExtension(path);
-                string proc = !string.IsNullOrWhiteSpace(resolved)
-                    ? Path.GetFileNameWithoutExtension(resolved) : name;
-                _onPinStartApp(new DockPinnedApp
-                {
-                    Name = name,
-                    TargetPath = path,
-                    ProcessName = proc,
-                    IconPath = !string.IsNullOrWhiteSpace(resolved) && File.Exists(resolved) ? resolved : path
-                });
-                SyncAllAppsPinnedFlags();
-            }
-        }
-        finally
-        {
-            _menuOpen = false;
-            if (!IsDisposed)
-            {
-                Activate();
-                RenderAndCommit();
-            }
-        }
-    }
-
     private List<DisplayApp> GetVisibleApps()
     {
         if (!string.IsNullOrWhiteSpace(_searchQuery))
@@ -734,7 +694,7 @@ internal sealed unsafe class DockStartMenuForm : Form
             curY += 50f;
         }
 
-        // 4. Header Row (Tabs: + Pin | Pinned | All Apps)
+        // 4. Header Row (Tabs: Pinned | All Apps)
         float headerY = curY;
         bool searching = !string.IsNullOrWhiteSpace(_searchQuery);
         string sectionTitle = searching ? "Search Results" : (_activeTab == "Pinned" ? "Pinned Apps" : "All Installed Apps");
@@ -745,12 +705,6 @@ internal sealed unsafe class DockStartMenuForm : Form
         {
             var tabAllR = new RectangleF(px + _panelW - 96f, headerY, 74f, 26f);
             var tabPinnedR = new RectangleF(tabAllR.X - 78f, headerY, 72f, 26f);
-            if (_activeTab == "Pinned")
-            {
-                var addPinR = new RectangleF(tabPinnedR.X - 66f, headerY, 60f, 26f);
-                DrawTabPill(g, addPinR, "+ Pin", false, _hoveredId == "btn-add-pin", accent, textCol, mutedCol, ease);
-                _hits.Add(new HitBox { Id = "btn-add-pin", Tooltip = "Pin an app or shortcut to Start Menu", Bounds = addPinR, OnLeftClick = BrowseAndPinToStart });
-            }
             DrawTabPill(g, tabPinnedR, "Pinned", _activeTab == "Pinned", _hoveredId == "tab-pinned", accent, textCol, mutedCol, ease);
             DrawTabPill(g, tabAllR, "All Apps", _activeTab == "All", _hoveredId == "tab-all", accent, textCol, mutedCol, ease);
 
@@ -772,7 +726,7 @@ internal sealed unsafe class DockStartMenuForm : Form
             {
                 _maxScroll = 0f;
                 using var mb = new SolidBrush(mutedCol);
-                g.DrawString("No pinned apps yet — click + Pin or pin apps from All Apps.", _listFont, mb, contentR, _centerFmt);
+                g.DrawString("No pinned apps yet — right-click any app in All Apps to pin it.", _listFont, mb, contentR, _centerFmt);
             }
             else
             {
@@ -853,9 +807,7 @@ internal sealed unsafe class DockStartMenuForm : Form
                     var rowR = new RectangleF(contentR.X + 2f, ry + 2f, contentR.Width - 10f, rowH - 4f);
                     var app = apps[i];
                     string hid = $"row:{i}";
-                    string pinId = $"pin:{i}";
-                    bool pinHov = _hoveredId == pinId;
-                    bool hov = _hoveredId == hid || pinHov || (searching && i == _selectedIndex);
+                    bool hov = _hoveredId == hid || (searching && i == _selectedIndex);
 
                     if (hov)
                     {
@@ -870,43 +822,13 @@ internal sealed unsafe class DockStartMenuForm : Form
                     g.DrawImage(bmp, new RectangleF(rowR.X + 10f, rowR.Y + 6f, 26f, 26f));
 
                     using (var nb = new SolidBrush(textCol))
-                        g.DrawString(app.Name, _listFont, nb, new RectangleF(rowR.X + 46f, rowR.Y, rowR.Width - 116f, rowR.Height), _leftFmt);
-
-                    // 1-click Pin / Pinned action pill on every All Apps & Search row
-                    bool pinnedStart = IsPinnedToStart(app.Name, app.TargetPath);
-                    var pinR = new RectangleF(rowR.Right - 64f, rowR.Y + 7f, 56f, rowR.Height - 14f);
-                    if (pinnedStart || hov)
-                    {
-                        using var pp = WonderTheme.RoundRect(pinR, 5f);
-                        using var pbg = new SolidBrush(Color.FromArgb((int)((pinHov ? 58 : (pinnedStart ? 30 : 20)) * ease), accent));
-                        g.FillPath(pbg, pp);
-                        if (pinHov || pinnedStart)
-                        {
-                            using var pbd = new Pen(Color.FromArgb((int)((pinHov ? 160 : 85) * ease), accent), 1f);
-                            g.DrawPath(pbd, pp);
-                        }
-                        string pLbl = pinnedStart ? (pinHov ? "Unpin" : "Pinned") : "+ Pin";
-                        using var ptb = new SolidBrush(pinnedStart || pinHov ? Color.FromArgb((int)(250 * ease), accent) : mutedCol);
-                        g.DrawString(pLbl, _subFont, ptb, pinR, _centerFmt);
-                    }
+                        g.DrawString(app.Name, _listFont, nb, new RectangleF(rowR.X + 46f, rowR.Y, rowR.Width - 56f, rowR.Height), _leftFmt);
 
                     var captured = app;
-                    var pinHitBounds = RectangleF.Intersect(pinR, contentR);
-                    if (pinHitBounds.Width > 4f && pinHitBounds.Height > 4f)
-                    {
-                        _hits.Add(new HitBox
-                        {
-                            Id = pinId,
-                            Tooltip = pinnedStart ? $"Unpin {captured.Name} from Start Menu" : $"Pin {captured.Name} to Start Menu",
-                            Bounds = pinHitBounds,
-                            OnLeftClick = () => TogglePinToStart(captured)
-                        });
-                    }
-
                     _hits.Add(new HitBox
                     {
                         Id = hid,
-                        Tooltip = captured.Name,
+                        Tooltip = $"{captured.Name}  •  Right-click for options",
                         Bounds = RectangleF.Intersect(rowR, contentR),
                         OnLeftClick = () => LaunchAndClose(captured),
                         OnRightClick = () => ShowAppContextMenu(captured, new Point((int)(rowR.X + 120), (int)(rowR.Y + 18)), inPinnedGrid: false)
@@ -1063,8 +985,22 @@ internal sealed unsafe class DockStartMenuForm : Form
                 g.DrawRectangle(pen, cx - 4.8f, r.Y + 5.5f, 9.6f, 7f);
                 break;
             case "f-sleep":
-                g.DrawArc(pen, r.X + 2, r.Y + 1.5f, 10, 10, 35, 225);
+            {
+                // Sleek closed crescent moon (outer 240° arc + concave inner 138° arc)
+                float s = MathF.Min(r.Width, r.Height);
+                float ox = r.X + (r.Width - s) * 0.5f;
+                float oy = r.Y + (r.Height - s) * 0.5f;
+                float rOut = s * 0.42f;
+                float cxOut = ox + s * 0.48f, cyOut = oy + s * 0.52f;
+                float rIn = s * 0.39f;
+                float cxIn = ox + s * 0.7275f, cyIn = oy + s * 0.2725f;
+                using var moon = new GraphicsPath();
+                moon.AddArc(cxOut - rOut, cyOut - rOut, rOut * 2f, rOut * 2f, 15f, 240f);
+                moon.AddArc(cxIn - rIn, cyIn - rIn, rIn * 2f, rIn * 2f, 204f, -138f);
+                moon.CloseFigure();
+                g.DrawPath(pen, moon);
                 break;
+            }
             case "f-restart":
                 g.DrawArc(pen, r.X + 1.5f, r.Y + 1.5f, 11, 11, 35, 285);
                 g.DrawLine(pen, r.Right - 2.5f, r.Y + 2, r.Right - 1.5f, r.Y + 5.5f);
