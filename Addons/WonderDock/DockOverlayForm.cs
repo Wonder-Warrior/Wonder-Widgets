@@ -949,8 +949,11 @@ internal sealed unsafe class DockOverlayForm : Form
 
         if (!forceFull && !animating)
         {
+            int mediaBtn = _mediaPrevRect.Contains(_lastLocalCursor) ? 1
+                : (_mediaPlayRect.Contains(_lastLocalCursor) ? 2
+                : (_mediaNextRect.Contains(_lastLocalCursor) ? 3 : 0));
             var sb = new StringBuilder(128);
-            sb.Append((int)(_revealProgress * 100)).Append('|').Append(_hoveredIndex).Append('|');
+            sb.Append((int)(_revealProgress * 100)).Append('|').Append(_hoveredIndex).Append('|').Append(mediaBtn).Append('|');
             foreach (var it in _items)
                 sb.Append(it.Key).Append(':').Append(it.IsRunning ? '1' : '0').Append(it.IsFocused ? 'F' : 'n').Append(it.WindowCount).Append(',');
             string key = sb.ToString();
@@ -1069,8 +1072,11 @@ internal sealed unsafe class DockOverlayForm : Form
     {
         g.SmoothingMode = SmoothingMode.AntiAlias;
         g.InterpolationMode = fastFrame ? InterpolationMode.Bilinear : InterpolationMode.HighQualityBicubic;
-        g.PixelOffsetMode = fastFrame ? PixelOffsetMode.Half : PixelOffsetMode.HighQuality;
-        g.CompositingQuality = fastFrame ? CompositingQuality.HighSpeed : CompositingQuality.HighQuality;
+        // Keep PixelOffsetMode and CompositingQuality identical on animating and settled frames!
+        // Switching CompositingQuality to HighQuality enables GDI+ gamma-2.2 alpha blending, which makes
+        // semi-transparent borders, separators, and icon highlights suddenly flash ~2x brighter when settling.
+        g.PixelOffsetMode = PixelOffsetMode.Half;
+        g.CompositingQuality = CompositingQuality.HighSpeed;
         g.TextRenderingHint = TextRenderingHint.AntiAlias;
 
         float baseSz = Math.Clamp(_cfg.IconSize, 28, 68);
@@ -1233,14 +1239,34 @@ internal sealed unsafe class DockOverlayForm : Form
                 ? new RectangleF(ix - spacing * 0.5f, MathF.Min(iy - 6f, pillY), sz + spacing, MathF.Max(pillY + pillH, iy + sz) - MathF.Min(iy - 6f, pillY))
                 : new RectangleF(MathF.Min(ix - 6f, pillX), iy - spacing * 0.5f, MathF.Max(pillX + pillW, ix + sz) - MathF.Min(ix - 6f, pillX), sz + spacing);
 
-            // Clean neutral tile highlight on focus/hover matching Dock Corner Radius
+            // Clean subtle highlight matching Dock Corner Radius, framed cleanly inside the dock bar
+            // so lifted icons never get sliced across the top by the dock's outer border
             if (item.IsFocused || item.HoverGlow > 0.03f)
             {
-                int ga = Math.Clamp((int)((item.IsFocused ? 18f : 0f) + item.HoverGlow * 22f), 0, 38);
-                float tileRad = MathF.Min(Math.Clamp(_cfg.CornerRadius, 0, 36), sz * 0.5f);
-                using var gp = WonderTheme.RoundRect(tileRect, tileRad);
-                using var gbr = new SolidBrush(Color.FromArgb(ga, 255, 255, 255));
+                RectangleF hlRect;
+                if (bgOp > 2)
+                {
+                    float slotPad = MathF.Max(4f, pad * 0.55f);
+                    hlRect = !IsVertical
+                        ? new RectangleF(ix, pillY + slotPad, sz, MathF.Max(16f, pillH - slotPad * 2f))
+                        : new RectangleF(pillX + slotPad, iy, MathF.Max(16f, pillW - slotPad * 2f), sz);
+                }
+                else
+                {
+                    hlRect = tileRect;
+                }
+
+                int fillA = Math.Clamp((int)((item.IsFocused ? 14f : 0f) + item.HoverGlow * 22f), 0, 36);
+                int rimA = Math.Clamp((int)((item.IsFocused ? 16f : 0f) + item.HoverGlow * 32f), 0, 48);
+                float tileRad = MathF.Min(Math.Clamp(_cfg.CornerRadius, 0, 36), MathF.Min(hlRect.Width, hlRect.Height) * 0.5f);
+                using var gp = WonderTheme.RoundRect(hlRect, tileRad);
+                using var gbr = new SolidBrush(Color.FromArgb(fillA, 255, 255, 255));
                 g.FillPath(gbr, gp);
+                if (rimA > 4)
+                {
+                    using var rpen = new Pen(Color.FromArgb(rimA, 255, 255, 255), 1f);
+                    g.DrawPath(rpen, gp);
+                }
             }
 
             // Tight uniform inner inset (6%) so all icons feel large & consistent
@@ -1367,7 +1393,8 @@ internal sealed unsafe class DockOverlayForm : Form
         var artR = new RectangleF(r.X, r.Y, artW, r.Height);
         var infoR = new RectangleF(r.X + artW, r.Y, r.Width - artW, r.Height);
 
-        g.SetClip(cardPath);
+        var clipState = g.Save();
+        g.SetClip(cardPath, CombineMode.Intersect);
         if (_mediaBackdropBmp != null)
         {
             g.DrawImage(_mediaBackdropBmp, infoR);
@@ -1386,9 +1413,9 @@ internal sealed unsafe class DockOverlayForm : Form
             using var noteBr = new SolidBrush(Color.FromArgb((int)(180 * ease), accent));
             g.DrawString("♫", _playerTitleFont, noteBr, artR, _centerFmt);
         }
-        g.ResetClip();
+        g.Restore(clipState);
 
-        using (var bd = new Pen(Color.FromArgb((int)(46 * ease), 255, 255, 255), 1f))
+        using (var bd = new Pen(Color.FromArgb((int)(42 * ease), 255, 255, 255), 1f))
             g.DrawPath(bd, cardPath);
 
         if (IsVertical)
