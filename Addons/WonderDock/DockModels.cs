@@ -147,6 +147,8 @@ internal sealed class DockItemModel
     public bool IsRunning { get; set; }
     public bool IsFocused { get; set; }
     public int WindowCount { get; set; }
+    public int ModuleIndex { get; set; } = -1;
+    public int PinnedIndex { get; set; } = -1;
     public List<IntPtr> Windows { get; } = [];
     public IntPtr PrimaryHwnd => Windows.Count > 0 ? Windows[0] : IntPtr.Zero;
 

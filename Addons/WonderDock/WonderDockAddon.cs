@@ -59,6 +59,9 @@ public sealed class WonderDockAddon : IWidgetAddon
             onPinStartApp: PinStartApp,
             onUnpinStartApp: UnpinStartApp,
             onMoveStartApp: MoveStartApp,
+            onReorderStartApp: ReorderStartApp,
+            onReorderPinnedApp: ReorderPinnedApp,
+            onReorderDockModule: ReorderDockModule,
             onOpenSettings: () => _host?.OpenDashboard(Id));
         _overlay.Show();
         _winKeyHook = new WinKeyInterceptor(() =>
@@ -152,6 +155,41 @@ public sealed class WonderDockAddon : IWidgetAddon
         if (next < 0 || next >= _cfg.StartMenuPinnedApps.Count) return;
         (_cfg.StartMenuPinnedApps[idx], _cfg.StartMenuPinnedApps[next]) = (_cfg.StartMenuPinnedApps[next], _cfg.StartMenuPinnedApps[idx]);
         SaveConfig();
+    }
+
+    private void ReorderStartApp(int fromIdx, int toIdx)
+    {
+        EnsureStartPinsMaterialized();
+        if (fromIdx < 0 || fromIdx >= _cfg.StartMenuPinnedApps.Count) return;
+        toIdx = Math.Clamp(toIdx, 0, _cfg.StartMenuPinnedApps.Count - 1);
+        if (fromIdx == toIdx) return;
+        var item = _cfg.StartMenuPinnedApps[fromIdx];
+        _cfg.StartMenuPinnedApps.RemoveAt(fromIdx);
+        _cfg.StartMenuPinnedApps.Insert(toIdx, item);
+        SaveConfig();
+    }
+
+    private void ReorderPinnedApp(int fromIdx, int toIdx)
+    {
+        if (fromIdx < 0 || fromIdx >= _cfg.PinnedApps.Count) return;
+        toIdx = Math.Clamp(toIdx, 0, _cfg.PinnedApps.Count - 1);
+        if (fromIdx == toIdx) return;
+        var item = _cfg.PinnedApps[fromIdx];
+        _cfg.PinnedApps.RemoveAt(fromIdx);
+        _cfg.PinnedApps.Insert(toIdx, item);
+        SaveAndApply();
+    }
+
+    private void ReorderDockModule(int fromIdx, int toIdx)
+    {
+        _cfg.DockModules ??= ["start", "search", "taskview", "divider", "pinned", "running", "divider", "player", "recycle-bin", "show-desktop"];
+        if (fromIdx < 0 || fromIdx >= _cfg.DockModules.Count) return;
+        toIdx = Math.Clamp(toIdx, 0, _cfg.DockModules.Count - 1);
+        if (fromIdx == toIdx) return;
+        var mod = _cfg.DockModules[fromIdx];
+        _cfg.DockModules.RemoveAt(fromIdx);
+        _cfg.DockModules.Insert(toIdx, mod);
+        SaveAndApply();
     }
 
     public void ResetDefaults()
@@ -361,11 +399,16 @@ public sealed class WonderDockAddon : IWidgetAddon
             host.Controls.AddRange([ddAdd, btnAdd]);
             my += 40;
 
+            int listTopY = my;
+            const int rowStepY = 38;
+            var dropBar = new Panel { Size = new Size(w, 2), BackColor = WonderTheme.Accent, Visible = false };
+            host.Controls.Add(dropBar);
+
             for (int idx = 0; idx < _cfg.DockModules.Count; idx++)
             {
                 int i = idx;
                 string id = _cfg.DockModules[i];
-                var row = new Panel { Location = new Point(0, my), Size = new Size(w, 34), BackColor = WonderTheme.Surface2 };
+                var row = new Panel { Location = new Point(0, my), Size = new Size(w, 34), BackColor = WonderTheme.Surface2, Cursor = Cursors.SizeNS };
                 row.Paint += (_, e) =>
                 {
                     using var p = new Pen(WonderTheme.BorderDefaultOpaque, 1f);
@@ -374,12 +417,13 @@ public sealed class WonderDockAddon : IWidgetAddon
 
                 var lbl = new Label
                 {
-                    Text = $"{i + 1:D2}  {DockModuleCatalog.GetLabel(id)}",
-                    Location = new Point(10, 8),
-                    Size = new Size(Math.Max(80, w - 118), 18),
+                    Text = $"⋮⋮  {i + 1:D2}  {DockModuleCatalog.GetLabel(id)}",
+                    Location = new Point(8, 8),
+                    Size = new Size(Math.Max(80, w - 116), 18),
                     ForeColor = id == "divider" ? WonderTheme.TextMuted : WonderTheme.TextPrimary,
                     BackColor = Color.Transparent,
-                    Font = WonderTheme.FontSmall
+                    Font = WonderTheme.FontSmall,
+                    Cursor = Cursors.SizeNS
                 };
 
                 var bUp = new WonderButton("↑", 28, 24) { Location = new Point(w - 96, 5) };
@@ -408,9 +452,15 @@ public sealed class WonderDockAddon : IWidgetAddon
                     RebuildModules();
                 };
 
+                AttachRowDragReorder(host, dropBar, row, lbl, i, _cfg.DockModules.Count, listTopY, rowStepY, (from, to) =>
+                {
+                    ReorderDockModule(from, to);
+                    RebuildModules();
+                });
+
                 row.Controls.AddRange([lbl, bUp, bDn, bDel]);
                 host.Controls.Add(row);
-                my += 38;
+                my += rowStepY;
             }
 
             int oldH = host.Height;
@@ -485,29 +535,41 @@ public sealed class WonderDockAddon : IWidgetAddon
             host.Controls.AddRange([btnAddPin, btnImportWin]);
             my += 40;
 
+            int listTopY = my;
+            const int rowStepY = 36;
+            var dropBar = new Panel { Size = new Size(w, 2), BackColor = WonderTheme.Accent, Visible = false };
+            host.Controls.Add(dropBar);
+
             for (int idx = 0; idx < _cfg.PinnedApps.Count; idx++)
             {
                 int i = idx;
                 var app = _cfg.PinnedApps[i];
-                var row = new Panel { Location = new Point(0, my), Size = new Size(w, 32), BackColor = WonderTheme.Surface2 };
-                row.Controls.Add(new Label
+                var row = new Panel { Location = new Point(0, my), Size = new Size(w, 32), BackColor = WonderTheme.Surface2, Cursor = Cursors.SizeNS };
+                var lbl = new Label
                 {
-                    Text = $"{app.Name}  ({app.ProcessName})",
-                    Location = new Point(10, 7),
-                    Size = new Size(Math.Max(80, w - 160), 18),
+                    Text = $"⋮⋮  {app.Name}  ({app.ProcessName})",
+                    Location = new Point(8, 7),
+                    Size = new Size(Math.Max(80, w - 158), 18),
                     ForeColor = WonderTheme.TextPrimary,
                     BackColor = Color.Transparent,
-                    Font = WonderTheme.FontSmall
-                });
+                    Font = WonderTheme.FontSmall,
+                    Cursor = Cursors.SizeNS
+                };
+                row.Controls.Add(lbl);
                 var bUp = new WonderButton("↑", 26, 24) { Location = new Point(w - 138, 4) };
                 bUp.Click += (_, _) => { if (i > 0) { (_cfg.PinnedApps[i - 1], _cfg.PinnedApps[i]) = (_cfg.PinnedApps[i], _cfg.PinnedApps[i - 1]); SaveAndApply(); RebuildPins(); } };
                 var bDn = new WonderButton("↓", 26, 24) { Location = new Point(w - 108, 4) };
                 bDn.Click += (_, _) => { if (i + 1 < _cfg.PinnedApps.Count) { (_cfg.PinnedApps[i + 1], _cfg.PinnedApps[i]) = (_cfg.PinnedApps[i], _cfg.PinnedApps[i + 1]); SaveAndApply(); RebuildPins(); } };
                 var bRm = new WonderButton("Remove", 68, 24, danger: true) { Location = new Point(w - 74, 4) };
                 bRm.Click += (_, _) => { _cfg.PinnedApps.RemoveAt(i); SaveAndApply(); RebuildPins(); };
+                AttachRowDragReorder(host, dropBar, row, lbl, i, _cfg.PinnedApps.Count, listTopY, rowStepY, (from, to) =>
+                {
+                    ReorderPinnedApp(from, to);
+                    RebuildPins();
+                });
                 row.Controls.AddRange([bUp, bDn, bRm]);
                 host.Controls.Add(row);
-                my += 36;
+                my += rowStepY;
             }
 
             if (_cfg.PinnedApps.Count == 0)
@@ -601,29 +663,41 @@ public sealed class WonderDockAddon : IWidgetAddon
             host.Controls.AddRange([btnAddPin, btnCopyDock]);
             my += 40;
 
+            int listTopY = my;
+            const int rowStepY = 36;
+            var dropBar = new Panel { Size = new Size(w, 2), BackColor = WonderTheme.Accent, Visible = false };
+            host.Controls.Add(dropBar);
+
             for (int idx = 0; idx < _cfg.StartMenuPinnedApps.Count; idx++)
             {
                 int i = idx;
                 var app = _cfg.StartMenuPinnedApps[i];
-                var row = new Panel { Location = new Point(0, my), Size = new Size(w, 32), BackColor = WonderTheme.Surface2 };
-                row.Controls.Add(new Label
+                var row = new Panel { Location = new Point(0, my), Size = new Size(w, 32), BackColor = WonderTheme.Surface2, Cursor = Cursors.SizeNS };
+                var lbl = new Label
                 {
-                    Text = $"{app.Name}  ({app.ProcessName})",
-                    Location = new Point(10, 7),
-                    Size = new Size(Math.Max(80, w - 160), 18),
+                    Text = $"⋮⋮  {app.Name}  ({app.ProcessName})",
+                    Location = new Point(8, 7),
+                    Size = new Size(Math.Max(80, w - 158), 18),
                     ForeColor = WonderTheme.TextPrimary,
                     BackColor = Color.Transparent,
-                    Font = WonderTheme.FontSmall
-                });
+                    Font = WonderTheme.FontSmall,
+                    Cursor = Cursors.SizeNS
+                };
+                row.Controls.Add(lbl);
                 var bUp = new WonderButton("↑", 26, 24) { Location = new Point(w - 138, 4) };
                 bUp.Click += (_, _) => { if (i > 0) { (_cfg.StartMenuPinnedApps[i - 1], _cfg.StartMenuPinnedApps[i]) = (_cfg.StartMenuPinnedApps[i], _cfg.StartMenuPinnedApps[i - 1]); _cfg.HasCustomStartPins = true; SaveConfig(); RebuildStartPins(); } };
                 var bDn = new WonderButton("↓", 26, 24) { Location = new Point(w - 108, 4) };
                 bDn.Click += (_, _) => { if (i + 1 < _cfg.StartMenuPinnedApps.Count) { (_cfg.StartMenuPinnedApps[i + 1], _cfg.StartMenuPinnedApps[i]) = (_cfg.StartMenuPinnedApps[i], _cfg.StartMenuPinnedApps[i + 1]); _cfg.HasCustomStartPins = true; SaveConfig(); RebuildStartPins(); } };
                 var bRm = new WonderButton("Remove", 68, 24, danger: true) { Location = new Point(w - 74, 4) };
                 bRm.Click += (_, _) => { _cfg.StartMenuPinnedApps.RemoveAt(i); _cfg.HasCustomStartPins = true; SaveConfig(); RebuildStartPins(); };
+                AttachRowDragReorder(host, dropBar, row, lbl, i, _cfg.StartMenuPinnedApps.Count, listTopY, rowStepY, (from, to) =>
+                {
+                    ReorderStartApp(from, to);
+                    RebuildStartPins();
+                });
                 row.Controls.AddRange([bUp, bDn, bRm]);
                 host.Controls.Add(row);
-                my += 36;
+                my += rowStepY;
             }
 
             if (_cfg.StartMenuPinnedApps.Count == 0)
@@ -654,6 +728,63 @@ public sealed class WonderDockAddon : IWidgetAddon
 
         RebuildStartPins();
         return host;
+    }
+
+    private static void AttachRowDragReorder(
+        Panel host, Panel dropBar, Panel row, Control handle,
+        int itemIndex, int count, int listTopY, int rowStepY,
+        Action<int, int> onReorder)
+    {
+        bool pressed = false;
+        bool dragging = false;
+        int downScreenY = 0;
+        int targetIdx = itemIndex;
+
+        void Wire(Control ctrl)
+        {
+            ctrl.MouseDown += (_, e) =>
+            {
+                if (e.Button != MouseButtons.Left || count < 2) return;
+                pressed = true;
+                dragging = false;
+                downScreenY = Control.MousePosition.Y;
+                targetIdx = itemIndex;
+            };
+            ctrl.MouseMove += (_, e) =>
+            {
+                if (!pressed || (e.Button & MouseButtons.Left) == 0) return;
+                if (!dragging && Math.Abs(Control.MousePosition.Y - downScreenY) >= 4)
+                {
+                    dragging = true;
+                    row.BackColor = WonderTheme.Surface1;
+                    dropBar.BringToFront();
+                    dropBar.Visible = true;
+                }
+                if (dragging)
+                {
+                    int localY = host.PointToClient(Control.MousePosition).Y;
+                    targetIdx = Math.Clamp((localY - listTopY + rowStepY / 2) / rowStepY, 0, count - 1);
+                    int barY = targetIdx > itemIndex
+                        ? listTopY + (targetIdx + 1) * rowStepY - 3
+                        : listTopY + targetIdx * rowStepY - 2;
+                    dropBar.Location = new Point(0, Math.Max(0, barY));
+                }
+            };
+            ctrl.MouseUp += (_, e) =>
+            {
+                if (!pressed) return;
+                pressed = false;
+                bool didDrag = dragging;
+                dragging = false;
+                row.BackColor = WonderTheme.Surface2;
+                dropBar.Visible = false;
+                if (didDrag && targetIdx != itemIndex)
+                    onReorder(itemIndex, targetIdx);
+            };
+        }
+
+        Wire(row);
+        Wire(handle);
     }
 
     private static Label MakeFieldLabel(string text, int x, int y) => new()

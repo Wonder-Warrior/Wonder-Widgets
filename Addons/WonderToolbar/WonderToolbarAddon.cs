@@ -235,6 +235,9 @@ public sealed class WonderToolbarAddon : IWidgetAddon
             host.Controls.AddRange([ddAdd, bAddL, bAddC, bAddR]);
             my += 42;
 
+            var dropBar = new Panel { Size = new Size(w, 2), BackColor = WonderTheme.Accent, Visible = false };
+            host.Controls.Add(dropBar);
+
             void RenderZone(string title, List<string> zone)
             {
                 host.Controls.Add(new Label
@@ -253,29 +256,41 @@ public sealed class WonderToolbarAddon : IWidgetAddon
                     my += 24;
                     return;
                 }
+                int listTopY = my;
+                const int rowStepY = 34;
                 for (int idx = 0; idx < zone.Count; idx++)
                 {
                     int i = idx;
                     string modId = zone[i];
-                    var row = new Panel { Location = new Point(0, my), Size = new Size(w, 30), BackColor = WonderTheme.Surface2 };
-                    row.Controls.Add(new Label
+                    var row = new Panel { Location = new Point(0, my), Size = new Size(w, 30), BackColor = WonderTheme.Surface2, Cursor = Cursors.SizeNS };
+                    var lbl = new Label
                     {
-                        Text = ToolbarModuleCatalog.GetLabel(modId),
-                        Location = new Point(10, 6),
-                        Size = new Size(Math.Max(80, w - 156), 18),
+                        Text = $"⋮⋮  {ToolbarModuleCatalog.GetLabel(modId)}",
+                        Location = new Point(8, 6),
+                        Size = new Size(Math.Max(80, w - 154), 18),
                         ForeColor = WonderTheme.TextPrimary,
                         BackColor = Color.Transparent,
-                        Font = WonderTheme.FontSmall
-                    });
+                        Font = WonderTheme.FontSmall,
+                        Cursor = Cursors.SizeNS
+                    };
+                    row.Controls.Add(lbl);
                     var bUp = new WonderButton("↑", 26, 22) { Location = new Point(w - 136, 4) };
                     bUp.Click += (_, _) => { if (i > 0) { (zone[i - 1], zone[i]) = (zone[i], zone[i - 1]); SaveAndApply(); RebuildZones(); } };
                     var bDn = new WonderButton("↓", 26, 22) { Location = new Point(w - 106, 4) };
                     bDn.Click += (_, _) => { if (i + 1 < zone.Count) { (zone[i + 1], zone[i]) = (zone[i], zone[i + 1]); SaveAndApply(); RebuildZones(); } };
                     var bRm = new WonderButton("Remove", 68, 22, danger: true) { Location = new Point(w - 74, 4) };
                     bRm.Click += (_, _) => { zone.RemoveAt(i); SaveAndApply(); RebuildZones(); };
+                    AttachZoneRowDrag(host, dropBar, row, lbl, i, zone.Count, listTopY, rowStepY, (from, to) =>
+                    {
+                        var moved = zone[from];
+                        zone.RemoveAt(from);
+                        zone.Insert(to, moved);
+                        SaveAndApply();
+                        RebuildZones();
+                    });
                     row.Controls.AddRange([bUp, bDn, bRm]);
                     host.Controls.Add(row);
-                    my += 34;
+                    my += rowStepY;
                 }
                 my += 6;
             }
@@ -298,6 +313,63 @@ public sealed class WonderToolbarAddon : IWidgetAddon
 
         RebuildZones();
         return host;
+    }
+
+    private static void AttachZoneRowDrag(
+        Panel host, Panel dropBar, Panel row, Control handle,
+        int itemIndex, int count, int listTopY, int rowStepY,
+        Action<int, int> onReorder)
+    {
+        bool pressed = false;
+        bool dragging = false;
+        int downScreenY = 0;
+        int targetIdx = itemIndex;
+
+        void Wire(Control ctrl)
+        {
+            ctrl.MouseDown += (_, e) =>
+            {
+                if (e.Button != MouseButtons.Left || count < 2) return;
+                pressed = true;
+                dragging = false;
+                downScreenY = Control.MousePosition.Y;
+                targetIdx = itemIndex;
+            };
+            ctrl.MouseMove += (_, e) =>
+            {
+                if (!pressed || (e.Button & MouseButtons.Left) == 0) return;
+                if (!dragging && Math.Abs(Control.MousePosition.Y - downScreenY) >= 4)
+                {
+                    dragging = true;
+                    row.BackColor = WonderTheme.Surface1;
+                    dropBar.BringToFront();
+                    dropBar.Visible = true;
+                }
+                if (dragging)
+                {
+                    int localY = host.PointToClient(Control.MousePosition).Y;
+                    targetIdx = Math.Clamp((localY - listTopY + rowStepY / 2) / rowStepY, 0, count - 1);
+                    int barY = targetIdx > itemIndex
+                        ? listTopY + (targetIdx + 1) * rowStepY - 3
+                        : listTopY + targetIdx * rowStepY - 2;
+                    dropBar.Location = new Point(0, Math.Max(0, barY));
+                }
+            };
+            ctrl.MouseUp += (_, e) =>
+            {
+                if (!pressed) return;
+                pressed = false;
+                bool didDrag = dragging;
+                dragging = false;
+                row.BackColor = WonderTheme.Surface2;
+                dropBar.Visible = false;
+                if (didDrag && targetIdx != itemIndex)
+                    onReorder(itemIndex, targetIdx);
+            };
+        }
+
+        Wire(row);
+        Wire(handle);
     }
 
     private static Label MakeFieldLabel(string text, int x, int y) => new()

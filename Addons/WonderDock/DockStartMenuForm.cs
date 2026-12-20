@@ -42,6 +42,7 @@ internal sealed unsafe class DockStartMenuForm : Form
     private readonly Action<DockPinnedApp> _onPinStartApp;
     private readonly Action<string> _onUnpinStartApp;
     private readonly Action<string, int> _onMoveStartApp;
+    private readonly Action<int, int> _onReorderStartApp;
     private readonly Action _onClosed;
     private readonly bool _previewMode;
 
@@ -73,7 +74,16 @@ internal sealed unsafe class DockStartMenuForm : Form
     private readonly List<DisplayApp> _allApps = [];
     private volatile bool _appsLoaded;
     private readonly List<HitBox> _hits = [];
+    private readonly List<(int Index, RectangleF Bounds, DisplayApp App)> _pinnedTiles = [];
     private readonly Dictionary<string, Bitmap> _localIcons = new(StringComparer.OrdinalIgnoreCase);
+
+    // Drag-and-drop reorder state for Pinned tab grid
+    private int _dragStartIdx = -1;
+    private int _dragHoverIdx = -1;
+    private Point _dragDownPt;
+    private Point _dragCurrPt;
+    private bool _isDragging;
+    private DisplayApp? _dragApp;
 
     private readonly Font _titleFont = new("Segoe UI Semibold", 13.5f, FontStyle.Regular, GraphicsUnit.Pixel);
     private readonly Font _searchFont = new("Segoe UI", 13.5f, FontStyle.Regular, GraphicsUnit.Pixel);
@@ -101,6 +111,7 @@ internal sealed unsafe class DockStartMenuForm : Form
         Action<DockPinnedApp> onPinStartApp,
         Action<string> onUnpinStartApp,
         Action<string, int> onMoveStartApp,
+        Action<int, int> onReorderStartApp,
         Action onClosed,
         bool previewMode = false)
     {
@@ -111,6 +122,7 @@ internal sealed unsafe class DockStartMenuForm : Form
         _onPinStartApp = onPinStartApp;
         _onUnpinStartApp = onUnpinStartApp;
         _onMoveStartApp = onMoveStartApp;
+        _onReorderStartApp = onReorderStartApp;
         _onClosed = onClosed;
         _previewMode = previewMode;
         _activeTab = cfg.StartMenuDefaultTab.Equals("All", StringComparison.OrdinalIgnoreCase) ? "All" : "Pinned";
@@ -455,9 +467,62 @@ internal sealed unsafe class DockStartMenuForm : Form
         WakeAnimator();
     }
 
+    protected override void OnMouseDown(MouseEventArgs e)
+    {
+        base.OnMouseDown(e);
+        if (e.Button == MouseButtons.Left && string.IsNullOrWhiteSpace(_searchQuery) && _activeTab == "Pinned")
+        {
+            for (int i = 0; i < _pinnedTiles.Count; i++)
+            {
+                if (_pinnedTiles[i].Bounds.Contains(e.Location))
+                {
+                    _dragStartIdx = _pinnedTiles[i].Index;
+                    _dragHoverIdx = _dragStartIdx;
+                    _dragApp = _pinnedTiles[i].App;
+                    _dragDownPt = e.Location;
+                    _dragCurrPt = e.Location;
+                    _isDragging = false;
+                    break;
+                }
+            }
+        }
+    }
+
     protected override void OnMouseMove(MouseEventArgs e)
     {
         base.OnMouseMove(e);
+        if (_dragStartIdx >= 0 && (e.Button & MouseButtons.Left) != 0)
+        {
+            int dx = e.X - _dragDownPt.X, dy = e.Y - _dragDownPt.Y;
+            if (!_isDragging && (dx * dx + dy * dy) >= 36)
+            {
+                _isDragging = true;
+                Cursor = Cursors.SizeAll;
+            }
+            if (_isDragging)
+            {
+                _dragCurrPt = e.Location;
+                int bestIdx = _dragHoverIdx;
+                float bestDist = float.MaxValue;
+                for (int i = 0; i < _pinnedTiles.Count; i++)
+                {
+                    var b = _pinnedTiles[i].Bounds;
+                    float cx = b.X + b.Width * 0.5f;
+                    float cy = b.Y + b.Height * 0.5f;
+                    float d2 = (e.X - cx) * (e.X - cx) + (e.Y - cy) * (e.Y - cy);
+                    if (d2 < bestDist)
+                    {
+                        bestDist = d2;
+                        bestIdx = _pinnedTiles[i].Index;
+                    }
+                }
+                _dragHoverIdx = bestIdx;
+                _footerHint = _dragApp != null ? $"Dragging {_dragApp.Name} — drop to reorder" : "";
+                RenderAndCommit();
+                return;
+            }
+        }
+
         string nextHov = "";
         string nextHint = "";
         for (int i = 0; i < _hits.Count; i++)
@@ -481,6 +546,7 @@ internal sealed unsafe class DockStartMenuForm : Form
     protected override void OnMouseLeave(EventArgs e)
     {
         base.OnMouseLeave(e);
+        if (_isDragging) return;
         if (!string.IsNullOrEmpty(_hoveredId))
         {
             _hoveredId = "";
@@ -493,6 +559,26 @@ internal sealed unsafe class DockStartMenuForm : Form
     protected override void OnMouseUp(MouseEventArgs e)
     {
         base.OnMouseUp(e);
+        if (e.Button == MouseButtons.Left && _dragStartIdx >= 0)
+        {
+            bool wasDrag = _isDragging;
+            int fromIdx = _dragStartIdx;
+            int toIdx = _dragHoverIdx;
+            _dragStartIdx = -1;
+            _dragHoverIdx = -1;
+            _isDragging = false;
+            _dragApp = null;
+            Cursor = Cursors.Default;
+            if (wasDrag)
+            {
+                if (fromIdx >= 0 && toIdx >= 0 && fromIdx != toIdx)
+                    _onReorderStartApp(fromIdx, toIdx);
+                _footerHint = "";
+                RenderAndCommit();
+                return;
+            }
+        }
+
         var hit = _hits.FirstOrDefault(h => h.Bounds.Contains(e.Location));
         if (e.Button == MouseButtons.Left)
             hit?.OnLeftClick?.Invoke();
@@ -608,6 +694,7 @@ internal sealed unsafe class DockStartMenuForm : Form
 
         new Span<byte>((void*)_pBits, _surfW * _surfH * 4).Clear();
         _hits.Clear();
+        _pinnedTiles.Clear();
 
         var g = _surfaceGfx;
         g.SmoothingMode = SmoothingMode.HighQuality;
@@ -750,32 +837,58 @@ internal sealed unsafe class DockStartMenuForm : Form
                     var app = apps[i];
                     var tileR = new RectangleF(cx, cy, cellW, cellH);
                     string hid = $"app:{i}";
-                    bool hov = _hoveredId == hid;
+                    bool isDragSrc = _isDragging && _dragStartIdx == i;
+                    bool isDragDst = _isDragging && _dragHoverIdx == i && _dragHoverIdx != _dragStartIdx;
+                    bool hov = !_isDragging && _hoveredId == hid;
 
-                    if (hov)
+                    if (isDragSrc)
                     {
                         using var tp = WonderTheme.RoundRect(tileR, 9f);
-                        using var tb = new SolidBrush(Color.FromArgb((int)(32 * ease), accent));
-                        using var tpen = new Pen(Color.FromArgb((int)(90 * ease), accent), 1f);
+                        using var tpen = new Pen(Color.FromArgb((int)(95 * ease), accent), 1.2f) { DashStyle = DashStyle.Dash };
+                        g.DrawPath(tpen, tp);
+                    }
+                    else if (hov || isDragDst)
+                    {
+                        using var tp = WonderTheme.RoundRect(tileR, 9f);
+                        using var tb = new SolidBrush(Color.FromArgb((int)((isDragDst ? 44 : 32) * ease), accent));
+                        using var tpen = new Pen(Color.FromArgb((int)((isDragDst ? 150 : 90) * ease), accent), 1f);
                         g.FillPath(tb, tp);
                         g.DrawPath(tpen, tp);
+                    }
+
+                    if (isDragDst)
+                    {
+                        float barX = _dragHoverIdx < _dragStartIdx ? tileR.X - 3.5f : tileR.Right + 0.5f;
+                        using var barP = WonderTheme.RoundRect(new RectangleF(barX, tileR.Y + 10f, 3f, tileR.Height - 20f), 1.5f);
+                        using var barB = new SolidBrush(Color.FromArgb((int)(245 * ease), accent));
+                        g.FillPath(barB, barP);
                     }
 
                     var bmp = GetAppIcon(app);
                     float icoSz = hov ? 40f : 36f;
                     var icoR = new RectangleF(MathF.Round(cx + (cellW - icoSz) * 0.5f), MathF.Round(cy + 14f - (hov ? 1.5f : 0f)), icoSz, icoSz);
-                    g.DrawImage(bmp, icoR);
+                    if (isDragSrc)
+                    {
+                        using var ia = new ImageAttributes();
+                        ia.SetColorMatrix(new ColorMatrix { Matrix33 = 0.28f });
+                        g.DrawImage(bmp, Rectangle.Round(icoR), 0, 0, bmp.Width, bmp.Height, GraphicsUnit.Pixel, ia);
+                    }
+                    else
+                    {
+                        g.DrawImage(bmp, icoR);
+                    }
 
-                    using (var nb = new SolidBrush(textCol))
+                    using (var nb = new SolidBrush(isDragSrc ? Color.FromArgb((int)(90 * ease), textCol) : textCol))
                         g.DrawString(app.Name, _itemFont, nb, new RectangleF(cx + 4f, cy + 58f, cellW - 8f, 22f), _centerFmt);
 
                     if (tileR.Top >= contentR.Top - 10 && tileR.Bottom <= contentR.Bottom + 10)
                     {
                         var captured = app;
+                        _pinnedTiles.Add((i, tileR, captured));
                         _hits.Add(new HitBox
                         {
                             Id = hid,
-                            Tooltip = $"{captured.Name}  •  Right-click for options",
+                            Tooltip = $"{captured.Name}  •  Drag to reorder  •  Right-click for options",
                             Bounds = tileR,
                             OnLeftClick = () => LaunchAndClose(captured),
                             OnRightClick = () => ShowAppContextMenu(captured, new Point((int)(tileR.X + tileR.Width * 0.5f), (int)(tileR.Y + tileR.Height * 0.5f)), inPinnedGrid: true)
@@ -918,6 +1031,23 @@ internal sealed unsafe class DockStartMenuForm : Form
                 });
                 bx += btnSz + btnGap;
             }
+        }
+
+        // Floating drag ghost tile on top of everything
+        if (_isDragging && _dragApp != null)
+        {
+            var ghostR = new RectangleF(_dragCurrPt.X - 44f, _dragCurrPt.Y - 44f, 88f, 88f);
+            using (var gp = WonderTheme.RoundRect(ghostR, 10f))
+            {
+                using var gbg = new SolidBrush(Color.FromArgb(220, bgBase));
+                using var gbd = new Pen(Color.FromArgb(215, accent), 1.4f);
+                g.FillPath(gbg, gp);
+                g.DrawPath(gbd, gp);
+            }
+            var gBmp = GetAppIcon(_dragApp);
+            g.DrawImage(gBmp, new RectangleF(MathF.Round(ghostR.X + 24f), MathF.Round(ghostR.Y + 12f), 40f, 40f));
+            using var gtb = new SolidBrush(textCol);
+            g.DrawString(_dragApp.Name, _itemFont, gtb, new RectangleF(ghostR.X + 4f, ghostR.Y + 56f, ghostR.Width - 8f, 22f), _centerFmt);
         }
 
         // Commit layered surface

@@ -23,6 +23,9 @@ internal sealed unsafe class DockOverlayForm : Form
     private readonly Action<DockPinnedApp> _onPinStartApp;
     private readonly Action<string> _onUnpinStartApp;
     private readonly Action<string, int> _onMoveStartApp;
+    private readonly Action<int, int> _onReorderStartApp;
+    private readonly Action<int, int> _onReorderPinnedApp;
+    private readonly Action<int, int> _onReorderDockModule;
     private readonly Action _onOpenSettings;
 
     private WonderDockConfig _cfg;
@@ -100,6 +103,14 @@ internal sealed unsafe class DockOverlayForm : Form
     private RectangleF _mediaNextRect;
     private Point _lastLocalCursor = new(-9999, -9999);
 
+    // Live drag-and-drop reorder state for Dock icons & modules
+    private DockItemModel? _dragItem;
+    private Point _dragDownPt;
+    private Point _dragCurrPt;
+    private bool _isDragging;
+    private int _dragTargetIdx = -1;
+    private float _dragDropBarPos = -1f;
+
     public DockOverlayForm(
         WonderDockConfig cfg,
         DockWindowTracker tracker,
@@ -108,6 +119,9 @@ internal sealed unsafe class DockOverlayForm : Form
         Action<DockPinnedApp> onPinStartApp,
         Action<string> onUnpinStartApp,
         Action<string, int> onMoveStartApp,
+        Action<int, int> onReorderStartApp,
+        Action<int, int> onReorderPinnedApp,
+        Action<int, int> onReorderDockModule,
         Action onOpenSettings)
     {
         _cfg = cfg;
@@ -117,6 +131,9 @@ internal sealed unsafe class DockOverlayForm : Form
         _onPinStartApp = onPinStartApp;
         _onUnpinStartApp = onUnpinStartApp;
         _onMoveStartApp = onMoveStartApp;
+        _onReorderStartApp = onReorderStartApp;
+        _onReorderPinnedApp = onReorderPinnedApp;
+        _onReorderDockModule = onReorderDockModule;
         _onOpenSettings = onOpenSettings;
 
         Text = "Wonder Widgets - Dock";
@@ -262,6 +279,7 @@ internal sealed unsafe class DockOverlayForm : Form
             onPinStartApp: _onPinStartApp,
             onUnpinStartApp: _onUnpinStartApp,
             onMoveStartApp: _onMoveStartApp,
+            onReorderStartApp: _onReorderStartApp,
             onClosed: () =>
             {
                 _menuOpen = false;
@@ -332,7 +350,101 @@ internal sealed unsafe class DockOverlayForm : Form
     protected override void OnMouseMove(MouseEventArgs e)
     {
         base.OnMouseMove(e);
+        if (_dragItem != null && (e.Button & MouseButtons.Left) != 0)
+        {
+            int dx = e.X - _dragDownPt.X, dy = e.Y - _dragDownPt.Y;
+            if (!_isDragging && (dx * dx + dy * dy) >= 64)
+            {
+                _isDragging = true;
+                _previewPopup?.HidePreview();
+                Cursor = Cursors.SizeAll;
+            }
+            if (_isDragging)
+            {
+                _dragCurrPt = e.Location;
+                UpdateDockDragTarget(e.Location);
+                RenderAndCommit(forceFull: true);
+                return;
+            }
+        }
         WakeAnimator();
+    }
+
+    private void UpdateDockDragTarget(Point pt)
+    {
+        if (_dragItem == null) return;
+        float axis = IsVertical ? pt.Y : pt.X;
+        float EdgeStart(RectangleF r) => IsVertical ? r.Top : r.Left;
+        float EdgeEnd(RectangleF r) => IsVertical ? r.Bottom : r.Right;
+        float Center(RectangleF r) => IsVertical ? (r.Top + r.Height * 0.5f) : (r.Left + r.Width * 0.5f);
+
+        if (_dragItem.Kind == DockEntryKind.PinnedApp)
+        {
+            var pinned = _items.Where(x => x.Kind == DockEntryKind.PinnedApp && x.PinnedIndex >= 0).ToList();
+            if (pinned.Count < 2) { _dragTargetIdx = _dragItem.PinnedIndex; _dragDropBarPos = -1f; return; }
+
+            int target = pinned[^1].PinnedIndex;
+            float bar = EdgeEnd(pinned[^1].LastHitRect) + 2f;
+            for (int i = 0; i < pinned.Count; i++)
+            {
+                if (axis < Center(pinned[i].LastHitRect))
+                {
+                    target = pinned[i].PinnedIndex;
+                    bar = EdgeStart(pinned[i].LastHitRect) - 2f;
+                    break;
+                }
+            }
+            // Adjust when dragging right/down past original slot
+            if (target > _dragItem.PinnedIndex && axis < EdgeEnd(pinned[^1].LastHitRect))
+                target = Math.Max(0, target - 1);
+            _dragTargetIdx = target;
+            _dragDropBarPos = bar;
+            return;
+        }
+
+        if (_dragItem.Kind == DockEntryKind.RunningApp)
+        {
+            var running = _items.Where(x => x.Kind == DockEntryKind.RunningApp).ToList();
+            if (running.Count < 2) { _dragTargetIdx = -1; _dragDropBarPos = -1f; return; }
+
+            int srcRun = _runningOrder.FindIndex(p => p.Equals(_dragItem.ProcessName, StringComparison.OrdinalIgnoreCase));
+            int target = running.Count - 1;
+            float bar = EdgeEnd(running[^1].LastHitRect) + 2f;
+            for (int i = 0; i < running.Count; i++)
+            {
+                if (axis < Center(running[i].LastHitRect))
+                {
+                    target = i;
+                    bar = EdgeStart(running[i].LastHitRect) - 2f;
+                    break;
+                }
+            }
+            if (srcRun >= 0 && target > srcRun && axis < EdgeEnd(running[^1].LastHitRect))
+                target = Math.Max(0, target - 1);
+            _dragTargetIdx = target;
+            _dragDropBarPos = bar;
+            return;
+        }
+
+        // Dock module drag (Start, Search, TaskView, Media Player, Recycle Bin, Show Desktop, etc.)
+        var modItems = _items.Where(x => x.ModuleIndex >= 0).ToList();
+        if (modItems.Count < 2) { _dragTargetIdx = _dragItem.ModuleIndex; _dragDropBarPos = -1f; return; }
+
+        int targetMod = modItems[^1].ModuleIndex;
+        float modBar = EdgeEnd(modItems[^1].LastHitRect) + 2f;
+        for (int i = 0; i < modItems.Count; i++)
+        {
+            if (axis < Center(modItems[i].LastHitRect))
+            {
+                targetMod = modItems[i].ModuleIndex;
+                modBar = EdgeStart(modItems[i].LastHitRect) - 2f;
+                break;
+            }
+        }
+        if (targetMod > _dragItem.ModuleIndex && axis < EdgeEnd(modItems[^1].LastHitRect))
+            targetMod = Math.Max(0, targetMod - 1);
+        _dragTargetIdx = targetMod;
+        _dragDropBarPos = modBar;
     }
 
     protected override void OnMouseLeave(EventArgs e)
@@ -490,14 +602,16 @@ internal sealed unsafe class DockOverlayForm : Form
         }
 
         int sepIdx = 0;
-        foreach (string mod in modules)
+        for (int modIdx = 0; modIdx < modules.Count; modIdx++)
         {
+            string mod = modules[modIdx];
             switch (mod.ToLowerInvariant())
             {
                 case "start":
                 {
                     var start = ReuseOrCreate("__start__", DockEntryKind.StartButton);
                     start.DisplayName = "Start"; start.IsPinned = true; start.IsRunning = false; start.IsFocused = false; start.WindowCount = 0;
+                    start.ModuleIndex = modIdx; start.PinnedIndex = -1;
                     nextItems.Add(start);
                     break;
                 }
@@ -505,6 +619,7 @@ internal sealed unsafe class DockOverlayForm : Form
                 {
                     var search = ReuseOrCreate("__search__", DockEntryKind.SearchButton);
                     search.DisplayName = "Search"; search.IsPinned = true; search.IsRunning = false; search.IsFocused = false; search.WindowCount = 0;
+                    search.ModuleIndex = modIdx; search.PinnedIndex = -1;
                     nextItems.Add(search);
                     break;
                 }
@@ -512,19 +627,21 @@ internal sealed unsafe class DockOverlayForm : Form
                 {
                     var tv = ReuseOrCreate("__taskview__", DockEntryKind.TaskViewButton);
                     tv.DisplayName = "Task View"; tv.IsPinned = true; tv.IsRunning = false; tv.IsFocused = false; tv.WindowCount = 0;
+                    tv.ModuleIndex = modIdx; tv.PinnedIndex = -1;
                     nextItems.Add(tv);
                     break;
                 }
                 case "divider":
                 {
                     if (nextItems.Count > 0 && nextItems[^1].Kind != DockEntryKind.Separator)
-                        nextItems.Add(new DockItemModel { Key = $"__sep_{sepIdx++}__", Kind = DockEntryKind.Separator });
+                        nextItems.Add(new DockItemModel { Key = $"__sep_{sepIdx++}__", Kind = DockEntryKind.Separator, ModuleIndex = modIdx, PinnedIndex = -1 });
                     break;
                 }
                 case "pinned":
                 {
-                    foreach (var pin in _cfg.PinnedApps)
+                    for (int pinIdx = 0; pinIdx < _cfg.PinnedApps.Count; pinIdx++)
                     {
+                        var pin = _cfg.PinnedApps[pinIdx];
                         string key = $"pin:{pin.TargetPath}|{pin.Name}";
                         var item = ReuseOrCreate(key, DockEntryKind.PinnedApp);
                         item.DisplayName = string.IsNullOrWhiteSpace(pin.Name) ? pin.ProcessName : pin.Name;
@@ -533,6 +650,8 @@ internal sealed unsafe class DockOverlayForm : Form
                         item.LaunchArgs = pin.Arguments;
                         item.IconPath = string.IsNullOrWhiteSpace(pin.IconPath) ? pin.TargetPath : pin.IconPath;
                         item.IsPinned = true;
+                        item.ModuleIndex = modIdx;
+                        item.PinnedIndex = pinIdx;
 
                         if (!string.IsNullOrWhiteSpace(pin.ProcessName) && byProc.TryGetValue(pin.ProcessName, out var matched))
                         {
@@ -574,6 +693,8 @@ internal sealed unsafe class DockOverlayForm : Form
                         item.IsRunning = true;
                         item.IsFocused = wins.Any(x => x.IsFocused);
                         item.WindowCount = wins.Count;
+                        item.ModuleIndex = modIdx;
+                        item.PinnedIndex = -1;
                         foreach (var mw in wins) item.Windows.Add(mw.Hwnd);
                         nextItems.Add(item);
                     }
@@ -584,6 +705,7 @@ internal sealed unsafe class DockOverlayForm : Form
                     var pl = ReuseOrCreate("__player__", DockEntryKind.MediaPlayer);
                     pl.DisplayName = _media.HasSession ? _media.Title : "No Media Playing";
                     pl.IsPinned = true; pl.IsRunning = false; pl.IsFocused = false; pl.WindowCount = 0;
+                    pl.ModuleIndex = modIdx; pl.PinnedIndex = -1;
                     nextItems.Add(pl);
                     break;
                 }
@@ -591,10 +713,13 @@ internal sealed unsafe class DockOverlayForm : Form
                 {
                     var prev = ReuseOrCreate("__media_prev__", DockEntryKind.MediaPrev);
                     prev.DisplayName = "Previous Track"; prev.IsPinned = true; prev.IsRunning = false; prev.IsFocused = false; prev.WindowCount = 0;
+                    prev.ModuleIndex = modIdx; prev.PinnedIndex = -1;
                     var play = ReuseOrCreate("__media_play__", DockEntryKind.MediaPlayPause);
                     play.DisplayName = "Play / Pause"; play.IsPinned = true; play.IsRunning = false; play.IsFocused = false; play.WindowCount = 0;
+                    play.ModuleIndex = modIdx; play.PinnedIndex = -1;
                     var next = ReuseOrCreate("__media_next__", DockEntryKind.MediaNext);
                     next.DisplayName = "Next Track"; next.IsPinned = true; next.IsRunning = false; next.IsFocused = false; next.WindowCount = 0;
+                    next.ModuleIndex = modIdx; next.PinnedIndex = -1;
                     nextItems.Add(prev); nextItems.Add(play); nextItems.Add(next);
                     break;
                 }
@@ -604,6 +729,7 @@ internal sealed unsafe class DockOverlayForm : Form
                     bin.DisplayName = _recycleBinCount > 0 ? $"Recycle Bin ({_recycleBinCount})" : "Recycle Bin";
                     bin.IsPinned = true; bin.IsRunning = false; bin.IsFocused = false;
                     bin.WindowCount = (int)Math.Min(99, _recycleBinCount);
+                    bin.ModuleIndex = modIdx; bin.PinnedIndex = -1;
                     nextItems.Add(bin);
                     break;
                 }
@@ -611,6 +737,7 @@ internal sealed unsafe class DockOverlayForm : Form
                 {
                     var desk = ReuseOrCreate("__show_desktop__", DockEntryKind.ShowDesktop);
                     desk.DisplayName = "Show Desktop"; desk.IsPinned = true; desk.IsRunning = false; desk.IsFocused = false; desk.WindowCount = 0;
+                    desk.ModuleIndex = modIdx; desk.PinnedIndex = -1;
                     nextItems.Add(desk);
                     break;
                 }
@@ -1440,9 +1567,45 @@ internal sealed unsafe class DockOverlayForm : Form
             }
         }
 
-        // 4. Floating Hover Tooltip Pill
-        if (_cfg.ShowTooltips && _tooltipAlpha > 0.015f && !string.IsNullOrWhiteSpace(_tooltipText))
+        // 4. Floating Hover Tooltip Pill (suppressed while dragging)
+        if (!_isDragging && _cfg.ShowTooltips && _tooltipAlpha > 0.015f && !string.IsNullOrWhiteSpace(_tooltipText))
             DrawFloatingTooltip(g, _tooltipText, _tooltipX, _tooltipY, _tooltipAlpha, accentCol);
+
+        // 5. Live Drag-and-Reorder Drop Bar + Floating Ghost Badge
+        if (_isDragging && _dragItem != null)
+        {
+            if (_dragDropBarPos >= 0f)
+            {
+                RectangleF barR = !IsVertical
+                    ? new RectangleF(_dragDropBarPos - 1.5f, _pillBounds.Y + 6f, 3f, MathF.Max(14f, _pillBounds.Height - 12f))
+                    : new RectangleF(_pillBounds.X + 6f, _dragDropBarPos - 1.5f, MathF.Max(14f, _pillBounds.Width - 12f), 3f);
+                using var bp = WonderTheme.RoundRect(barR, 1.5f);
+                using var bbr = new SolidBrush(accentCol);
+                g.FillPath(bbr, bp);
+            }
+
+            float gSz = MathF.Min(48f, baseSz + 4f);
+            var ghostR = new RectangleF(_dragCurrPt.X - gSz * 0.5f, _dragCurrPt.Y - gSz * 0.5f, gSz, gSz);
+            using (var gp = WonderTheme.RoundRect(ghostR, MathF.Min(10f, rad)))
+            {
+                using var gbg = new SolidBrush(Color.FromArgb(220, 19, 21, 19));
+                using var gbd = new Pen(accentCol, 1.4f);
+                g.FillPath(gbg, gp);
+                g.DrawPath(gbd, gp);
+            }
+            if (_dragItem.Kind is DockEntryKind.PinnedApp or DockEntryKind.RunningApp)
+            {
+                var gBmp = _tracker.GetOrExtractIcon(_dragItem.Key, _dragItem.IconPath, _dragItem.PrimaryHwnd, _dragItem.DisplayName);
+                var gIco = RectangleF.Inflate(ghostR, -6f, -6f);
+                g.DrawImage(gBmp, gIco);
+            }
+            else
+            {
+                string shortLbl = _dragItem.DisplayName.Length > 10 ? _dragItem.DisplayName[..10] : _dragItem.DisplayName;
+                using var tb = new SolidBrush(Color.FromArgb(245, 242, 244, 240));
+                g.DrawString(shortLbl, _badgeFont, tb, ghostR, _centerFmt);
+            }
+        }
     }
 
     private void DrawMediaPlayerPill(Graphics g, RectangleF r, Color accent, float ease)
@@ -1806,6 +1969,12 @@ internal sealed unsafe class DockOverlayForm : Form
         {
             _previewPopup?.HidePreview();
             _pressedIndex = _items.IndexOf(hit);
+            _dragItem = hit;
+            _dragDownPt = e.Location;
+            _dragCurrPt = e.Location;
+            _isDragging = false;
+            _dragTargetIdx = -1;
+            _dragDropBarPos = -1f;
             WakeAnimator();
         }
         else if (e.Button == MouseButtons.Middle && _cfg.MiddleClickNewInstance)
@@ -1847,6 +2016,44 @@ internal sealed unsafe class DockOverlayForm : Form
         int wasPressed = _pressedIndex;
         _pressedIndex = -1;
         if (wasPressed >= 0) WakeAnimator();
+
+        if (e.Button == MouseButtons.Left && _dragItem != null)
+        {
+            bool wasDrag = _isDragging;
+            var dragged = _dragItem;
+            int targetIdx = _dragTargetIdx;
+            _dragItem = null;
+            _isDragging = false;
+            _dragTargetIdx = -1;
+            _dragDropBarPos = -1f;
+            Cursor = Cursors.Default;
+
+            if (wasDrag)
+            {
+                if (dragged.Kind == DockEntryKind.PinnedApp && dragged.PinnedIndex >= 0 && targetIdx >= 0 && targetIdx != dragged.PinnedIndex)
+                {
+                    _onReorderPinnedApp(dragged.PinnedIndex, targetIdx);
+                }
+                else if (dragged.Kind == DockEntryKind.RunningApp && targetIdx >= 0)
+                {
+                    int fromRun = _runningOrder.FindIndex(p => p.Equals(dragged.ProcessName, StringComparison.OrdinalIgnoreCase));
+                    if (fromRun >= 0 && targetIdx < _runningOrder.Count && fromRun != targetIdx)
+                    {
+                        string proc = _runningOrder[fromRun];
+                        _runningOrder.RemoveAt(fromRun);
+                        _runningOrder.Insert(targetIdx, proc);
+                        ApplyWindowSnapshot(_tracker.SnapshotRunningWindows(IsHandleCreated ? Handle : IntPtr.Zero));
+                    }
+                }
+                else if (dragged.ModuleIndex >= 0 && targetIdx >= 0 && targetIdx != dragged.ModuleIndex)
+                {
+                    _onReorderDockModule(dragged.ModuleIndex, targetIdx);
+                }
+                RenderAndCommit(forceFull: true);
+                WakeAnimator();
+                return;
+            }
+        }
 
         if (e.Button != MouseButtons.Left) return;
         if ((Environment.TickCount64 - _lastContextMenuClosedTick) < 220)
