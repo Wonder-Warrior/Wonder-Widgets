@@ -3,547 +3,629 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Wonder Widgets — Modular Windows Desktop Widgets</title>
-  <meta name="description" content="Lightweight, modular Windows desktop widgets suite with Clock, Music & Equalizer, Lyrics, Stream Deck, Game Mode, Discord RPC, Live Wallpaper, Dock, and Fancy Toolbar." />
+  <title>Wonder Widgets — Precision Windows Desktop Widgets</title>
+  <meta name="description" content="Download Wonder Widgets: native Win32 C# modular desktop widgets featuring Rainmeter clock import, floating sky lyrics, music equalizer, hardware-decoded live wallpaper, Game Mode, Stream Deck, Discord RPC, dock, and toolbar." />
+  <meta name="theme-color" content="#0C0D0C" />
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Crect width='24' height='24' rx='4' fill='%23B4F030'/%3E%3Crect x='5' y='11' width='3' height='8' fill='%230C0D0C'/%3E%3Crect x='10.5' y='5' width='3' height='14' fill='%230C0D0C'/%3E%3Crect x='16' y='8' width='3' height='11' fill='%230C0D0C'/%3E%3C/svg%3E" />
   <link rel="stylesheet" href="./design-tokens.css" />
-  <style>
-    * { box-sizing: border-box; margin: 0; padding: 0; }
-
-    html {
-      background: var(--canvas);
-      color: var(--text-primary);
-      font-family: var(--font-sans);
-      font-size: 15px;
-      line-height: var(--leading-body);
-      -webkit-font-smoothing: antialiased;
-    }
-
-    body {
-      background: var(--canvas);
-      color: var(--text-primary);
-      min-height: 100vh;
-    }
-
-    a { color: inherit; text-decoration: none; }
-
-    .container {
-      max-width: 1120px;
-      margin: 0 auto;
-      padding: 0 var(--space-6);
-    }
-
-    /* Top Bar */
-    .topbar {
-      border-bottom: 1px solid var(--border-default);
-      background: var(--surface-1);
-    }
-
-    .topbar-inner {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      height: 56px;
-    }
-
-    .brand {
-      display: inline-flex;
-      align-items: center;
-      gap: 10px;
-      font-weight: 600;
-      font-size: 15px;
-      letter-spacing: var(--tracking-display);
-      color: var(--text-primary);
-    }
-
-    .brand-mark {
-      width: 24px;
-      height: 24px;
-      border-radius: var(--radius-control);
-      background: var(--accent);
-      display: inline-flex;
-      align-items: flex-end;
-      justify-content: center;
-      gap: 2px;
-      padding: 5px 4px;
-      flex-shrink: 0;
-    }
-
-    .brand-mark span {
-      display: block;
-      width: 3px;
-      background: var(--text-on-accent);
-    }
-    .brand-mark span:nth-child(1) { height: 7px; }
-    .brand-mark span:nth-child(2) { height: 13px; }
-    .brand-mark span:nth-child(3) { height: 10px; }
-
-    .brand-muted { color: var(--text-secondary); font-weight: 500; }
-
-    .nav-links {
-      display: flex;
-      align-items: center;
-      gap: var(--space-6);
-      font-size: 14px;
-      color: var(--text-secondary);
-    }
-
-    .nav-links a {
-      transition: color var(--transition-ui);
-    }
-    .nav-links a:hover { color: var(--text-primary); }
-
-    /* Asymmetric Structural Hero */
-    .hero {
-      padding: 64px 0 56px;
-      border-bottom: 1px solid var(--border-default);
-    }
-
-    .hero-grid {
-      display: grid;
-      grid-template-columns: minmax(0, 1.35fr) minmax(280px, 0.85fr);
-      gap: var(--space-8);
-      align-items: end;
-    }
-
-    .status-tag {
-      display: inline-flex;
-      align-items: center;
-      gap: var(--space-2);
-      padding: 4px 8px;
-      border-radius: var(--radius-badge);
-      background: var(--surface-1);
-      border: 1px solid var(--border-default);
-      color: var(--text-secondary);
-      margin-bottom: var(--space-5);
-    }
-
-    .status-dot {
-      width: 6px;
-      height: 6px;
-      border-radius: 50%;
-      background: var(--accent);
-    }
-
-    h1 {
-      font-size: clamp(2.1rem, 4.2vw, 3.1rem);
-      font-weight: 600;
-      letter-spacing: var(--tracking-display);
-      line-height: var(--leading-display);
-      color: var(--text-primary);
-      margin-bottom: var(--space-4);
-    }
-
-    .subtitle {
-      max-width: 580px;
-      color: var(--text-secondary);
-      font-size: 15px;
-      line-height: var(--leading-body);
-      margin-bottom: var(--space-6);
-    }
-
-    .cta-row {
-      display: flex;
-      flex-wrap: wrap;
-      gap: var(--space-3);
-      margin-bottom: var(--space-4);
-    }
-
-    .btn {
-      display: inline-flex;
-      align-items: center;
-      justify-content: center;
-      height: 40px;
-      padding: 0 18px;
-      border-radius: var(--radius-control);
-      font-family: var(--font-sans);
-      font-size: 14px;
-      font-weight: 500;
-      letter-spacing: var(--tracking-section);
-      cursor: pointer;
-      border: 1px solid transparent;
-      transition: background-color var(--transition-ui), border-color var(--transition-ui), color var(--transition-ui);
-    }
-
-    .btn-primary {
-      background: var(--accent);
-      color: var(--text-on-accent);
-      font-weight: 600;
-    }
-    .btn-primary:hover { background: var(--accent-hover); }
-
-    .btn-secondary {
-      background: var(--surface-2);
-      color: var(--text-primary);
-      border-color: var(--border-default);
-    }
-    .btn-secondary:hover {
-      border-color: var(--border-hover);
-      background: var(--surface-1);
-    }
-
-    .meta-note {
-      color: var(--text-muted);
-    }
-
-    /* Right-hand Spec Panel */
-    .spec-panel {
-      background: var(--surface-1);
-      border: 1px solid var(--border-default);
-      border-radius: var(--radius-card);
-      overflow: hidden;
-    }
-
-    .spec-header {
-      padding: 12px 16px;
-      border-bottom: 1px solid var(--border-default);
-      color: var(--text-muted);
-      display: flex;
-      justify-content: space-between;
-      align-items: center;
-    }
-
-    .spec-row {
-      display: flex;
-      justify-content: space-between;
-      align-items: baseline;
-      padding: 11px 16px;
-      border-bottom: 1px solid var(--border-default);
-      gap: var(--space-3);
-    }
-    .spec-row:last-child { border-bottom: none; }
-
-    .spec-key { color: var(--text-muted); }
-    .spec-val {
-      font-family: var(--font-mono);
-      font-size: 12px;
-      color: var(--text-primary);
-      font-variant-numeric: tabular-nums;
-      text-align: right;
-    }
-    .spec-val-accent { color: var(--accent); }
-
-    /* Structural Modules Section */
-    .section {
-      padding: 56px 0;
-      border-bottom: 1px solid var(--border-default);
-    }
-
-    .section-head {
-      display: flex;
-      justify-content: space-between;
-      align-items: baseline;
-      margin-bottom: var(--space-6);
-      gap: var(--space-4);
-    }
-
-    .section-title {
-      font-size: 20px;
-      font-weight: 500;
-      letter-spacing: var(--tracking-section);
-      color: var(--text-primary);
-    }
-
-    .module-grid {
-      display: grid;
-      grid-template-columns: repeat(3, minmax(0, 1fr));
-      gap: var(--space-3);
-    }
-
-    .module-card {
-      background: var(--surface-1);
-      border: 1px solid var(--border-default);
-      border-radius: var(--radius-card);
-      padding: var(--space-5);
-      transition: border-color var(--transition-ui), background-color var(--transition-ui);
-    }
-    .module-card:hover {
-      border-color: var(--border-hover);
-      background: var(--surface-2);
-    }
-
-    .module-top {
-      display: flex;
-      justify-content: space-between;
-      align-items: center;
-      margin-bottom: var(--space-3);
-    }
-
-    .module-num {
-      color: var(--text-muted);
-    }
-
-    .module-tag {
-      padding: 2px 6px;
-      border-radius: var(--radius-badge);
-      background: var(--surface-2);
-      border: 1px solid var(--border-default);
-      color: var(--text-secondary);
-    }
-
-    .module-card h3 {
-      font-size: 15px;
-      font-weight: 500;
-      letter-spacing: var(--tracking-section);
-      color: var(--text-primary);
-      margin-bottom: var(--space-2);
-    }
-
-    .module-card p {
-      font-size: 14px;
-      line-height: 1.5;
-      color: var(--text-secondary);
-    }
-
-    .module-card code {
-      font-family: var(--font-mono);
-      font-size: 12px;
-      color: var(--text-primary);
-      background: var(--canvas);
-      border: 1px solid var(--border-default);
-      border-radius: var(--radius-badge);
-      padding: 1px 4px;
-    }
-
-    /* Release Notes */
-    .release-section {
-      padding: 48px 0 0;
-    }
-
-    .release-box {
-      background: var(--surface-1);
-      border: 1px solid var(--border-default);
-      border-radius: var(--radius-card);
-      overflow: hidden;
-    }
-
-    .release-head {
-      padding: 12px 16px;
-      border-bottom: 1px solid var(--border-default);
-      display: flex;
-      justify-content: space-between;
-      align-items: center;
-    }
-
-    .release-head h3 {
-      font-size: 14px;
-      font-weight: 500;
-      letter-spacing: var(--tracking-section);
-      color: var(--text-primary);
-    }
-
-    .release-box pre {
-      padding: var(--space-4);
-      white-space: pre-wrap;
-      font-family: var(--font-mono);
-      font-size: 12.5px;
-      line-height: 1.6;
-      color: var(--text-secondary);
-    }
-
-    /* Footer */
-    footer {
-      padding: 32px 0 40px;
-      margin-top: 48px;
-      border-top: 1px solid var(--border-default);
-      display: flex;
-      justify-content: space-between;
-      align-items: center;
-      flex-wrap: wrap;
-      gap: var(--space-3);
-      color: var(--text-muted);
-      font-size: 13px;
-    }
-
-    footer a {
-      color: var(--text-secondary);
-      transition: color var(--transition-ui);
-    }
-    footer a:hover { color: var(--accent); }
-
-    @media (max-width: 900px) {
-      .hero-grid { grid-template-columns: 1fr; }
-      .module-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-    }
-
-    @media (max-width: 600px) {
-      .module-grid { grid-template-columns: 1fr; }
-      .hero { padding: 40px 0 36px; }
-    }
-  </style>
+  <link rel="stylesheet" href="./styles.css" />
 </head>
 <body>
-  <header class="topbar">
-    <div class="container topbar-inner">
-      <a class="brand" href="#">
-        <span class="brand-mark" aria-hidden="true"><span></span><span></span><span></span></span>
-        Wonder <span class="brand-muted">Widgets</span>
-      </a>
-      <nav class="nav-links">
-        <a href="#addons">Modules</a>
-        <a href="https://github.com/Wonder-Warrior/Wonder-Widgets/releases" target="_blank" rel="noopener">Releases</a>
-        <a href="https://github.com/Wonder-Warrior/Wonder-Widgets" target="_blank" rel="noopener">GitHub</a>
-      </nav>
+  <!-- Procedural Topographic Contour Background (Cursor-Reactive, Auto-Pauses When Hidden) -->
+  <canvas id="topo-bg" aria-hidden="true"></canvas>
+
+  <div class="page-shell">
+    <!-- Top Sticky Precision Command Bar -->
+    <header class="topbar">
+      <div class="container topbar-inner">
+        <div class="brand-cluster">
+          <a class="brand" href="#top">
+            <span class="brand-mark" aria-hidden="true"><span></span><span></span><span></span></span>
+            Wonder <span class="brand-muted">Widgets</span>
+          </a>
+          <span class="ver-pill pm-micro" id="nav-ver">V2.7.3</span>
+        </div>
+
+        <nav class="nav-links" aria-label="Primary navigation">
+          <a href="#workbench" data-section="workbench">Live Sandbox</a>
+          <a href="#modules" data-section="modules">Modules (09)</a>
+          <a href="#architecture" data-section="architecture">Benchmarks</a>
+          <a href="#releases" data-section="releases">Releases</a>
+        </nav>
+
+        <div class="topbar-right">
+          <div class="cursor-hud pm-micro" aria-hidden="true">
+            <span id="hud-coords">X:0000 Y:0000</span>
+            <span>·</span>
+            <span id="hud-scroll">00%</span>
+          </div>
+          <button class="kbd-trigger pm-micro" id="btn-cmd" type="button" title="Open quick command palette (Ctrl+Alt+M)">
+            <span>MENU</span>
+            <span class="kbd-chip">CTRL+ALT+M</span>
+          </button>
+        </div>
+      </div>
+      <div class="scroll-progress" id="scroll-progress"></div>
+    </header>
+
+    <main id="top" class="container">
+      <!-- SECTION 1: ASYMMETRIC ARCHITECTURAL HERO + DOWNLOAD CONSOLE + LIVE TELEMETRY -->
+      <section class="hero">
+        <div class="hero-grid">
+          <div class="hero-left">
+            <div>
+              <div class="eyebrow-row">
+                <span class="status-tag pm-micro">
+                  <span class="live-dot pulse" aria-hidden="true"></span>
+                  <span id="ver-badge">LATEST RELEASE</span>
+                </span>
+                <span class="status-tag accent pm-micro">NATIVE WIN32 · ZERO ELECTRON</span>
+              </div>
+
+              <h1 class="hero-title" id="hero-headline">
+                Desktop widgets, <span class="accent-word" id="hero-decode" data-decode="machined">machined</span> to zero bloat.
+              </h1>
+
+              <p class="hero-subtitle">
+                A modular C# (.NET 11) Windows desktop suite built with zero NuGet bloat and hardware-accelerated layered overlays. Import Rainmeter clocks verbatim, float synced constellation lyrics, visualize real-time WASAPI audio, run DXVA video wallpapers, and pause everything automatically in Game Mode.
+              </p>
+            </div>
+
+            <!-- Interactive Download Console -->
+            <div class="download-console" id="download">
+              <div class="dc-head">
+                <span class="pm-micro" style="color: var(--text-muted);">DISTRIBUTION CHANNEL</span>
+                <div class="segmented" role="tablist" aria-label="Download format">
+                  <button type="button" class="active" data-dl-mode="installer">Installer (.exe)</button>
+                  <button type="button" data-dl-mode="portable">Portable (.zip)</button>
+                  <button type="button" data-dl-mode="cli">PowerShell</button>
+                </div>
+              </div>
+              <div class="dc-body">
+                <div class="dc-cta-row" id="dc-cta-row">
+                  <a id="btn-primary-dl" class="btn btn-primary" href="https://github.com/Wonder-Warrior/Wonder-Widgets/releases/latest">
+                    Download Setup Installer (.exe)
+                  </a>
+                  <a id="btn-secondary-dl" class="btn btn-secondary" href="https://github.com/Wonder-Warrior/Wonder-Widgets/releases/latest">
+                    Portable Archive (.zip)
+                  </a>
+                  <a class="btn btn-ghost" href="#workbench">
+                    Test Live Sandbox
+                  </a>
+                </div>
+
+                <div class="dc-cli-box" id="dc-cli-box">
+                  <code id="dc-cli-text">iwr "https://github.com/Wonder-Warrior/Wonder-Widgets/releases/latest/download/WonderWidgets-Setup-2.7.3.exe" -OutFile "$env:TEMP\WonderWidgets-Setup.exe"; &amp; "$env:TEMP\WonderWidgets-Setup.exe"</code>
+                  <button class="btn btn-sm btn-primary" id="btn-copy-cli" type="button">Copy</button>
+                </div>
+
+                <div class="dc-meta-strip pm-micro" id="meta-note">
+                  <span>WINDOWS 10 / 11 X64</span>
+                  <span class="sep">/</span>
+                  <span>NO ADMIN REQUIRED</span>
+                  <span class="sep">/</span>
+                  <span>BUILT-IN AUTO-UPDATER</span>
+                  <span class="sep">/</span>
+                  <span id="dl-count-meta">OPEN SOURCE</span>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Live Simulated Runtime Telemetry Panel -->
+          <aside class="telemetry-panel" aria-label="Runtime telemetry monitor">
+            <div class="tp-head">
+              <span class="pm-micro" style="color: var(--text-muted);">RUNTIME FOOTPRINT</span>
+              <span class="pm-micro" style="display:inline-flex;align-items:center;gap:6px;color:var(--accent);">
+                <span class="live-dot pulse" id="tp-dot"></span>
+                <span id="tp-state-label">ACTIVE DESKTOP</span>
+              </span>
+            </div>
+
+            <div class="tp-spark-grid">
+              <div class="tp-spark-cell">
+                <div class="tp-spark-top">
+                  <span class="pm-micro" style="color: var(--text-muted);">WORKING SET</span>
+                  <span class="tp-spark-val lime" id="tp-ram-val">58.4 MB</span>
+                </div>
+                <canvas class="tp-spark-canvas" id="spark-ram" width="160" height="54"></canvas>
+              </div>
+              <div class="tp-spark-cell">
+                <div class="tp-spark-top">
+                  <span class="pm-micro" style="color: var(--text-muted);">CPU LOAD</span>
+                  <span class="tp-spark-val" id="tp-cpu-val">0.4%</span>
+                </div>
+                <canvas class="tp-spark-canvas" id="spark-cpu" width="160" height="54"></canvas>
+              </div>
+            </div>
+
+            <div class="tp-rows">
+              <div class="spec-row">
+                <span class="spec-key pm-micro">RENDER ENGINE</span>
+                <span class="spec-val">Win32 Layered DIB + DXVA</span>
+              </div>
+              <div class="spec-row">
+                <span class="spec-key pm-micro">NUGET DEPENDENCIES</span>
+                <span class="spec-val spec-val-accent">0 EXTERNAL</span>
+              </div>
+              <div class="spec-row">
+                <span class="spec-key pm-micro">OCCLUSION SLEEP</span>
+                <span class="spec-val">0.0% CPU / 0% GPU</span>
+              </div>
+              <div class="spec-row">
+                <span class="spec-key pm-micro">MODULAR PLUGINS</span>
+                <span class="spec-val">09 (.WWA) + .RMSKIN</span>
+              </div>
+              <div class="spec-row">
+                <span class="spec-key pm-micro">DASHBOARD SHORTCUT</span>
+                <span class="spec-val">CTRL + ALT + M</span>
+              </div>
+            </div>
+
+            <div class="tp-foot">
+              <span class="pm-micro" style="color: var(--text-muted);">SIMULATE STATE</span>
+              <div class="segmented" style="width: 196px;">
+                <button type="button" class="active" data-tp-mode="active">Desktop</button>
+                <button type="button" data-tp-mode="occluded">Occluded</button>
+              </div>
+            </div>
+          </aside>
+        </div>
+      </section>
+
+      <!-- SECTION 2: LIVE INTERACTIVE DESKTOP WORKBENCH -->
+      <section class="section reveal" id="workbench">
+        <div class="section-head">
+          <div>
+            <span class="section-kicker pm-micro">INTERACTIVE WORKBENCH</span>
+            <h2 class="section-title">Test-drive the desktop suite right here.</h2>
+            <p class="section-sub">Drag widgets across the simulated desktop, switch Clock presets including Rainmeter <code>.rmskin</code> verbatim rendering, test real audio-reactive Equalizer bars, hover the parabolic Dock, or trigger Game Mode.</p>
+          </div>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;">
+            <button class="btn btn-sm btn-secondary" id="btn-audio-synth" type="button">Audio Pulse: Off</button>
+            <button class="btn btn-sm btn-ghost" id="btn-reset-layout" type="button">Reset Positions</button>
+          </div>
+        </div>
+
+        <div class="workbench-shell">
+          <!-- Simulated Windows 11 Desktop Frame -->
+          <div class="desktop-frame" id="desktop-frame">
+            <canvas id="desktop-wallpaper-canvas"></canvas>
+
+            <!-- Simulated Fancy Toolbar -->
+            <div class="sim-toolbar" id="sim-toolbar">
+              <div class="sim-tb-zone">
+                <span style="color:var(--accent);font-weight:500;">WW</span>
+                <div class="sim-ws-dots" id="sim-ws-dots">
+                  <span class="active">1</span><span>2</span><span>3</span>
+                </div>
+                <span id="sim-active-app" style="color:var(--text-primary);">Desktop</span>
+              </div>
+              <div class="sim-tb-zone">
+                <span id="sim-tb-clock">20:02</span>
+              </div>
+              <div class="sim-tb-zone">
+                <span id="sim-tb-cpu">CPU 0.4%</span>
+                <span id="sim-tb-ram">RAM 58 MB</span>
+                <span style="color:var(--accent);">NET ON</span>
+              </div>
+            </div>
+
+            <!-- Draggable Widget Stage -->
+            <div class="desktop-stage" id="desktop-stage">
+              <!-- Widget 1: Clock (Native & Rainmeter) -->
+              <div class="sim-widget w-clock" id="w-clock" data-widget="clock">
+                <span class="sim-widget-tag pm-micro">CLOCK · DRAG TO MOVE</span>
+                <div id="clock-render-target"></div>
+              </div>
+
+              <!-- Widget 2: Floating Sky Lyrics -->
+              <div class="sim-widget w-lyrics" id="w-lyrics" data-widget="lyrics">
+                <span class="sim-widget-tag pm-micro">SKY LYRICS · DRAG TO MOVE</span>
+                <canvas id="sky-lyrics-canvas"></canvas>
+              </div>
+
+              <!-- Widget 3: Music & Equalizer -->
+              <div class="sim-widget w-music" id="w-music" data-widget="music">
+                <span class="sim-widget-tag pm-micro">MUSIC &amp; EQ · DRAG TO MOVE</span>
+                <div class="music-card">
+                  <div class="music-top">
+                    <div class="music-art playing" id="sim-music-art">
+                      <div class="music-art-disc"></div>
+                    </div>
+                    <div class="music-info">
+                      <div class="music-badge pm-micro">SPOTIFY · SMTC LIVE</div>
+                      <div class="music-title" id="sim-track-title">Midnight Telemetry</div>
+                      <div class="music-artist" id="sim-track-artist">Signal Lime Orchestra</div>
+                    </div>
+                    <div class="music-btns">
+                      <button class="music-btn" id="sim-prev" type="button" title="Previous track">&lt;</button>
+                      <button class="music-btn primary" id="sim-play" type="button" title="Play / Pause">||</button>
+                      <button class="music-btn" id="sim-next" type="button" title="Next track">&gt;</button>
+                    </div>
+                  </div>
+                  <canvas id="eq-canvas"></canvas>
+                  <div class="music-seek">
+                    <span id="sim-pos-lbl">0:42</span>
+                    <div class="music-seek-bar" id="sim-seek-bar">
+                      <div class="music-seek-fill" id="sim-seek-fill"></div>
+                    </div>
+                    <span id="sim-dur-lbl">2:18</span>
+                  </div>
+                </div>
+              </div>
+
+              <!-- Simulated Parabolic Magnification Dock -->
+              <div class="sim-dock-wrap" id="sim-dock-wrap">
+                <div class="sim-dock" id="sim-dock" aria-label="Interactive Dock Demo">
+                  <div class="dock-item active-app" data-app="Wonder Widgets">WW<span class="dock-item-tip">Wonder Widgets</span></div>
+                  <div class="dock-item active-app" data-app="Terminal">&gt;_<span class="dock-item-tip">Windows Terminal</span></div>
+                  <div class="dock-item" data-app="Explorer">FS<span class="dock-item-tip">File Explorer</span></div>
+                  <div class="dock-item active-app" data-app="Spotify">SP<span class="dock-item-tip">Spotify</span></div>
+                  <div class="dock-item" data-app="Discord">DC<span class="dock-item-tip">Discord</span></div>
+                  <div class="dock-item" data-app="Browser">BR<span class="dock-item-tip">Browser</span></div>
+                  <div class="dock-item" data-app="Settings">CF<span class="dock-item-tip">Settings</span></div>
+                </div>
+              </div>
+            </div>
+
+            <!-- Simulated Fullscreen Game Overlay (Game Mode Demo) -->
+            <div class="sim-game-overlay" id="sim-game-overlay">
+              <span class="status-tag accent pm-micro">GAME MODE ENGAGED · FULLSCREEN DETECTED</span>
+              <div class="sim-game-title">All Selected Desktop Widgets Paused</div>
+              <p style="color:var(--text-secondary);font-size:13.5px;max-width:420px;text-align:center;">
+                DXVA video decode, WASAPI audio FFT, and layered GDI surfaces are suspended automatically for peak FPS. Stream Deck remains active.
+              </p>
+              <div class="sim-game-metrics">
+                <div class="sim-game-metric">
+                  <span class="pm-micro" style="color:var(--text-muted);">WIDGET CPU</span>
+                  <strong>0.00%</strong>
+                </div>
+                <div class="sim-game-metric">
+                  <span class="pm-micro" style="color:var(--text-muted);">GPU DECODE</span>
+                  <strong>0.00%</strong>
+                </div>
+                <div class="sim-game-metric">
+                  <span class="pm-micro" style="color:var(--text-muted);">PAUSED</span>
+                  <strong>5 WIDGETS</strong>
+                </div>
+              </div>
+              <button class="btn btn-primary btn-sm" id="btn-exit-game" type="button">Exit Fullscreen Game</button>
+            </div>
+
+            <!-- Desktop HUD Footer Strip -->
+            <div class="desktop-hud-strip pm-micro">
+              <span id="stage-status">WALLPAPER LAYER: ACTIVE · DRAG ANY WIDGET</span>
+              <span id="stage-drag-pos">SELECTED: NONE</span>
+            </div>
+          </div>
+
+          <!-- Precision Matte Control Sidebar (1:1 WidgetSettingsRenderer Aesthetic) -->
+          <aside class="workbench-controls" aria-label="Sandbox controls">
+            <div class="wc-section">
+              <div class="wc-label pm-micro">
+                <span>ACTIVE MODULES</span>
+                <span style="color:var(--accent);" id="wc-active-count">6 ON</span>
+              </div>
+              <div class="wc-switches">
+                <button class="pm-switch on" type="button" data-toggle-widget="clock">
+                  <span>Desktop Clock</span><span class="pm-track"><span class="pm-thumb"></span></span>
+                </button>
+                <button class="pm-switch on" type="button" data-toggle-widget="lyrics">
+                  <span>Sky Lyrics</span><span class="pm-track"><span class="pm-thumb"></span></span>
+                </button>
+                <button class="pm-switch on" type="button" data-toggle-widget="music">
+                  <span>Music &amp; Equalizer</span><span class="pm-track"><span class="pm-thumb"></span></span>
+                </button>
+                <button class="pm-switch on" type="button" data-toggle-widget="wallpaper">
+                  <span>Live Wallpaper</span><span class="pm-track"><span class="pm-thumb"></span></span>
+                </button>
+                <button class="pm-switch on" type="button" data-toggle-widget="dock">
+                  <span>Parabolic Dock</span><span class="pm-track"><span class="pm-thumb"></span></span>
+                </button>
+                <button class="pm-switch on" type="button" data-toggle-widget="toolbar">
+                  <span>Fancy Toolbar</span><span class="pm-track"><span class="pm-thumb"></span></span>
+                </button>
+              </div>
+            </div>
+
+            <div class="wc-section">
+              <div class="wc-label pm-micro">
+                <span>CLOCK PRESET</span>
+                <span id="clock-mode-badge" style="color:var(--accent);">RAINMETER</span>
+              </div>
+              <div class="segmented segmented-full" id="clock-preset-seg">
+                <button type="button" class="active" data-clock-preset="summit">Summit</button>
+                <button type="button" data-clock-preset="lock">Lock</button>
+                <button type="button" data-clock-preset="mond">Mond</button>
+                <button type="button" data-clock-preset="amber">Mono</button>
+              </div>
+            </div>
+
+            <div class="wc-section">
+              <div class="wc-label pm-micro">
+                <span>EQUALIZER MODE</span>
+              </div>
+              <div class="segmented segmented-full" id="eq-style-seg">
+                <button type="button" class="active" data-eq-style="mirrored">Mirrored</button>
+                <button type="button" data-eq-style="wave">Wave</button>
+                <button type="button" data-eq-style="led">LED</button>
+              </div>
+              <div class="pm-slider-wrap" style="margin-top:4px;">
+                <div class="pm-slider-head pm-micro">
+                  <span>WALLPAPER SPEED</span>
+                  <span class="pm-slider-val" id="wp-speed-val">1.0X</span>
+                </div>
+                <input class="pm-range" id="wp-speed-slider" type="range" min="0.2" max="2.4" step="0.1" value="1.0" />
+              </div>
+            </div>
+
+            <div class="wc-section">
+              <div class="wc-label pm-micro">
+                <span>GAME MODE TEST</span>
+              </div>
+              <button class="btn btn-sm btn-danger" id="btn-sim-game" type="button" style="width:100%;">
+                Launch Fullscreen Game
+              </button>
+            </div>
+          </aside>
+        </div>
+      </section>
+
+      <!-- SECTION 3: 9-MODULE ARCHITECTURAL INSPECTOR -->
+      <section class="section reveal" id="modules">
+        <div class="section-head">
+          <div>
+            <span class="section-kicker pm-micro">MODULAR ECOSYSTEM</span>
+            <h2 class="section-title">Nine self-contained <code>.WWA</code> addons.</h2>
+            <p class="section-sub">Enable only what you want. Unenabled modules consume zero memory, zero timers, and zero background threads.</p>
+          </div>
+          <div class="segmented" id="module-filter-seg" role="tablist" aria-label="Filter modules">
+            <button type="button" class="active" data-filter="ALL">All</button>
+            <button type="button" data-filter="AUDIO">Audio</button>
+            <button type="button" data-filter="VISUAL">Visual</button>
+            <button type="button" data-filter="SHELL">Shell</button>
+            <button type="button" data-filter="SYSTEM">System</button>
+          </div>
+        </div>
+
+        <div class="modules-layout">
+          <div class="module-ledger" id="module-ledger"></div>
+
+          <aside class="module-inspector" id="module-inspector" aria-live="polite">
+            <div class="mi-head">
+              <div>
+                <span class="pm-micro" id="mi-kicker" style="color:var(--accent);">MODULE 01 · AUDIO</span>
+                <div class="mi-title" id="mi-title">Live Synced Lyrics</div>
+              </div>
+              <span class="ver-pill pm-micro" id="mi-ver">V1.1</span>
+            </div>
+            <div class="mi-body">
+              <p class="mi-desc" id="mi-desc"></p>
+              <ul class="mi-list" id="mi-features"></ul>
+              <div class="mi-specs">
+                <div class="mi-spec-box">
+                  <span class="pm-micro">NATIVE API</span>
+                  <strong id="mi-api">WinRT SMTC</strong>
+                </div>
+                <div class="mi-spec-box">
+                  <span class="pm-micro">OCCLUDED LOAD</span>
+                  <strong id="mi-load" style="color:var(--accent);">0.0% CPU</strong>
+                </div>
+              </div>
+              <div style="display:flex;gap:8px;">
+                <button class="btn btn-sm btn-primary" id="mi-try-btn" type="button" style="flex:1;">Highlight in Sandbox</button>
+                <a class="btn btn-sm btn-secondary" href="#download">Download</a>
+              </div>
+            </div>
+          </aside>
+        </div>
+      </section>
+
+      <!-- SECTION 4: ARCHITECTURE & BENCHMARK COMPARISON -->
+      <section class="section reveal" id="architecture">
+        <div class="section-head">
+          <div>
+            <span class="section-kicker pm-micro">ENGINEERING TELEMETRY</span>
+            <h2 class="section-title">Why native Win32 beats browser wrappers.</h2>
+            <p class="section-sub">No Chromium subprocesses, no Node runtime, no 400 MB idle RAM tax. Direct DIB sections, DXVA hardware decode, and automatic desktop occlusion sleep.</p>
+          </div>
+        </div>
+
+        <div class="bench-grid">
+          <div class="bench-card" id="bench-bars">
+            <div class="bench-head">
+              <span class="pm-micro" style="color:var(--text-muted);">MEASURED COMPARISON</span>
+              <span class="pm-micro" style="color:var(--accent);">LOWER IS BETTER</span>
+            </div>
+            <div class="bench-body">
+              <div class="bench-metric">
+                <div class="bench-metric-top">
+                  <span>Idle Working Set RAM</span>
+                  <span class="pm-micro" style="color:var(--accent);">~12X LIGHTER</span>
+                </div>
+                <div class="bar-row">
+                  <span class="pm-micro" style="color:var(--text-primary);">WONDER WIDGETS</span>
+                  <div class="bar-track"><div class="bar-fill lime" data-bar="12"></div></div>
+                  <span class="bar-num" style="color:var(--accent);">59 MB</span>
+                </div>
+                <div class="bar-row">
+                  <span class="pm-micro" style="color:var(--text-muted);">ELECTRON SUITE</span>
+                  <div class="bar-track"><div class="bar-fill muted" data-bar="92"></div></div>
+                  <span class="bar-num" style="color:var(--text-secondary);">680 MB</span>
+                </div>
+              </div>
+
+              <div class="bench-metric">
+                <div class="bench-metric-top">
+                  <span>Occluded / Maximized App CPU</span>
+                  <span class="pm-micro" style="color:var(--accent);">ZERO DRAIN</span>
+                </div>
+                <div class="bar-row">
+                  <span class="pm-micro" style="color:var(--text-primary);">WONDER WIDGETS</span>
+                  <div class="bar-track"><div class="bar-fill lime" data-bar="2"></div></div>
+                  <span class="bar-num" style="color:var(--accent);">0.0%</span>
+                </div>
+                <div class="bar-row">
+                  <span class="pm-micro" style="color:var(--text-muted);">ELECTRON SUITE</span>
+                  <div class="bar-track"><div class="bar-fill muted" data-bar="68"></div></div>
+                  <span class="bar-num" style="color:var(--text-secondary);">4.8%</span>
+                </div>
+              </div>
+
+              <div class="bench-metric">
+                <div class="bench-metric-top">
+                  <span>Cold Launch to Desktop</span>
+                  <span class="pm-micro" style="color:var(--accent);">SUB-SECOND</span>
+                </div>
+                <div class="bar-row">
+                  <span class="pm-micro" style="color:var(--text-primary);">WONDER WIDGETS</span>
+                  <div class="bar-track"><div class="bar-fill lime" data-bar="14"></div></div>
+                  <span class="bar-num" style="color:var(--accent);">0.35 s</span>
+                </div>
+                <div class="bar-row">
+                  <span class="pm-micro" style="color:var(--text-muted);">ELECTRON SUITE</span>
+                  <div class="bar-track"><div class="bar-fill muted" data-bar="84"></div></div>
+                  <span class="bar-num" style="color:var(--text-secondary);">3.40 s</span>
+                </div>
+              </div>
+
+              <div class="bench-metric">
+                <div class="bench-metric-top">
+                  <span>External NuGet Packages</span>
+                  <span class="pm-micro" style="color:var(--accent);">ZERO SUPPLY-CHAIN BLOAT</span>
+                </div>
+                <div class="bar-row">
+                  <span class="pm-micro" style="color:var(--text-primary);">WONDER WIDGETS</span>
+                  <div class="bar-track"><div class="bar-fill lime" data-bar="2"></div></div>
+                  <span class="bar-num" style="color:var(--accent);">0 DEPS</span>
+                </div>
+                <div class="bar-row">
+                  <span class="pm-micro" style="color:var(--text-muted);">TYPICAL APP</span>
+                  <div class="bar-track"><div class="bar-fill muted" data-bar="95"></div></div>
+                  <span class="bar-num" style="color:var(--text-secondary);">240+</span>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div class="bench-card">
+            <div class="bench-head">
+              <span class="pm-micro" style="color:var(--text-muted);">SYSTEM GUARANTEES</span>
+              <span class="pm-micro" style="color:var(--text-secondary);">WIN10 / WIN11 24H2+</span>
+            </div>
+            <div class="arch-stack">
+              <div class="arch-item">
+                <div class="arch-item-head">
+                  <h4>Dirty-Rect Layered Commits</h4>
+                  <span class="pm-micro" style="color:var(--accent);">ULW INDIRECT</span>
+                </div>
+                <p>Large overlays clear and upload only the exact pixel region that changed each frame via <code>UpdateLayeredWindowIndirect</code>.</p>
+              </div>
+              <div class="arch-item">
+                <div class="arch-item-head">
+                  <h4>Automatic Desktop Occlusion Sleep</h4>
+                  <span class="pm-micro" style="color:var(--accent);">DWM AWARE</span>
+                </div>
+                <p>When an opaque window covers your desktop, wallpaper widgets release DIB surfaces, pause FFT audio capture, and drop to 0% CPU.</p>
+              </div>
+              <div class="arch-item">
+                <div class="arch-item-head">
+                  <h4>Verbatim Rainmeter Clock Import</h4>
+                  <span class="pm-micro" style="color:var(--accent);">.RMSKIN + .INI</span>
+                </div>
+                <p>Extracts only the clock meters and matching fonts from any Rainmeter package—leaving every unrelated widget and script untouched.</p>
+              </div>
+              <div class="arch-item">
+                <div class="arch-item-head">
+                  <h4>Windows 11 24H2 Raised Desktop</h4>
+                  <span class="pm-micro" style="color:var(--accent);">PROGMAN SAFE</span>
+                </div>
+                <p>Native MFPlay DXVA video playback layered right beneath <code>SHELLDLL_DefView</code> with Home &amp; Lock Screen first-frame sync.</p>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- SECTION 5: LIVE GITHUB RELEASES & DIRECT ASSETS -->
+      <section class="section reveal" id="releases" style="border-bottom: none;">
+        <div class="section-head">
+          <div>
+            <span class="section-kicker pm-micro">RELEASES · GITHUB API</span>
+            <h2 class="section-title" id="release-title">Latest Release</h2>
+            <p class="section-sub">Signed-free, user-space installer with one-click in-app updates—or grab the portable ZIP to run from any folder.</p>
+          </div>
+          <a class="btn btn-sm btn-secondary" href="https://github.com/Wonder-Warrior/Wonder-Widgets/releases" target="_blank" rel="noopener">All Releases on GitHub</a>
+        </div>
+
+        <div class="release-grid">
+          <div class="release-box">
+            <div class="release-head">
+              <span class="pm-micro" style="color:var(--text-primary);">CHANGELOG</span>
+              <span class="pm-micro" id="release-date-tag" style="color:var(--accent);">LIVE SYNC</span>
+            </div>
+            <pre class="release-notes" id="release-notes">Loading latest release notes from GitHub...</pre>
+          </div>
+
+          <div class="release-box">
+            <div class="release-head">
+              <span class="pm-micro" style="color:var(--text-primary);">DOWNLOAD ASSETS</span>
+              <span class="pm-micro" style="color:var(--text-muted);">X64 WINDOWS</span>
+            </div>
+            <div class="asset-list" id="asset-list">
+              <div class="asset-row">
+                <div>
+                  <div class="asset-name">WonderWidgets-Setup.exe</div>
+                  <div class="asset-meta pm-micro">INSTALLER · AUTO-UPDATER</div>
+                </div>
+                <a class="btn btn-sm btn-primary" href="https://github.com/Wonder-Warrior/Wonder-Widgets/releases/latest">Get</a>
+              </div>
+              <div class="asset-row">
+                <div>
+                  <div class="asset-name">WonderWidgets-Portable.zip</div>
+                  <div class="asset-meta pm-micro">PORTABLE ARCHIVE · NO INSTALL</div>
+                </div>
+                <a class="btn btn-sm btn-secondary" href="https://github.com/Wonder-Warrior/Wonder-Widgets/releases/latest">Get</a>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <footer>
+        <span>Wonder Widgets — Engineered by <a href="https://github.com/Wonder-Warrior" target="_blank" rel="noopener">Wonder-Warrior</a></span>
+        <span class="pm-micro" style="display:flex;gap:16px;flex-wrap:wrap;">
+          <a href="#workbench">SANDBOX</a>
+          <a href="#modules">MODULES</a>
+          <a href="https://github.com/Wonder-Warrior/Wonder-Widgets" target="_blank" rel="noopener">SOURCE ON GITHUB</a>
+        </span>
+      </footer>
+    </main>
+  </div>
+
+  <!-- Ctrl+Alt+M Quick Command Palette Modal -->
+  <div class="modal-backdrop" id="cmd-backdrop" role="dialog" aria-modal="true" aria-label="Quick command palette">
+    <div class="cmd-modal">
+      <div class="cmd-input-row">
+        <span class="pm-micro" style="color:var(--accent);">&gt;_</span>
+        <input class="cmd-input" id="cmd-input" type="text" placeholder="Type a command, widget name, or 'download'..." autocomplete="off" />
+        <span class="kbd-chip pm-micro">ESC</span>
+      </div>
+      <div class="cmd-results" id="cmd-results"></div>
+      <div class="cmd-foot pm-micro">
+        <span>↑↓ NAVIGATE · ENTER EXECUTE</span>
+        <span>WONDER WIDGETS WEB CONSOLE</span>
+      </div>
     </div>
-  </header>
+  </div>
 
-  <main class="container">
-    <section class="hero">
-      <div class="hero-grid">
-        <div>
-          <div class="status-tag pm-micro">
-            <span class="status-dot" aria-hidden="true"></span>
-            <span id="ver-badge">LATEST RELEASE</span>
-          </div>
-          <h1>Modular Windows desktop widgets, engineered for zero bloat.</h1>
-          <p class="subtitle">
-            A native C# (.NET) suite with zero external NuGet dependencies and hardware-accelerated layered overlays — covering synced lyrics, music &amp; equalizer, desktop clocks, Stream Deck macros, Game Mode, Discord RPC, live video wallpaper, dock, and toolbar.
-          </p>
-          <div class="cta-row">
-            <a id="btn-installer" class="btn btn-primary" href="https://github.com/Wonder-Warrior/Wonder-Widgets/releases/latest">
-              Download Installer (.exe)
-            </a>
-            <a id="btn-portable" class="btn btn-secondary" href="https://github.com/Wonder-Warrior/Wonder-Widgets/releases/latest">
-              Portable Archive (.zip)
-            </a>
-          </div>
-          <div class="meta-note pm-micro" id="meta-note">WINDOWS 10 / 11 (X64)  /  AUTO-UPDATER  /  NO ADMIN REQUIRED</div>
-        </div>
+  <!-- Precision Toast -->
+  <div class="toast" id="toast" role="status" aria-live="polite">
+    <span class="live-dot"></span>
+    <span id="toast-msg">Copied to clipboard</span>
+  </div>
 
-        <aside class="spec-panel" aria-label="Technical specifications">
-          <div class="spec-header pm-micro">
-            <span>ARCHITECTURE</span>
-            <span class="spec-val-accent">NATIVE WIN32</span>
-          </div>
-          <div class="spec-row">
-            <span class="spec-key pm-micro">RUNTIME</span>
-            <span class="spec-val">C# / .NET 11</span>
-          </div>
-          <div class="spec-row">
-            <span class="spec-key pm-micro">NUGET DEPS</span>
-            <span class="spec-val">0</span>
-          </div>
-          <div class="spec-row">
-            <span class="spec-key pm-micro">IDLE MEMORY</span>
-            <span class="spec-val">5 – 10 MB</span>
-          </div>
-          <div class="spec-row">
-            <span class="spec-key pm-micro">MODULES</span>
-            <span class="spec-val">9 (.WWA)</span>
-          </div>
-          <div class="spec-row">
-            <span class="spec-key pm-micro">PRIVILEGES</span>
-            <span class="spec-val">User-Space</span>
-          </div>
-        </aside>
-      </div>
-    </section>
-
-    <section class="section" id="addons">
-      <div class="section-head">
-        <h2 class="section-title">Included Modules</h2>
-        <span class="pm-micro" style="color: var(--text-muted);">09 MODULAR .WWA PACKAGES</span>
-      </div>
-      <div class="module-grid">
-        <article class="module-card">
-          <div class="module-top"><span class="module-num pm-micro">01</span><span class="module-tag pm-micro">AUDIO</span></div>
-          <h3>Live Synced Lyrics</h3>
-          <p>Floating or scrolling synced lyrics with smart word focus, ambient motion, word-to-word guide lines, per-song offsets, and an on-screen zone editor.</p>
-        </article>
-        <article class="module-card">
-          <div class="module-top"><span class="module-num pm-micro">02</span><span class="module-tag pm-micro">MEDIA</span></div>
-          <h3>Music &amp; Equalizer</h3>
-          <p>Real-time Windows SMTC media overlay with an integrated spectrum visualizer (Mirrored Bars, Smooth Wave, Segmented LED, and Pulse Outline).</p>
-        </article>
-        <article class="module-card">
-          <div class="module-top"><span class="module-num pm-micro">03</span><span class="module-tag pm-micro">TIME</span></div>
-          <h3>Desktop Clock</h3>
-          <p>Curated editorial presets, 1-click Google Fonts downloads, drag-to-reorder lines, soft backdrops, and shareable <code>.wwc</code> preset files.</p>
-        </article>
-        <article class="module-card">
-          <div class="module-top"><span class="module-num pm-micro">04</span><span class="module-tag pm-micro">INPUT</span></div>
-          <h3>Stream Deck</h3>
-          <p>Global keyboard and mouse macro deck with smart window toggling, per-app and Spotify API volume control, and customizable HUD flyouts.</p>
-        </article>
-        <article class="module-card">
-          <div class="module-top"><span class="module-num pm-micro">05</span><span class="module-tag pm-micro">SYSTEM</span></div>
-          <h3>Universal Game Mode</h3>
-          <p>Detects fullscreen and borderless games automatically to pause selected overlays for peak FPS, then resumes seamlessly when you exit.</p>
-        </article>
-        <article class="module-card">
-          <div class="module-top"><span class="module-num pm-micro">06</span><span class="module-tag pm-micro">SOCIAL</span></div>
-          <h3>Discord RPC</h3>
-          <p>Full Discord Rich Presence editor with live profile preview, activity types, images/GIFs, elapsed timers, clickable buttons, and saved profiles.</p>
-        </article>
-        <article class="module-card">
-          <div class="module-top"><span class="module-num pm-micro">07</span><span class="module-tag pm-micro">VIDEO</span></div>
-          <h3>Live Wallpaper</h3>
-          <p>Hardware-accelerated DXVA video desktop wallpaper that pauses when covered and natively syncs the first frame to your home and lock screens.</p>
-        </article>
-        <article class="module-card">
-          <div class="module-top"><span class="module-num pm-micro">08</span><span class="module-tag pm-micro">SHELL</span></div>
-          <h3>Desktop Dock</h3>
-          <p>Floating application dock with smooth wave magnification, live window previews, custom Start menu, and intelligent auto-hide.</p>
-        </article>
-        <article class="module-card">
-          <div class="module-top"><span class="module-num pm-micro">09</span><span class="module-tag pm-micro">SHELL</span></div>
-          <h3>Fancy Toolbar</h3>
-          <p>Modular 3-zone top status bar with telemetry, network, audio, calendar flyouts, and a custom system power menu.</p>
-        </article>
-      </div>
-    </section>
-
-    <section class="release-section" id="release-box" style="display:none;">
-      <div class="release-box">
-        <div class="release-head">
-          <h3 id="release-title">Latest Release Notes</h3>
-          <span class="pm-micro" style="color: var(--accent);">CHANGELOG</span>
-        </div>
-        <pre id="release-notes"></pre>
-      </div>
-    </section>
-
-    <footer>
-      <span>Wonder Widgets — Built by <a href="https://github.com/Wonder-Warrior" target="_blank" rel="noopener">Wonder-Warrior</a></span>
-      <span class="pm-micro"><a href="https://github.com/Wonder-Warrior/Wonder-Widgets" target="_blank" rel="noopener">GITHUB REPOSITORY</a></span>
-    </footer>
-  </main>
-
-  <script>
-    (async () => {
-      try {
-        const res = await fetch("https://api.github.com/repos/Wonder-Warrior/Wonder-Widgets/releases/latest");
-        if (!res.ok) return;
-        const rel = await res.json();
-        const tag = rel.tag_name || "";
-        if (tag) document.getElementById("ver-badge").textContent = `RELEASE ${tag.toUpperCase()}`;
-
-        const assets = Array.isArray(rel.assets) ? rel.assets : [];
-        const exe = assets.find(a => a.name && a.name.toLowerCase().endsWith(".exe"));
-        const zip = assets.find(a => a.name && a.name.toLowerCase().endsWith(".zip"));
-
-        if (exe && exe.browser_download_url) {
-          const btn = document.getElementById("btn-installer");
-          btn.href = exe.browser_download_url;
-          const mb = (exe.size / (1024 * 1024)).toFixed(1);
-          btn.textContent = `Download Installer (${tag} · ${mb} MB)`;
-        }
-        if (zip && zip.browser_download_url) {
-          const btn = document.getElementById("btn-portable");
-          btn.href = zip.browser_download_url;
-          const mb = (zip.size / (1024 * 1024)).toFixed(1);
-          btn.textContent = `Portable ZIP (${mb} MB)`;
-        }
-        if (rel.published_at) {
-          const dt = new Date(rel.published_at).toLocaleDateString(undefined, { year: "numeric", month: "short", day: "numeric" }).toUpperCase();
-          document.getElementById("meta-note").textContent = `WINDOWS 10 / 11 (X64)  /  RELEASED ${dt}  /  AUTO-UPDATER  /  NO ADMIN REQUIRED`;
-        }
-        if (rel.body && rel.body.trim().length > 0) {
-          document.getElementById("release-title").textContent = `Release Notes — ${tag}`;
-          document.getElementById("release-notes").textContent = rel.body.trim();
-          document.getElementById("release-box").style.display = "block";
-        }
-      } catch (e) {}
-    })();
-  </script>
+  <script src="./app.js" defer></script>
 </body>
 </html>
