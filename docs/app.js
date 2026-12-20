@@ -31,7 +31,7 @@
       dock: true,
       toolbar: true
     },
-    clockPreset: "summit",
+    clockPreset: "lock",
     eqStyle: "mirrored",
     wpSpeed: 1.0,
     gameModeSim: false,
@@ -91,8 +91,8 @@
         const dx = nx - mx;
         const dy = ny - my;
         const dist2 = dx * dx + dy * dy;
-        if (dist2 < 0.08) {
-          v += Math.exp(-dist2 * 28) * 0.42;
+        if (dist2 < 0.14) {
+          v += Math.exp(-dist2 * 18) * 0.65;
         }
       }
       return v;
@@ -118,10 +118,12 @@
       }
 
       const levels = opts.levels;
-      ctx.lineWidth = opts.lineWidth || 1;
       for (let l = 0; l < levels.length; l++) {
         const iso = levels[l];
-        const isAccent = opts.accentIndex === l;
+        const isAccent = Array.isArray(opts.accentIndices)
+          ? opts.accentIndices.includes(l)
+          : opts.accentIndex === l;
+        ctx.lineWidth = isAccent ? (opts.accentLineWidth || opts.lineWidth || 1.5) : (opts.lineWidth || 1);
         ctx.strokeStyle = isAccent ? opts.accentStroke : opts.stroke;
         ctx.beginPath();
 
@@ -184,13 +186,14 @@
   const bgTopoCanvas = document.getElementById("topo-bg");
   const bgTopo = bgTopoCanvas
     ? createTopoRenderer(bgTopoCanvas, {
-        cols: 36,
-        rows: 22,
-        levels: [-0.55, -0.25, 0.05, 0.35, 0.62],
-        stroke: "rgba(240, 245, 235, 0.045)",
-        accentStroke: "rgba(180, 240, 48, 0.085)",
-        accentIndex: 3,
-        lineWidth: 1,
+        cols: 40,
+        rows: 24,
+        levels: [-0.62, -0.40, -0.18, 0.04, 0.26, 0.48, 0.68],
+        stroke: "rgba(240, 245, 235, 0.14)",
+        accentStroke: "rgba(180, 240, 48, 0.34)",
+        accentIndices: [2, 5],
+        lineWidth: 1.35,
+        accentLineWidth: 1.85,
         mouseReactive: true
       })
     : null;
@@ -201,10 +204,11 @@
         cols: 40,
         rows: 24,
         levels: [-0.65, -0.40, -0.15, 0.10, 0.35, 0.58],
-        stroke: "rgba(240, 245, 235, 0.11)",
-        accentStroke: "rgba(180, 240, 48, 0.18)",
+        stroke: "rgba(240, 245, 235, 0.18)",
+        accentStroke: "rgba(180, 240, 48, 0.34)",
         accentIndex: 4,
-        lineWidth: 1.15,
+        lineWidth: 1.3,
+        accentLineWidth: 1.7,
         mouseReactive: false
       })
     : null;
@@ -579,20 +583,7 @@
     if (simTbClock) simTbClock.textContent = `${String(h24).padStart(2, "0")}:${mm}`;
     if (!clockTarget) return;
 
-    if (state.clockPreset === "summit") {
-      const tod = h24 < 5 ? "NIGHT" : h24 < 12 ? "MORNING" : h24 < 17 ? "AFTERNOON" : h24 < 21 ? "EVENING" : "NIGHT";
-      if (clockModeBadge) clockModeBadge.textContent = "RAINMETER .RMSKIN";
-      clockTarget.innerHTML = `
-        <div class="clock-summit">
-          <div class="clock-summit-rule"></div>
-          <div class="clock-summit-sub">GOOD</div>
-          <div class="clock-summit-sub">${tod}</div>
-          <div class="clock-summit-day">${dayShort}</div>
-          <div class="clock-summit-sub">${String(h12).padStart(2, "0")}:${mm} ${ampm}</div>
-          <div class="clock-summit-rule"></div>
-        </div>
-      `;
-    } else if (state.clockPreset === "lock") {
+    if (state.clockPreset === "lock") {
       if (clockModeBadge) clockModeBadge.textContent = "NATIVE PRESET";
       clockTarget.innerHTML = `
         <div class="clock-lock-time">${h12}:${mm}</div>
@@ -1453,8 +1444,8 @@
     { label: "Download Setup Installer (.exe)", tag: "INSTALL", run: () => { window.location.href = state.installerUrl; } },
     { label: "Download Portable Archive (.zip)", tag: "PORTABLE", run: () => { window.location.href = state.portableUrl; } },
     { label: "Copy PowerShell Install Command", tag: "CLI", run: () => { state.dlMode = "cli"; syncDownloadConsole(); document.getElementById("btn-copy-cli")?.click(); } },
-    { label: "Clock: Preview Rainmeter Summit Skin", tag: "SANDBOX", run: () => { document.querySelector('[data-clock-preset="summit"]')?.click(); document.getElementById("workbench")?.scrollIntoView({ behavior: "smooth" }); } },
     { label: "Clock: Preview Windows Lockscreen", tag: "SANDBOX", run: () => { document.querySelector('[data-clock-preset="lock"]')?.click(); document.getElementById("workbench")?.scrollIntoView({ behavior: "smooth" }); } },
+    { label: "Clock: Preview Mond Editorial", tag: "SANDBOX", run: () => { document.querySelector('[data-clock-preset="mond"]')?.click(); document.getElementById("workbench")?.scrollIntoView({ behavior: "smooth" }); } },
     { label: "Toggle Live Web Audio FFT Equalizer", tag: "AUDIO", run: () => toggleWebAudioSynth() },
     { label: "Simulate Fullscreen Game Mode", tag: "SYSTEM", run: () => { document.getElementById("workbench")?.scrollIntoView({ behavior: "smooth" }); setGameModeSim(!state.gameModeSim); } },
     { label: "Reset Sandbox Widget Positions", tag: "SANDBOX", run: () => resetSandboxLayout() },
