@@ -1,4 +1,5 @@
 using System.Drawing;
+using System.Runtime.InteropServices;
 using System.Text.Json;
 using System.Windows.Forms;
 using WonderWidgets.SDK;
@@ -31,6 +32,7 @@ public sealed class WonderToolbarAddon : IWidgetAddon
     private WonderToolbarConfig _cfg = ToolbarPresets.All["Wonder Emerald"]();
     private ToolbarSystemMonitor? _monitor;
     private readonly List<ToolbarOverlayForm> _overlays = [];
+    private bool _taskbarHiddenByUs;
 
     public void Initialize(IWidgetHost host)
     {
@@ -43,6 +45,7 @@ public sealed class WonderToolbarAddon : IWidgetAddon
     {
         if (IsRunning) return;
         _monitor = new ToolbarSystemMonitor();
+        SetWindowsTaskbarHidden(_cfg.HideWindowsTaskbar);
         SpawnMonitorBars();
     }
 
@@ -71,6 +74,7 @@ public sealed class WonderToolbarAddon : IWidgetAddon
 
     public void Stop()
     {
+        SetWindowsTaskbarHidden(false);
         ToolbarNativeControls.RestoreNightWarmth();
         ToolbarNativeControls.ClearTransientCaches();
         CloseOverlaysOnly();
@@ -100,6 +104,7 @@ public sealed class WonderToolbarAddon : IWidgetAddon
     {
         SaveConfig();
         if (!IsRunning) return;
+        SetWindowsTaskbarHidden(_cfg.HideWindowsTaskbar);
         if (respawnMonitors || _overlays.Count != (_cfg.ShowOnAllMonitors ? Screen.AllScreens.Length : 1))
             SpawnMonitorBars();
         else
@@ -179,7 +184,9 @@ public sealed class WonderToolbarAddon : IWidgetAddon
                 new SliderItem("Reveal Delay", 0, 500, _cfg.DelayToShowMs, " ms", 0,
                     v => _cfg.DelayToShowMs = (int)v, _ => SaveAndApply(), Span: SettingSpan.Half),
                 new SliderItem("Hide Delay", 150, 2500, _cfg.DelayToHideMs, " ms", 0,
-                    v => _cfg.DelayToHideMs = (int)v, _ => SaveAndApply(), Span: SettingSpan.Half)
+                    v => _cfg.DelayToHideMs = (int)v, _ => SaveAndApply(), Span: SettingSpan.Half),
+                new ToggleItem("Remove Windows Taskbar", _cfg.HideWindowsTaskbar,
+                    v => { _cfg.HideWindowsTaskbar = v; SaveAndApply(); }, Span: SettingSpan.Full)
             ],
 
             DataSource =
@@ -331,4 +338,26 @@ public sealed class WonderToolbarAddon : IWidgetAddon
         try { File.WriteAllText(_cfgPath, JsonSerializer.Serialize(_cfg, new JsonSerializerOptions { WriteIndented = true })); }
         catch { }
     }
+
+    private void SetWindowsTaskbarHidden(bool hide)
+    {
+        if (hide == _taskbarHiddenByUs) return;
+        try
+        {
+            int cmd = hide ? 0 /* SW_HIDE */ : 5 /* SW_SHOW */;
+            IntPtr primary = FindWindow("Shell_TrayWnd", null);
+            if (primary != IntPtr.Zero) ShowWindow(primary, cmd);
+
+            IntPtr secondary = IntPtr.Zero;
+            while ((secondary = FindWindowEx(IntPtr.Zero, secondary, "Shell_SecondaryTrayWnd", null)) != IntPtr.Zero)
+                ShowWindow(secondary, cmd);
+
+            _taskbarHiddenByUs = hide;
+        }
+        catch { }
+    }
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern IntPtr FindWindow(string? cls, string? title);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern IntPtr FindWindowEx(IntPtr parent, IntPtr after, string? cls, string? title);
+    [DllImport("user32.dll")] private static extern bool ShowWindow(IntPtr hWnd, int cmd);
 }

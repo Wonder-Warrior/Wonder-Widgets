@@ -200,7 +200,7 @@ public sealed class WonderDockAddon : IWidgetAddon
                     v => _cfg.DelayToShowMs = (int)v, _ => SaveAndApply(), Span: SettingSpan.Half),
                 new SliderItem("Hide Delay", 150, 2500, _cfg.DelayToHideMs, " ms", 0,
                     v => _cfg.DelayToHideMs = (int)v, _ => SaveAndApply(), Span: SettingSpan.Half),
-                new ToggleItem("Hide Native Windows Taskbar", _cfg.HideWindowsTaskbar,
+                new ToggleItem("Remove Windows Taskbar", _cfg.HideWindowsTaskbar,
                     v => { _cfg.HideWindowsTaskbar = v; SaveAndApply(); }, Span: SettingSpan.Half),
                 new ToggleItem("Show Running Apps", _cfg.ShowRunningApps,
                     v => { _cfg.ShowRunningApps = v; SaveAndApply(); }, Span: SettingSpan.Half)

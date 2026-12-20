@@ -902,9 +902,9 @@ internal sealed unsafe class ToolbarOverlayForm : Form
                     {
                         Id = "tray",
                         TooltipTitle = "System Tray",
-                        TooltipSub = "Click to toggle hidden tray icons",
+                        TooltipSub = "Click to view background tray apps",
                         Width = 24f,
-                        OnLeftClick = OpenSystemTray,
+                        OnLeftClick = () => ToggleFlyout(ToolbarFlyoutKind.SystemTray, "tray"),
                         Draw = (gfx, r, _) => DrawTrayGlyph(gfx, MathF.Round(r.X + r.Width * 0.5f), MathF.Round(r.Y + r.Height * 0.5f), _cfg.Position == "Top", text)
                     });
                     break;
@@ -1402,7 +1402,6 @@ internal sealed unsafe class ToolbarOverlayForm : Form
             new("", IsSeparator: true),
             new("System Telemetry", "TbNetwork", null, () => ToggleFlyout(ToolbarFlyoutKind.Performance, "cpu")),
             new("Quick Settings", "IoWifiSharp", null, () => ToggleFlyout(ToolbarFlyoutKind.QuickSettings, "quick-settings")),
-            new("System Tray", "IoChevronDown", "Win+B", OpenSystemTray),
             new("", IsSeparator: true),
             new("Power Menu", "IoPowerOutline", null, OpenPowerModal, IsDanger: true)
         };
@@ -1415,20 +1414,6 @@ internal sealed unsafe class ToolbarOverlayForm : Form
             WakeAnimator();
         };
         menu.Show();
-    }
-
-    private static void OpenSystemTray()
-    {
-        // Focus Windows notification area (Win+B) and toggle the hidden tray icons overflow
-        keybd_event(0x5B, 0, 0, UIntPtr.Zero);
-        keybd_event(0x42, 0, 0, UIntPtr.Zero);
-        keybd_event(0x42, 0, 0x0002, UIntPtr.Zero);
-        keybd_event(0x5B, 0, 0x0002, UIntPtr.Zero);
-        Task.Delay(70).ContinueWith(_ =>
-        {
-            keybd_event(0x20, 0, 0, UIntPtr.Zero);
-            keybd_event(0x20, 0, 0x0002, UIntPtr.Zero);
-        });
     }
 
     private static void OpenTaskView()

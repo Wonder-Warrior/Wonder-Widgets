@@ -20,7 +20,8 @@ internal enum ToolbarFlyoutKind
     QuickSettings,
     Calendar,
     Keyboard,
-    Notifications
+    Notifications,
+    SystemTray
 }
 
 /// <summary>
@@ -32,7 +33,7 @@ internal sealed unsafe class ToolbarFlyoutForm : Form
 {
     private enum BtnSkin { Transparent, Default, Solid }
 
-    private sealed class HitBox { public string Id = ""; public RectangleF Bounds; public Action? OnClick; }
+    private sealed class HitBox { public string Id = ""; public RectangleF Bounds; public Action? OnClick; public Action? OnRightClick; }
     private sealed class SliderHit { public string Id = ""; public RectangleF Track; public Action<int> OnSetPct = _ => { }; }
 
     private readonly struct Palette
@@ -249,6 +250,7 @@ internal sealed unsafe class ToolbarFlyoutForm : Form
             ToolbarFlyoutKind.Calendar      => (300, 326),
             ToolbarFlyoutKind.Keyboard      => (300, 232),
             ToolbarFlyoutKind.Notifications => (350, 424),
+            ToolbarFlyoutKind.SystemTray    => (300, 344),
             _                               => (300, 320)
         };
         float d = Dpi;
@@ -355,6 +357,17 @@ internal sealed unsafe class ToolbarFlyoutForm : Form
                         UnreadToastCount = filtered.Count;
                         _toastsLoaded = true;
                         _onStateChanged();
+                        RenderAndCommit();
+                    });
+                }
+                else if (kind == ToolbarFlyoutKind.SystemTray)
+                {
+                    var apps = ToolbarTrayReader.EnumerateTrayApps();
+                    PostUi(() =>
+                    {
+                        DisposeTrayApps();
+                        _trayApps = apps;
+                        _trayLoaded = true;
                         RenderAndCommit();
                     });
                 }
@@ -546,9 +559,11 @@ internal sealed unsafe class ToolbarFlyoutForm : Form
             return;
         }
         if (!string.IsNullOrEmpty(_pressedId)) { _pressedId = ""; RenderAndCommit(); }
-        if (e.Button != MouseButtons.Left) return;
         var pt = ToLogical(e.Location);
-        _hits.FirstOrDefault(h => h.Bounds.Contains(pt))?.OnClick?.Invoke();
+        if (e.Button == MouseButtons.Left)
+            _hits.FirstOrDefault(h => h.Bounds.Contains(pt))?.OnClick?.Invoke();
+        else if (e.Button == MouseButtons.Right)
+            _hits.FirstOrDefault(h => h.Bounds.Contains(pt))?.OnRightClick?.Invoke();
     }
 
     protected override void OnMouseWheel(MouseEventArgs e)
@@ -623,6 +638,7 @@ internal sealed unsafe class ToolbarFlyoutForm : Form
             case ToolbarFlyoutKind.Calendar:      DrawCalendar(g, panelR, pal, ease); break;
             case ToolbarFlyoutKind.Keyboard:      DrawKeyboard(g, panelR, pal, ease); break;
             case ToolbarFlyoutKind.Notifications: DrawNotifications(g, panelR, pal, ease); break;
+            case ToolbarFlyoutKind.SystemTray:    DrawSystemTray(g, panelR, pal, ease); break;
         }
         g.ResetTransform();
 
@@ -2266,6 +2282,123 @@ internal sealed unsafe class ToolbarFlyoutForm : Form
         }
     }
 
+    private List<TrayAppItem> _trayApps = [];
+    private bool _trayLoaded;
+
+    private void DisposeTrayApps()
+    {
+        foreach (var t in _trayApps) t.Dispose();
+        _trayApps.Clear();
+    }
+
+    private void DrawSystemTray(Graphics g, RectangleF panelR, Palette pal, float ease)
+    {
+        float x = panelR.X + 14f, y = panelR.Y + 14f, w = panelR.Width - 28f;
+
+        // Header: SYSTEM TRAY + count + Refresh button
+        using (var lb = new SolidBrush(pal.FgSec))
+            g.DrawString($"SYSTEM TRAY ({_trayApps.Count})", _sectionFont, lb, x, y + 4f);
+
+        var refR = new RectangleF(x + w - 58f, y, 58f, 22f);
+        FillRound(g, refR, 4f, _hoveredId == "tray-refresh" ? pal.Hover : pal.BgLight);
+        using (var rb = new SolidBrush(_hoveredId == "tray-refresh" ? pal.Accent : pal.FgSec))
+            g.DrawString("Refresh", _subFont, rb, refR, _centerFmt);
+        _hits.Add(new HitBox
+        {
+            Id = "tray-refresh",
+            Bounds = refR,
+            OnClick = () => { _trayLoaded = false; LoadNativeDataForCurrentKind(); RenderAndCommit(); }
+        });
+        y += 30f;
+
+        using (var div = new Pen(Color.FromArgb((int)(20 * ease), 255, 255, 255), 1f))
+            g.DrawLine(div, x, y, x + w, y);
+        y += 10f;
+
+        float listH = panelR.Bottom - y - 30f;
+        var listR = new RectangleF(x, y, w, MathF.Max(60f, listH));
+
+        if (!_trayLoaded)
+        {
+            using var mb = new SolidBrush(pal.FgSec);
+            g.DrawString("Scanning system tray apps...", _textFont, mb, listR, _centerFmt);
+        }
+        else if (_trayApps.Count == 0)
+        {
+            using var mb = new SolidBrush(pal.FgSec);
+            g.DrawString("No background tray apps detected.", _textFont, mb, listR, _centerFmt);
+        }
+        else
+        {
+            const float rowH = 38f;
+            const float gap = 4f;
+            float contentH = _trayApps.Count * (rowH + gap);
+            _maxScrollY = MathF.Max(0f, contentH - listR.Height);
+            _scrollY = Math.Clamp(_scrollY, 0f, _maxScrollY);
+
+            var oldClip = g.Clip;
+            g.SetClip(listR);
+
+            float ry = listR.Y - _scrollY;
+            for (int i = 0; i < _trayApps.Count; i++)
+            {
+                var app = _trayApps[i];
+                var rr = new RectangleF(listR.X, ry, listR.Width, rowH);
+                if (rr.Bottom >= listR.Y && rr.Top <= listR.Bottom)
+                {
+                    string hid = $"tray-app-{i}";
+                    bool hov = _hoveredId == hid;
+                    FillRound(g, rr, 6f, hov ? pal.Hover : pal.BgDark);
+                    if (hov)
+                    {
+                        using var bp = WonderTheme.RoundRect(rr, 6f);
+                        using var pen = new Pen(Color.FromArgb((int)(90 * ease), pal.Accent), 1f);
+                        g.DrawPath(pen, bp);
+                    }
+
+                    // App icon (20x20)
+                    var iconR = new RectangleF(rr.X + 9f, rr.Y + (rowH - 20f) * 0.5f, 20f, 20f);
+                    if (app.Icon != null)
+                    {
+                        g.DrawImage(app.Icon, iconR);
+                    }
+                    else
+                    {
+                        FillRound(g, iconR, 4f, pal.BgLight);
+                        using var ib = new SolidBrush(pal.Accent);
+                        string ch = string.IsNullOrEmpty(app.Name) ? "•" : app.Name[..1].ToUpperInvariant();
+                        g.DrawString(ch, _subBoldFont, ib, iconR, _centerFmt);
+                    }
+
+                    // App Name + Subtitle
+                    float tx = iconR.Right + 10f;
+                    float tw = rr.Right - tx - 10f;
+                    using (var tb = new SolidBrush(hov ? pal.Accent : pal.Fg))
+                        g.DrawString(app.Name, _semiFont, tb, new RectangleF(tx, rr.Y + 4f, tw, 17f), _leftFmt);
+                    using (var sb = new SolidBrush(pal.FgSec))
+                        g.DrawString(app.Subtitle, _subFont, sb, new RectangleF(tx, rr.Y + 20f, tw, 14f), _leftFmt);
+
+                    var captured = app;
+                    _hits.Add(new HitBox
+                    {
+                        Id = hid,
+                        Bounds = RectangleF.Intersect(rr, listR),
+                        OnClick = () => { ToolbarTrayReader.ActivateItem(captured, rightClick: false); Close(); },
+                        OnRightClick = () => { ToolbarTrayReader.ActivateItem(captured, rightClick: true); Close(); }
+                    });
+                }
+                ry += rowH + gap;
+            }
+
+            g.Clip = oldClip;
+        }
+
+        // Footer hint
+        var footR = new RectangleF(x, panelR.Bottom - 24f, w, 16f);
+        using var fb = new SolidBrush(pal.FgMuted);
+        g.DrawString("Left-click: Open / Focus   ·   Right-click: Tray Menu", _subFont, fb, footR, _centerFmt);
+    }
+
     private static void TryStart(string file, string args)
     {
         try { Process.Start(new ProcessStartInfo(file, args) { UseShellExecute = true, CreateNoWindow = true }); }
@@ -2310,6 +2443,7 @@ internal sealed unsafe class ToolbarFlyoutForm : Form
             _liveRefreshTimer.Stop(); _liveRefreshTimer.Dispose();
             _titleFont.Dispose(); _sectionFont.Dispose(); _valFont.Dispose(); _semiFont.Dispose(); _textFont.Dispose(); _subFont.Dispose(); _subBoldFont.Dispose(); _avatarBigFont.Dispose();
             _centerFmt.Dispose(); _leftFmt.Dispose(); _rightFmt.Dispose();
+            DisposeTrayApps();
             DisposeSurface();
         }
         base.Dispose(disposing);

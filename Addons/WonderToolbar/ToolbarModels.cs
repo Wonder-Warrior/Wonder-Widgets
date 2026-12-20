@@ -55,6 +55,7 @@ public sealed class WonderToolbarConfig
     public int DelayToHideMs { get; set; } = 900;
     public bool ShowOnAllMonitors { get; set; } = true;
     public bool ShowTooltips { get; set; } = true;
+    public bool HideWindowsTaskbar { get; set; } = false;
     public bool PauseInGameMode { get; set; } = true;
     public string WorkspaceStyle { get; set; } = "Numbered"; // Numbered | Dotted | Named
 
