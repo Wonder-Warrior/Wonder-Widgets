@@ -72,12 +72,14 @@
 
     function resize() {
       const rect = canvas.getBoundingClientRect();
-      dpr = Math.min(window.devicePixelRatio || 1, 1.5);
+      dpr = opts.dpr || Math.min(window.devicePixelRatio || 1, 1.5);
       w = Math.max(100, Math.floor(rect.width));
       h = Math.max(100, Math.floor(rect.height));
       canvas.width = Math.floor(w * dpr);
       canvas.height = Math.floor(h * dpr);
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      ctx.lineCap = "round";
+      ctx.lineJoin = "round";
     }
     resize();
 
@@ -186,8 +188,9 @@
   const bgTopoCanvas = document.getElementById("topo-bg");
   const bgTopo = bgTopoCanvas
     ? createTopoRenderer(bgTopoCanvas, {
-        cols: 40,
-        rows: 24,
+        cols: 44,
+        rows: 26,
+        dpr: 1,
         levels: [-0.62, -0.40, -0.18, 0.04, 0.26, 0.48, 0.68],
         stroke: "rgba(240, 245, 235, 0.14)",
         accentStroke: "rgba(180, 240, 48, 0.34)",
@@ -1548,12 +1551,25 @@
   });
 
   // =========================================================================
-  // 9. UNIFIED REQUESTANIMATIONFRAME LOOP (Adaptive 30/60 FPS, Zero Idle Waste)
+  // 9. UNIFIED REQUESTANIMATIONFRAME LOOP (Full 60/120 FPS, Off-Screen Sleep)
   // =========================================================================
   let lastTs = performance.now();
   let bgTime = 0;
   let wpTime = 0;
-  let bgFrameSkip = 0;
+  let smoothMx = 0.5;
+  let smoothMy = 0.5;
+  let hasMouse = false;
+  let workbenchVisible = true;
+
+  window.addEventListener("pointermove", () => { hasMouse = true; }, { passive: true, once: true });
+
+  const wbEl = document.getElementById("workbench");
+  if (wbEl && typeof IntersectionObserver !== "undefined") {
+    new IntersectionObserver(
+      (entries) => { workbenchVisible = entries[0]?.isIntersecting ?? true; },
+      { rootMargin: "120px 0px" }
+    ).observe(wbEl);
+  }
 
   function tick(now) {
     requestAnimationFrame(tick);
@@ -1566,18 +1582,19 @@
     lastTs = now;
 
     if (!REDUCED_MOTION) {
-      bgTime += dt * 0.45;
-      // Draw background topographic field at ~30 FPS for ultra-low CPU
-      bgFrameSkip = (bgFrameSkip + 1) & 1;
-      if (bgFrameSkip === 0 && bgTopo) {
-        bgTopo.draw(
-          bgTime,
-          state.mouseX / Math.max(1, window.innerWidth),
-          state.mouseY / Math.max(1, window.innerHeight)
-        );
+      bgTime += dt * 0.48;
+      if (bgTopo) {
+        if (hasMouse) {
+          const targetMx = state.mouseX / Math.max(1, window.innerWidth);
+          const targetMy = state.mouseY / Math.max(1, window.innerHeight);
+          const ease = 1 - Math.exp(-dt * 9.5);
+          smoothMx += (targetMx - smoothMx) * ease;
+          smoothMy += (targetMy - smoothMy) * ease;
+        }
+        bgTopo.draw(bgTime, hasMouse ? smoothMx : -1, hasMouse ? smoothMy : -1);
       }
 
-      if (wpTopo && state.widgets.wallpaper && !state.gameModeSim) {
+      if (workbenchVisible && wpTopo && state.widgets.wallpaper && !state.gameModeSim) {
         wpTime += dt * state.wpSpeed;
         wpTopo.draw(wpTime);
       }
@@ -1586,13 +1603,15 @@
     if (state.playing && !state.gameModeSim) {
       const dur = TRACKS[state.trackIdx].duration;
       state.trackSec = (state.trackSec + dt) % dur;
-      const posEl = document.getElementById("sim-pos-lbl");
-      const fillEl = document.getElementById("sim-seek-fill");
-      if (posEl) posEl.textContent = formatMmSs(state.trackSec);
-      if (fillEl) fillEl.style.width = `${((state.trackSec / dur) * 100).toFixed(2)}%`;
+      if (workbenchVisible) {
+        const posEl = document.getElementById("sim-pos-lbl");
+        const fillEl = document.getElementById("sim-seek-fill");
+        if (posEl) posEl.textContent = formatMmSs(state.trackSec);
+        if (fillEl) fillEl.style.width = `${((state.trackSec / dur) * 100).toFixed(2)}%`;
+      }
     }
 
-    if (!state.gameModeSim) {
+    if (workbenchVisible && !state.gameModeSim) {
       renderSkyLyrics(now / 1000, dt);
       renderEqualizer(now / 1000);
       stepDockPhysics();
