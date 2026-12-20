@@ -107,8 +107,8 @@ internal sealed unsafe class DockStartMenuForm : Form
         Size = new Size(SurfW, SurfH);
         KeyPreview = true;
 
-        var scr = Screen.PrimaryScreen!.Bounds;
-        int x = Math.Clamp(anchorScreenPt.X - SurfW / 2, scr.Left + 4, scr.Right - SurfW - 4);
+        var scr = Screen.FromPoint(anchorScreenPt).Bounds;
+        int x = scr.Left + (scr.Width - SurfW) / 2;
         int y = _openFromTop
             ? Math.Min(scr.Bottom - SurfH - 4, anchorScreenPt.Y - ShadowPad + 4)
             : Math.Max(scr.Top + 4, anchorScreenPt.Y - PanelH - ShadowPad - 10);
