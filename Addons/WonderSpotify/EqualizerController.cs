@@ -179,11 +179,34 @@ internal sealed class EqualizerController : IDisposable
         return _scratchSpokePen;
     }
 
+    private GraphicsPath? _scratchPath;
+    private PointF[] _wavePts = new PointF[64];
+
     private SolidBrush GetBrush(Color col)
     {
         _scratchBrush ??= new SolidBrush(col);
         _scratchBrush.Color = col;
         return _scratchBrush;
+    }
+
+    private void FillRoundRectFast(Graphics g, Color col, float x, float y, float w, float h, float radius)
+    {
+        var br = GetBrush(col);
+        float r = MathF.Min(radius, MathF.Min(w, h) * 0.5f);
+        if (r < 0.9f)
+        {
+            g.FillRectangle(br, x, y, w, h);
+            return;
+        }
+        _scratchPath ??= new GraphicsPath();
+        _scratchPath.Reset();
+        float d = r * 2f;
+        _scratchPath.AddArc(x, y, d, d, 180f, 90f);
+        _scratchPath.AddArc(x + w - d, y, d, d, 270f, 90f);
+        _scratchPath.AddArc(x + w - d, y + h - d, d, d, 0f, 90f);
+        _scratchPath.AddArc(x, y + h - d, d, d, 90f, 90f);
+        _scratchPath.CloseFigure();
+        g.FillPath(br, _scratchPath);
     }
 
     private float[] _rawBands = new float[48];
@@ -590,15 +613,12 @@ internal sealed class EqualizerController : IDisposable
                 float maxSpread = 2.5f + reactivity * 5.0f;
                 int outerA = Math.Clamp((int)(alpha * 0.08f * reactivity), 1, 36);
                 int innerA = Math.Clamp((int)(alpha * 0.18f * reactivity), 2, 70);
-                using (var gp1 = WonderTheme.RoundRect(new RectangleF(x - maxSpread, y - maxSpread, barW + maxSpread * 2f, bh + maxSpread * 2f), rad + maxSpread))
-                    g.FillPath(GetBrush(Color.FromArgb(outerA, col)), gp1);
+                FillRoundRectFast(g, Color.FromArgb(outerA, col), x - maxSpread, y - maxSpread, barW + maxSpread * 2f, bh + maxSpread * 2f, rad + maxSpread);
                 float sp2 = maxSpread * 0.45f;
-                using (var gp2 = WonderTheme.RoundRect(new RectangleF(x - sp2, y - sp2, barW + sp2 * 2f, bh + sp2 * 2f), rad + sp2))
-                    g.FillPath(GetBrush(Color.FromArgb(innerA, col)), gp2);
+                FillRoundRectFast(g, Color.FromArgb(innerA, col), x - sp2, y - sp2, barW + sp2 * 2f, bh + sp2 * 2f, rad + sp2);
             }
 
-            using var path = WonderTheme.RoundRect(new RectangleF(x, y, barW, bh), rad);
-            g.FillPath(GetBrush(col), path);
+            FillRoundRectFast(g, col, x, y, barW, bh, rad);
 
             if (_cfg.ShowPeakCaps && !mirrored && _peakCaps[i] > 0.03f)
             {
@@ -606,8 +626,7 @@ internal sealed class EqualizerController : IDisposable
                     ? pad + _peakCaps[i] * usableH + 2f
                     : h - pad - _peakCaps[i] * usableH - 5f;
                 capY = Math.Clamp(capY, pad, h - pad - 3f);
-                using var capPath = WonderTheme.RoundRect(new RectangleF(x, capY, barW, 3f), 1.5f);
-                g.FillPath(GetBrush(peakBase), capPath);
+                FillRoundRectFast(g, peakBase, x, capY, barW, 3f, 1.5f);
             }
         }
     }
@@ -644,11 +663,9 @@ internal sealed class EqualizerController : IDisposable
                     float react = Math.Clamp(val * glowPower, 0f, 1.4f);
                     float sp = 2f + react * 2.8f;
                     int ga = Math.Clamp((int)(alpha * 0.14f * react), 2, 54);
-                    using var gp = WonderTheme.RoundRect(new RectangleF(x - sp, y - sp, barW + sp * 2f, segH + sp * 2f), rad + sp);
-                    g.FillPath(GetBrush(Color.FromArgb(ga, col)), gp);
+                    FillRoundRectFast(g, Color.FromArgb(ga, col), x - sp, y - sp, barW + sp * 2f, segH + sp * 2f, rad + sp);
                 }
-                using var p = WonderTheme.RoundRect(new RectangleF(x, y, barW, segH), rad);
-                g.FillPath(GetBrush(col), p);
+                FillRoundRectFast(g, col, x, y, barW, segH, rad);
             }
 
             if (_cfg.ShowPeakCaps && _peakCaps[i] > 0.04f)
@@ -657,8 +674,7 @@ internal sealed class EqualizerController : IDisposable
                 float py = _cfg.FlipVertical
                     ? pad + ps * (segH + segGap)
                     : h - pad - (ps + 1) * segH - ps * segGap;
-                using var pp = WonderTheme.RoundRect(new RectangleF(x, py, barW, segH), rad);
-                g.FillPath(GetBrush(peakCol), pp);
+                FillRoundRectFast(g, peakCol, x, py, barW, segH, rad);
             }
         }
     }
@@ -670,25 +686,25 @@ internal sealed class EqualizerController : IDisposable
         float usableH = MathF.Max(20f, h - pad * 2f);
         float baseY = _cfg.FlipVertical ? pad : h - pad;
 
-        var pts = new PointF[n];
+        if (_wavePts.Length != n) _wavePts = new PointF[n];
         for (int i = 0; i < n; i++)
         {
             float x = pad + (i / (float)Math.Max(1, n - 1)) * usableW;
-            // Gentle sine taper on the outermost 2 points so edges dissolve smoothly into the baseline
             float edgeTaper = Math.Min(1f, Math.Min(i, n - 1 - i) / 2.5f);
             float amp = _displayBands[i] * edgeTaper * usableH;
             float y = _cfg.FlipVertical ? pad + amp : h - pad - amp;
-            pts[i] = new PointF(x, y);
+            _wavePts[i] = new PointF(x, y);
         }
 
         Color c1 = WonderTheme.FromHex(_cfg.ColorPrimary, alpha);
         Color c2 = _cfg.ColorMode == "Solid" ? c1 : WonderTheme.FromHex(_cfg.ColorAccent, alpha);
 
-        using var area = new GraphicsPath();
-        area.AddLine(pts[0].X, baseY, pts[0].X, pts[0].Y);
-        area.AddCurve(pts, 0.45f);
-        area.AddLine(pts[^1].X, pts[^1].Y, pts[^1].X, baseY);
-        area.CloseFigure();
+        _scratchPath ??= new GraphicsPath();
+        _scratchPath.Reset();
+        _scratchPath.AddLine(_wavePts[0].X, baseY, _wavePts[0].X, _wavePts[0].Y);
+        _scratchPath.AddCurve(_wavePts, 0.45f);
+        _scratchPath.AddLine(_wavePts[^1].X, _wavePts[^1].Y, _wavePts[^1].X, baseY);
+        _scratchPath.CloseFigure();
 
         float reactivity = Math.Clamp(_audioEnergy * glowPower, 0f, 1.5f);
         int fillTopAlpha = Math.Clamp((int)(alpha * (0.28f + reactivity * 0.24f)), 10, 195);
@@ -697,26 +713,24 @@ internal sealed class EqualizerController : IDisposable
             Color.FromArgb(fillTopAlpha, c1),
             Color.FromArgb(0, c2),
             _cfg.FlipVertical ? 270f : 90f);
-        g.FillPath(fillGrad, area);
+        g.FillPath(fillGrad, _scratchPath);
 
-        using var lineGrad = new LinearGradientBrush(new RectangleF(pad, 0, usableW, h), c1, c2, 0f);
         if (glowPower > 0.02f && _audioEnergy > 0.01f)
         {
-            // 6-layer feathered neon bloom along the wave curve -> completely seamless fade!
             float maxW = 5f + reactivity * 13f;
-            const int layers = 6;
+            const int layers = 4;
             for (int l = layers; l >= 1; l--)
             {
                 float frac = l / (float)layers;
                 float lw = 2.4f + maxW * frac;
                 float falloff = 1f - frac * 0.84f;
-                int ga = Math.Clamp((int)(alpha * 0.12f * reactivity * falloff * falloff), 1, 56);
-                using var gPen = new Pen(Color.FromArgb(ga, c1), lw) { LineJoin = LineJoin.Round, StartCap = LineCap.Round, EndCap = LineCap.Round };
-                g.DrawCurve(gPen, pts, 0.45f);
+                int ga = Math.Clamp((int)(alpha * 0.14f * reactivity * falloff * falloff), 1, 58);
+                g.DrawCurve(GetSpokePen(Color.FromArgb(ga, c1), lw), _wavePts, 0.45f);
             }
         }
+        using var lineGrad = new LinearGradientBrush(new RectangleF(pad, 0, usableW, h), c1, c2, 0f);
         using var pen = new Pen(lineGrad, 2.4f) { LineJoin = LineJoin.Round, StartCap = LineCap.Round, EndCap = LineCap.Round };
-        g.DrawCurve(pen, pts, 0.45f);
+        g.DrawCurve(pen, _wavePts, 0.45f);
     }
 
     private void RenderPulseRing(Graphics g, int w, int h, int n, int alpha, float glowPower)
@@ -1049,6 +1063,7 @@ internal sealed class EqualizerController : IDisposable
         Stop();
         _scratchSpokePen?.Dispose(); _scratchSpokePen = null;
         _scratchBrush?.Dispose(); _scratchBrush = null;
+        _scratchPath?.Dispose(); _scratchPath = null;
     }
 }
 

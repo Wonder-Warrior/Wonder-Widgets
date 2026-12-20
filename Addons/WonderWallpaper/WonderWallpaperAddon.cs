@@ -175,13 +175,10 @@ public sealed class WonderWallpaperAddon : IWidgetAddon
                     Span: SettingSpan.Half),
                 new ToggleItem("Mute Video Audio", _cfg.VideoMuted,
                     v => { _cfg.VideoMuted = v; SaveAndApply(); },
-                    Span: SettingSpan.Third),
+                    Span: SettingSpan.Half),
                 new ToggleItem("Pause When Covered", _cfg.PauseWhenCovered,
                     v => { _cfg.PauseWhenCovered = v; SaveAndApply(); },
-                    Span: SettingSpan.Third),
-                new ToggleItem("Pause in Game Mode", _cfg.PauseInGameMode,
-                    v => { _cfg.PauseInGameMode = v; SaveConfig(); _host?.NotifyAddonStateChanged(Id); },
-                    Span: SettingSpan.Third)
+                    Span: SettingSpan.Half)
             ],
 
             DataSource =

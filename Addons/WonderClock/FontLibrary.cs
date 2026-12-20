@@ -43,7 +43,8 @@ public sealed class FontLibrary : IDisposable
     ];
 
     private readonly string _fontsDir;
-    private PrivateFontCollection _pfc = new();
+    private readonly PrivateFontCollection _pfc = new();
+    private readonly HashSet<string> _loadedFontFiles = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, FontFamily> _customFamilies = new(StringComparer.OrdinalIgnoreCase);
 
     public string FontsDirectory => _fontsDir;
@@ -57,18 +58,17 @@ public sealed class FontLibrary : IDisposable
 
     public void ReloadLocalFonts()
     {
-        _customFamilies.Clear();
-        var next = new PrivateFontCollection();
         if (Directory.Exists(_fontsDir))
         {
             foreach (var file in Directory.GetFiles(_fontsDir, "*.ttf").Concat(Directory.GetFiles(_fontsDir, "*.otf")))
             {
-                try { next.AddFontFile(file); } catch { }
+                if (!_loadedFontFiles.Add(file)) continue;
+                try { _pfc.AddFontFile(file); } catch { }
             }
         }
-        foreach (var fam in next.Families)
+        _customFamilies.Clear();
+        foreach (var fam in _pfc.Families)
             _customFamilies[fam.Name] = fam;
-        _pfc = next;
     }
 
     public bool HasNativeBold(string familyName)

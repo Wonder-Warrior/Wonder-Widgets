@@ -184,12 +184,8 @@ public sealed class AddonManager : IWidgetHost, IDisposable
     {
         foreach (var kv in _suspendBySource)
         {
-            if (!kv.Value.Contains(addon.Id)) continue;
-            if ((kv.Key.Equals("wonder-gamemode", StringComparison.OrdinalIgnoreCase)
-                 || kv.Key.Equals("game-mode", StringComparison.OrdinalIgnoreCase))
-                && !addon.PauseInGameMode)
-                continue;
-            return true;
+            if (kv.Value.Contains(addon.Id))
+                return true;
         }
         return false;
     }

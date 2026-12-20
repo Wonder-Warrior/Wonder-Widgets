@@ -211,6 +211,8 @@ public sealed class WonderClockAddon : IWidgetAddon
     private Font? _fontDay, _fontDate, _fontTime;
     private readonly Bitmap _measureBmp = new(8, 8);
     private WonderPixelInput? _posXInput, _posYInput;
+    private readonly Dictionary<(string Text, string FontName, float Size, FontStyle Style), float> _opticalShiftCache = new();
+    private bool _wasOccluded;
 
     public void Initialize(IWidgetHost host)
     {
@@ -259,7 +261,7 @@ public sealed class WonderClockAddon : IWidgetAddon
             CreateWidgetWindow();
 
             _lastKey = "";
-            _timer = new System.Windows.Forms.Timer { Interval = _cfg.ShowSeconds ? 1000 : 2500 };
+            _timer = new System.Windows.Forms.Timer { Interval = ComputeNextTickIntervalMs() };
             _timer.Tick += (_, _) => CheckClockTick();
             _timer.Start();
         }
@@ -437,11 +439,31 @@ public sealed class WonderClockAddon : IWidgetAddon
         ApplyLive(save: false, keepAnchor: false);
     }
 
+    private int ComputeNextTickIntervalMs()
+    {
+        if (_cfg.ShowSeconds) return 1000;
+        var now = DateTime.Now;
+        int msToNextMinute = (60 - now.Second) * 1000 - now.Millisecond + 120;
+        return Math.Clamp(msToNextMinute, 1000, 60120);
+    }
+
     private void CheckClockTick()
     {
-        string key = _cfg.ShowSeconds ? DateTime.Now.ToString("yyyyMMddHHmmss") : DateTime.Now.ToString("yyyyMMddHHmm");
-        if (key != _lastKey)
+        bool occluded = _cfg.LayerMode == "Desktop Wallpaper"
+            && _window != null && !_window.IsDisposed
+            && Win32.IsDesktopOccludedByForeground(new Rectangle(_cfg.PosX, _cfg.PosY, _calcW, _calcH), _window.Handle);
+
+        if (occluded)
         {
+            _wasOccluded = true;
+            if (_timer != null) _timer.Interval = _cfg.ShowSeconds ? 1500 : 3000;
+            return;
+        }
+
+        string key = _cfg.ShowSeconds ? DateTime.Now.ToString("yyyyMMddHHmmss") : DateTime.Now.ToString("yyyyMMddHHmm");
+        if (_wasOccluded || key != _lastKey)
+        {
+            _wasOccluded = false;
             _lastKey = key;
             int oldW = _calcW, oldH = _calcH;
             RebuildFontsAndMeasure(rebuildFonts: false);
@@ -449,6 +471,8 @@ public sealed class WonderClockAddon : IWidgetAddon
                 ApplyAnchorToPos();
             _window?.UpdateBoundsAndRedraw(_cfg.PosX, _cfg.PosY, _calcW, _calcH);
         }
+
+        if (_timer != null) _timer.Interval = ComputeNextTickIntervalMs();
     }
 
     private void ApplyLive(bool save = false, bool keepAnchor = true)
@@ -472,7 +496,7 @@ public sealed class WonderClockAddon : IWidgetAddon
             return;
         }
 
-        if (_timer != null) _timer.Interval = _cfg.ShowSeconds ? 1000 : 2500;
+        if (_timer != null) _timer.Interval = ComputeNextTickIntervalMs();
         _window.LockPosition = _cfg.LockPosition;
         _window.MasterOpacity = (byte)Math.Clamp(_cfg.Opacity, 25, 255);
         _window.UpdateBoundsAndRedraw(_cfg.PosX, _cfg.PosY, _calcW, _calcH);
@@ -664,19 +688,25 @@ public sealed class WonderClockAddon : IWidgetAddon
             float opticalShiftX = 0f;
             if (_cfg.Alignment == "Center" && !string.IsNullOrWhiteSpace(text))
             {
-                try
+                var optKey = (text, font.FontFamily.Name, font.Size, font.Style);
+                if (!_opticalShiftCache.TryGetValue(optKey, out opticalShiftX))
                 {
-                    using var path = new GraphicsPath();
-                    float emSize = font.SizeInPoints * g.DpiY / 72f;
-                    path.AddString(text, font.FontFamily, (int)font.Style, emSize, PointF.Empty, StringFormat.GenericTypographic);
-                    var ink = path.GetBounds();
-                    if (ink.Width > 1f)
+                    if (_opticalShiftCache.Count > 64) _opticalShiftCache.Clear();
+                    try
                     {
-                        float advW = g.MeasureString(text, font, 4000, StringFormat.GenericTypographic).Width;
-                        opticalShiftX = (advW * 0.5f) - (ink.X + ink.Width * 0.5f);
+                        using var path = new GraphicsPath();
+                        float emSize = font.SizeInPoints * g.DpiY / 72f;
+                        path.AddString(text, font.FontFamily, (int)font.Style, emSize, PointF.Empty, StringFormat.GenericTypographic);
+                        var ink = path.GetBounds();
+                        if (ink.Width > 1f)
+                        {
+                            float advW = g.MeasureString(text, font, 4000, StringFormat.GenericTypographic).Width;
+                            opticalShiftX = (advW * 0.5f) - (ink.X + ink.Width * 0.5f);
+                        }
                     }
+                    catch { }
+                    _opticalShiftCache[optKey] = opticalShiftX;
                 }
-                catch { }
             }
 
             var rect = new RectangleF(padX + opticalShiftX, y, MathF.Max(20f, w - padX * 2f), heights[i]);
@@ -866,6 +896,64 @@ public sealed class WonderClockAddon : IWidgetAddon
         ApplyLive(save: true, keepAnchor: false);
     }
 
+    private void ImportClockFile(bool rainmeterFirst)
+    {
+        string filter = rainmeterFirst
+            ? "Rainmeter Clock (*.rmskin;*.ini)|*.rmskin;*.ini|Wonder Clock (*.wwc;*.json)|*.wwc;*.json|All Supported (*.rmskin;*.ini;*.wwc;*.json)|*.rmskin;*.ini;*.wwc;*.json"
+            : "Clock Presets & Rainmeter (*.wwc;*.rmskin;*.ini;*.json)|*.wwc;*.rmskin;*.ini;*.json|Rainmeter Packages (*.rmskin;*.ini)|*.rmskin;*.ini|Wonder Clock (*.wwc)|*.wwc";
+
+        using var dlg = new OpenFileDialog
+        {
+            Title = rainmeterFirst ? "Import Rainmeter Clock (.rmskin / .ini)" : "Import Clock Preset or Rainmeter Clock",
+            Filter = filter
+        };
+        if (dlg.ShowDialog() != DialogResult.OK) return;
+
+        string ext = Path.GetExtension(dlg.FileName);
+        if (ext.Equals(".rmskin", StringComparison.OrdinalIgnoreCase)
+            || ext.Equals(".ini", StringComparison.OrdinalIgnoreCase)
+            || ext.Equals(".zip", StringComparison.OrdinalIgnoreCase))
+        {
+            var outcome = RainmeterClockImporter.ImportInteractive(dlg.FileName, _fonts, Form.ActiveForm);
+            if (!string.IsNullOrEmpty(outcome.ErrorMessage))
+            {
+                MessageBox.Show(outcome.ErrorMessage, "Rainmeter Clock Import", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                return;
+            }
+            if (outcome.Selected == null) return;
+
+            var imported = outcome.Selected.Config;
+            string name = SanitizePresetName(imported.PresetName);
+            if (string.IsNullOrWhiteSpace(name))
+                name = SanitizePresetName(Path.GetFileNameWithoutExtension(dlg.FileName));
+            imported.PresetName = name;
+
+            File.WriteAllText(Path.Combine(_presetsDir, name + ".wwc"),
+                JsonSerializer.Serialize(imported, new JsonSerializerOptions { WriteIndented = true }));
+            var hidden = LoadHiddenPresets();
+            if (hidden.Remove(name)) SaveHiddenPresets(hidden);
+
+            _ = LoadPresetByNameAsync(name).ContinueWith(_ => _host?.OpenDashboard(Id));
+            return;
+        }
+
+        try
+        {
+            var imported = JsonSerializer.Deserialize<WonderClockConfig>(File.ReadAllText(dlg.FileName));
+            if (imported != null)
+            {
+                string name = SanitizePresetName(Path.GetFileNameWithoutExtension(dlg.FileName).Replace(".wwclock", ""));
+                imported.PresetName = name;
+                File.WriteAllText(Path.Combine(_presetsDir, name + ".wwc"),
+                    JsonSerializer.Serialize(imported, new JsonSerializerOptions { WriteIndented = true }));
+                var hidden = LoadHiddenPresets();
+                if (hidden.Remove(name)) SaveHiddenPresets(hidden);
+                _ = LoadPresetByNameAsync(name).ContinueWith(_ => _host?.OpenDashboard(Id));
+            }
+        }
+        catch { }
+    }
+
     public Control CreateSettingsView(int contentWidth)
     {
         return WidgetSettingsRenderer.Render(BuildSettingsSchema, contentWidth);
@@ -929,27 +1017,12 @@ public sealed class WonderClockAddon : IWidgetAddon
                     var remaining = GetAllPresetNames();
                     string nextName = remaining.FirstOrDefault(x => !x.Equals(toDelete, StringComparison.OrdinalIgnoreCase)) ?? "Windows Lockscreen";
                     _ = LoadPresetByNameAsync(nextName).ContinueWith(_ => _host?.OpenDashboard(Id));
-                }, Danger: true),
-                new SettingAction("Import", () =>
-                {
-                    using var dlg = new OpenFileDialog { Title = "Import Clock", Filter = "Wonder Clock (*.wwc)|*.wwc|All JSON (*.wwc;*.json)|*.wwc;*.json" };
-                    if (dlg.ShowDialog() == DialogResult.OK)
-                    {
-                        try
-                        {
-                            var imported = JsonSerializer.Deserialize<WonderClockConfig>(File.ReadAllText(dlg.FileName));
-                            if (imported != null)
-                            {
-                                string name = SanitizePresetName(Path.GetFileNameWithoutExtension(dlg.FileName).Replace(".wwclock", ""));
-                                imported.PresetName = name;
-                                File.WriteAllText(Path.Combine(_presetsDir, name + ".wwc"),
-                                    JsonSerializer.Serialize(imported, new JsonSerializerOptions { WriteIndented = true }));
-                                _ = LoadPresetByNameAsync(name).ContinueWith(_ => _host?.OpenDashboard(Id));
-                            }
-                        }
-                        catch { }
-                    }
-                }),
+                }, Danger: true)
+            ]),
+            new ActionRowItem(null,
+            [
+                new SettingAction("+ Add Rainmeter Clock", () => ImportClockFile(rainmeterFirst: true)),
+                new SettingAction("Import .wwc", () => ImportClockFile(rainmeterFirst: false)),
                 new SettingAction("Export", () =>
                 {
                     using var dlg = new SaveFileDialog { Title = "Export Clock", Filter = "Wonder Clock (*.wwc)|*.wwc", FileName = $"{_cfg.PresetName}.wwc" };
@@ -1007,7 +1080,7 @@ public sealed class WonderClockAddon : IWidgetAddon
         {
             Title = Name,
             Version = Version,
-            Description = "Customizable desktop clock with curated presets, Google Fonts, and .wwc import/export.",
+            Description = "Customizable desktop clock with curated presets, Google Fonts, .wwc sharing, and Rainmeter (.rmskin / .ini) clock import.",
             HeaderAction = new SettingAction("+ Get Fonts", () =>
             {
                 if (_fonts == null) return;
@@ -1037,9 +1110,8 @@ public sealed class WonderClockAddon : IWidgetAddon
                     row.Controls.AddRange([_posXInput, _posYInput, btnCX, btnCY]);
                     return row;
                 }),
-                new ToggleItem("Show Seconds", _cfg.ShowSeconds, v => { _cfg.ShowSeconds = v; ApplyLive(save: true); }, Span: SettingSpan.Third),
-                new ToggleItem("Lock Position", _cfg.LockPosition, v => { _cfg.LockPosition = v; ApplyLive(save: true); }, Span: SettingSpan.Third),
-                new ToggleItem("Pause in Game Mode", _cfg.PauseInGameMode, v => { _cfg.PauseInGameMode = v; SaveConfig(); _host?.NotifyAddonStateChanged(Id); }, Span: SettingSpan.Third)
+                new ToggleItem("Show Seconds", _cfg.ShowSeconds, v => { _cfg.ShowSeconds = v; ApplyLive(save: true); }, Span: SettingSpan.Half),
+                new ToggleItem("Lock Position", _cfg.LockPosition, v => { _cfg.LockPosition = v; ApplyLive(save: true); }, Span: SettingSpan.Half)
             ],
 
             DataSource =

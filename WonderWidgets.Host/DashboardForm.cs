@@ -327,6 +327,7 @@ public sealed class DashboardForm : Form
 
     private void BuildSidebar()
     {
+        foreach (Control old in _sidebar.Controls) old.Dispose();
         _sidebar.Controls.Clear();
         _navButtons.Clear();
 

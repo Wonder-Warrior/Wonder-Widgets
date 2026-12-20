@@ -95,6 +95,7 @@ public sealed class WonderGameModeAddon : IWidgetAddon
         foreach (var (id, _, _) in _host.GetInstalledAddons())
         {
             if (id.Equals(Id, StringComparison.OrdinalIgnoreCase)) continue;
+            if (_cfg.KeepRunningAddonIds.Any(k => k.Equals(id, StringComparison.OrdinalIgnoreCase))) continue;
             result.Add(id);
         }
         return result;
@@ -192,9 +193,6 @@ public sealed class WonderGameModeAddon : IWidgetAddon
 
     private WidgetSettingsSchema BuildSettingsSchema()
     {
-        // Always treat Game Mode as active when the module itself is enabled in the Host
-        if (!_cfg.Enabled) { _cfg.Enabled = true; SaveConfig(); }
-
         string detectMode = (_cfg.DetectDirect3DFullscreen, _cfg.DetectBorderlessFullscreen) switch
         {
             (true, true)   => "Both",
@@ -206,6 +204,52 @@ public sealed class WonderGameModeAddon : IWidgetAddon
         string selectedGame = _cfg.GameApps.Count > 0 ? _cfg.GameApps[0] : "(Auto fullscreen only)";
         string selectedNonGame = _cfg.NonGameApps.Count > 0 ? _cfg.NonGameApps[0] : "(None)";
 
+        var behavior = new List<SettingItem>
+        {
+            new ToggleItem("Pause While Gaming / Fullscreen", _cfg.Enabled,
+                v =>
+                {
+                    _cfg.Enabled = v;
+                    SaveConfig();
+                    EvaluateForegroundApp(forceApply: true);
+                },
+                Span: SettingSpan.Full, RebuildOnChange: true)
+        };
+
+        if (_cfg.Enabled)
+        {
+            behavior.Add(new SegmentedItem("Fullscreen Detection", ["Exclusive", "Borderless", "Both"], detectMode,
+                v =>
+                {
+                    _cfg.DetectDirect3DFullscreen = v is "Exclusive" or "Both";
+                    _cfg.DetectBorderlessFullscreen = v is "Borderless" or "Both";
+                    SaveConfig();
+                    EvaluateForegroundApp(forceApply: true);
+                },
+                Span: SettingSpan.Full));
+
+            var otherAddons = (_host?.GetInstalledAddons() ?? [])
+                .Where(a => !a.Id.Equals(Id, StringComparison.OrdinalIgnoreCase))
+                .ToList();
+
+            if (otherAddons.Count > 0)
+            {
+                behavior.Add(new InfoNoteItem("Select which widgets pause automatically when a game or fullscreen app is active:"));
+                foreach (var (aId, aName, _) in otherAddons)
+                {
+                    string targetId = aId;
+                    bool pauseThis = !_cfg.KeepRunningAddonIds.Any(x => x.Equals(targetId, StringComparison.OrdinalIgnoreCase));
+                    behavior.Add(new ToggleItem($"Pause {aName}", pauseThis, v =>
+                    {
+                        _cfg.KeepRunningAddonIds.RemoveAll(x => x.Equals(targetId, StringComparison.OrdinalIgnoreCase));
+                        if (!v) _cfg.KeepRunningAddonIds.Add(targetId);
+                        SaveConfig();
+                        EvaluateForegroundApp(forceApply: true);
+                    }, Span: SettingSpan.Half));
+                }
+            }
+        }
+
         return new WidgetSettingsSchema
         {
             Title = Name,
@@ -215,21 +259,9 @@ public sealed class WonderGameModeAddon : IWidgetAddon
             BindStatusUpdater = cb => _statusUiCallback = cb == null ? null : (status, _) => cb($"STATUS: {status.ToUpperInvariant()}"),
             OnResetDefaults = ResetDefaults,
 
-            Behavior =
-            [
-                new SegmentedItem("Fullscreen Detection", ["Exclusive", "Borderless", "Both"], detectMode,
-                    v =>
-                    {
-                        _cfg.DetectDirect3DFullscreen = v is "Exclusive" or "Both";
-                        _cfg.DetectBorderlessFullscreen = v is "Borderless" or "Both";
-                        SaveConfig();
-                        EvaluateForegroundApp(forceApply: true);
-                    },
-                    Span: SettingSpan.Full),
-                new InfoNoteItem("Per-widget pause behavior is configured locally inside each widget's own Behavior settings.")
-            ],
+            Behavior = behavior,
 
-            DataSource =
+            DataSource = _cfg.Enabled ?
             [
                 new DropdownItem("Always Treat as Game (pause even when windowed)",
                     _cfg.GameApps.Count > 0 ? [.. _cfg.GameApps] : ["(Auto fullscreen only)"],
@@ -295,7 +327,7 @@ public sealed class WonderGameModeAddon : IWidgetAddon
                         }
                     }, Danger: true, RebuildOnClick: true)
                 ])
-            ]
+            ] : []
         };
     }
 

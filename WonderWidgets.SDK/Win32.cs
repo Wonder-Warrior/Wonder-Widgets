@@ -158,6 +158,33 @@ public static class Win32
     [DllImport("dwmapi.dll")]
     public static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int attrValue, int attrSize);
 
+    [DllImport("dwmapi.dll")]
+    private static extern int DwmGetWindowAttribute(IntPtr hwnd, int dwAttribute, out int pvAttribute, int cbAttribute);
+
+    [DllImport("dwmapi.dll")]
+    private static extern int DwmGetWindowAttribute(IntPtr hwnd, int dwAttribute, out RECT pvAttribute, int cbAttribute);
+
+    [DllImport("user32.dll")]
+    private static extern IntPtr GetForegroundWindow();
+
+    [DllImport("user32.dll")]
+    private static extern bool IsWindowVisible(IntPtr hWnd);
+
+    [DllImport("user32.dll")]
+    private static extern bool IsIconic(IntPtr hWnd);
+
+    [DllImport("user32.dll")]
+    private static extern bool IsZoomed(IntPtr hWnd);
+
+    [DllImport("user32.dll")]
+    private static extern bool GetWindowRect(IntPtr hWnd, out RECT lpRect);
+
+    [DllImport("user32.dll")]
+    private static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId);
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    private static extern unsafe int GetClassName(IntPtr hWnd, char* lpClassName, int nMaxCount);
+
     [DllImport("kernel32.dll")]
     public static extern IntPtr GetCurrentProcess();
 
@@ -205,6 +232,71 @@ public static class Win32
             DwmSetWindowAttribute(hwnd, 36, ref text, sizeof(int));
         }
         catch { }
+    }
+
+    /// <summary>
+    /// Fast zero-allocation check returning true when an opaque, visible foreground window
+    /// from another process completely covers the given desktop widget rectangle.
+    /// Allows Desktop Wallpaper widgets to enter 0% CPU / 0% GPU sleep while invisible.
+    /// </summary>
+    public static unsafe bool IsDesktopOccludedByForeground(System.Drawing.Rectangle widgetBounds, IntPtr selfHwnd = default)
+    {
+        if (widgetBounds.Width <= 0 || widgetBounds.Height <= 0) return false;
+        IntPtr fg = GetForegroundWindow();
+        if (fg == IntPtr.Zero || fg == selfHwnd) return false;
+        if (!IsWindowVisible(fg) || IsIconic(fg)) return false;
+
+        GetWindowThreadProcessId(fg, out uint pid);
+        if (pid == 0 || pid == (uint)Environment.ProcessId) return false;
+
+        // Ignore layered / potentially translucent windows so transparent terminals never hide widgets
+        nint exStyle = GetWindowLongPtr(fg, GWL_EXSTYLE);
+        if ((exStyle & WS_EX_LAYERED) != 0) return false;
+
+        // Ignore cloaked UWP / virtual-desktop-hidden windows
+        if (DwmGetWindowAttribute(fg, 14 /* DWMWA_CLOAKED */, out int cloaked, sizeof(int)) == 0 && cloaked != 0)
+            return false;
+
+        // Ignore Windows desktop & taskbar shell classes
+        char* clsBuf = stackalloc char[64];
+        int len = GetClassName(fg, clsBuf, 64);
+        if (len > 0)
+        {
+            ReadOnlySpan<char> cls = new(clsBuf, len);
+            if (cls.Equals("Progman", StringComparison.OrdinalIgnoreCase)
+                || cls.Equals("WorkerW", StringComparison.OrdinalIgnoreCase)
+                || cls.Equals("Shell_TrayWnd", StringComparison.OrdinalIgnoreCase)
+                || cls.Equals("Shell_SecondaryTrayWnd", StringComparison.OrdinalIgnoreCase)
+                || cls.Equals("Windows.UI.Core.CoreWindow", StringComparison.OrdinalIgnoreCase))
+                return false;
+        }
+
+        if (DwmGetWindowAttribute(fg, 9 /* DWMWA_EXTENDED_FRAME_BOUNDS */, out RECT r, Marshal.SizeOf<RECT>()) != 0)
+        {
+            if (!GetWindowRect(fg, out r)) return false;
+        }
+
+        // Fast path: maximized window covering the widget's monitor or frame enclosing the widget
+        if (r.Left <= widgetBounds.Left + 2
+            && r.Top <= widgetBounds.Top + 2
+            && r.Right >= widgetBounds.Right - 2
+            && r.Bottom >= widgetBounds.Bottom - 2)
+            return true;
+
+        if (IsZoomed(fg))
+        {
+            var fgScr = System.Windows.Forms.Screen.FromHandle(fg).Bounds;
+            if (fgScr.IntersectsWith(widgetBounds)
+                && r.Right - r.Left >= fgScr.Width - 24
+                && r.Bottom - r.Top >= fgScr.Height - 96)
+            {
+                // Ensure the widget lies inside the maximized window's actual client/work area
+                return r.Left <= widgetBounds.Left + 4 && r.Top <= widgetBounds.Top + 4
+                    && r.Right >= widgetBounds.Right - 4 && r.Bottom >= widgetBounds.Bottom - 4;
+            }
+        }
+
+        return false;
     }
 
     public static void TrimWorkingSet(bool compact = false)

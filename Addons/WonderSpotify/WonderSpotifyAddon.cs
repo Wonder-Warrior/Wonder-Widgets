@@ -306,6 +306,8 @@ public sealed class WonderSpotifyAddon : IWidgetAddon
     private float _visProgress = 1f;
     private long _lastActivePlaybackTick;
     private string _lastStaticRenderKey = "";
+    private long _lastOcclusionCheckTick;
+    private bool _isOccluded;
     private WonderPixelInput? _posXInput, _posYInput;
     private Action<MediaSnapshot>? _nowPlayingUiCallback;
     private readonly EqualizerController _eq = new();
@@ -1085,7 +1087,34 @@ public sealed class WonderSpotifyAddon : IWidgetAddon
         if (snap.HasSession && snap.IsPlaying)
             _lastActivePlaybackTick = now;
 
-        bool audioCaptureAllowed = snap.IsPlaying || (now - _lastActivePlaybackTick) < 3500;
+        // Desktop occlusion sleep: when behind a maximized/covering app on Desktop Wallpaper layer,
+        // stop WASAPI FFT capture & beat detector and sleep at 0% CPU / 0% GPU while keeping Track Change Popups active!
+        if (_cfg.LayerMode == "Desktop Wallpaper" && _beatMeterUiCallback == null)
+        {
+            if (now - _lastOcclusionCheckTick >= 800)
+            {
+                _lastOcclusionCheckTick = now;
+                bool nowOccluded = Win32.IsDesktopOccludedByForeground(new Rectangle(_cfg.PosX, _cfg.PosY, _calcW, _calcH), _window.Handle);
+                if (nowOccluded && !_isOccluded)
+                {
+                    _eq.EnsureCaptureRunning(false);
+                    SyncBeatDetector(false);
+                    _lastStaticRenderKey = "";
+                }
+                _isOccluded = nowOccluded;
+            }
+            if (_isOccluded && !popupActive)
+            {
+                if (_uiTimer != null && _uiTimer.Interval != 900) _uiTimer.Interval = 900;
+                return;
+            }
+        }
+        else
+        {
+            _isOccluded = false;
+        }
+
+        bool audioCaptureAllowed = !_isOccluded && (snap.IsPlaying || (now - _lastActivePlaybackTick) < 3500);
         bool eqInLayout = HasModule("Equalizer");
         _eq.EnsureCaptureRunning(eqInLayout && audioCaptureAllowed);
         SyncBeatDetector(audioCaptureAllowed);
@@ -2579,9 +2608,7 @@ public sealed class WonderSpotifyAddon : IWidgetAddon
             behavior.Add(new SliderItem("Scale", 0.70f, 1.75f, _cfg.Scale, "x", 2, v => { _cfg.Scale = v; ApplyLive(save: false); }, _ => SaveConfig(), SettingSpan.Third));
             behavior.Add(new SliderItem("Opacity", 40, 255, _cfg.Opacity, "", 0, v => { _cfg.Opacity = (int)v; ApplyLive(save: false); }, _ => SaveConfig(), SettingSpan.Third));
 
-            behavior.Add(new ToggleItem("Lock Position", _cfg.LockPosition, v => { _cfg.LockPosition = v; ApplyLive(save: true); }, SettingSpan.Half));
-            behavior.Add(new ToggleItem("Pause in Game Mode", _cfg.PauseInGameMode,
-                v => { _cfg.PauseInGameMode = v; SaveConfig(); _host?.NotifyAddonStateChanged(Id); }, SettingSpan.Half));
+            behavior.Add(new ToggleItem("Lock Position", _cfg.LockPosition, v => { _cfg.LockPosition = v; ApplyLive(save: true); }, SettingSpan.Full));
 
             // Song Change Popup
             behavior.Add(new ToggleItem("Song Change Popup", _cfg.TrackChangePopup,

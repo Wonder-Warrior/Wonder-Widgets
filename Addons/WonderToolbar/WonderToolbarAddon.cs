@@ -179,9 +179,7 @@ public sealed class WonderToolbarAddon : IWidgetAddon
                 new SliderItem("Reveal Delay", 0, 500, _cfg.DelayToShowMs, " ms", 0,
                     v => _cfg.DelayToShowMs = (int)v, _ => SaveAndApply(), Span: SettingSpan.Half),
                 new SliderItem("Hide Delay", 150, 2500, _cfg.DelayToHideMs, " ms", 0,
-                    v => _cfg.DelayToHideMs = (int)v, _ => SaveAndApply(), Span: SettingSpan.Half),
-                new ToggleItem("Pause in Game Mode", _cfg.PauseInGameMode,
-                    v => { _cfg.PauseInGameMode = v; SaveConfig(); _host?.NotifyAddonStateChanged(Id); }, Span: SettingSpan.Full)
+                    v => _cfg.DelayToHideMs = (int)v, _ => SaveAndApply(), Span: SettingSpan.Half)
             ],
 
             DataSource =

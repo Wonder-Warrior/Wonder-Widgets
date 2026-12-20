@@ -43,6 +43,9 @@ public sealed class WallpaperForm : Form
     private static extern IntPtr GetParent(IntPtr hWnd);
 
     [DllImport("user32.dll")]
+    private static extern IntPtr GetWindow(IntPtr hWnd, uint uCmd);
+
+    [DllImport("user32.dll")]
     private static extern bool IsWindow(IntPtr hWnd);
 
     [DllImport("user32.dll")]
@@ -855,7 +858,13 @@ public sealed class WallpaperForm : Form
                     try { _player?.UpdateVideo(); } catch { }
                 }
             }
-            else
+            else if (_defViewSibling != IntPtr.Zero)
+            {
+                // Avoid calling SetWindowPos every tick when Z-order is already directly below SHELLDLL_DefView
+                if (GetWindow(Handle, 3 /* GW_HWNDPREV */) != _defViewSibling)
+                    PinToBottom();
+            }
+            else if (!_attachedToDesktop)
             {
                 PinToBottom();
             }
@@ -867,20 +876,10 @@ public sealed class WallpaperForm : Form
         }
         else
         {
-            IntPtr fg = GetForegroundWindow();
-            if (fg == IntPtr.Zero || fg == Handle)
-            {
-                _pausedByFullscreen = false;
-            }
-            else if (IsZoomed(fg))
-            {
-                _pausedByFullscreen = true;
-            }
-            else if (GetWindowRect(fg, out var r))
-            {
-                var scr = Screen.FromHandle(fg).Bounds;
-                _pausedByFullscreen = (r.Right - r.Left) >= scr.Width - 4 && (r.Bottom - r.Top) >= scr.Height - 4;
-            }
+            var monitorRect = _cfg.SpanAllMonitors
+                ? SystemInformation.VirtualScreen
+                : (Screen.PrimaryScreen?.Bounds ?? new Rectangle(0, 0, 1920, 1080));
+            _pausedByFullscreen = Win32.IsDesktopOccludedByForeground(monitorRect, Handle);
         }
 
         if (_player != null && _mediaReady && prevPaused != _pausedByFullscreen)

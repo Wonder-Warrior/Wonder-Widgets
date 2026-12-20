@@ -290,8 +290,11 @@ public sealed class WonderLyricsAddon : IWidgetAddon
     private long _lineChangedTs;
     private long _lastFrameTs;
     private int _lastWinW, _lastWinH;
+    private int _lastWinX, _lastWinY;
     private float _visProgress = 1f;
     private string _lastStaticRenderKey = "";
+    private long _lastOcclusionCheckTick;
+    private bool _isOccluded;
     private Action<string>? _statusUpdater;
     private Label? _liveProviderLbl;
     private Label? _liveFocusLbl;
@@ -375,6 +378,8 @@ public sealed class WonderLyricsAddon : IWidgetAddon
 
         var (w, h) = ComputeWindowSize();
         var (x, y) = ResolveInitialPosition(w, h);
+        _lastWinX = x;
+        _lastWinY = y;
         _lastWinW = w;
         _lastWinH = h;
 
@@ -387,6 +392,8 @@ public sealed class WonderLyricsAddon : IWidgetAddon
         _window.RenderFrameDirty = OnRenderDirty;
         _window.PositionChanged += (nx, ny) =>
         {
+            _lastWinX = nx;
+            _lastWinY = ny;
             _cfg.HasSavedPosition = true;
             _cfg.PosX = nx;
             _cfg.PosY = ny;
@@ -698,6 +705,35 @@ public sealed class WonderLyricsAddon : IWidgetAddon
             }
         }
 
+        // Desktop occlusion sleep: when behind a maximized/covering app on Desktop Wallpaper layer,
+        // stop FFT capture, release the large DIB surface, and sleep at 0% CPU / 0% GPU!
+        long tickNow = Environment.TickCount64;
+        if (!_previewMode && _cfg.LayerMode == "Desktop Wallpaper")
+        {
+            if (tickNow - _lastOcclusionCheckTick >= 800)
+            {
+                _lastOcclusionCheckTick = tickNow;
+                bool nowOccluded = Win32.IsDesktopOccludedByForeground(new Rectangle(_lastWinX, _lastWinY, _lastWinW, _lastWinH), _window.Handle);
+                if (nowOccluded && !_isOccluded)
+                {
+                    _beatReactor?.Stop();
+                    _window.ReleaseSurface();
+                    _skyEngine.ReleaseTransientCaches();
+                    _lastStaticRenderKey = "";
+                }
+                _isOccluded = nowOccluded;
+            }
+            if (_isOccluded)
+            {
+                if (_uiTimer != null && _uiTimer.Interval != 900) _uiTimer.Interval = 900;
+                return;
+            }
+        }
+        else
+        {
+            _isOccluded = false;
+        }
+
         bool needAudioDrop = isPlaying && _cfg.FocusMode == "Audio Drop";
         if (needAudioDrop) _beatReactor?.Start();
         else _beatReactor?.Stop();
@@ -717,9 +753,10 @@ public sealed class WonderLyricsAddon : IWidgetAddon
             {
                 _window.MasterOpacity = 0;
                 _window.Redraw();
+                _skyEngine.ReleaseTransientCaches();
                 _lastStaticRenderKey = "";
             }
-            if (_uiTimer != null && _uiTimer.Interval != 900) _uiTimer.Interval = 900;
+            if (_uiTimer != null && _uiTimer.Interval != 1000) _uiTimer.Interval = 1000;
             return;
         }
 
@@ -748,11 +785,22 @@ public sealed class WonderLyricsAddon : IWidgetAddon
         bool needsFast = isPlaying || visTransitioning || MathF.Abs(activeIdx - _smoothScrollIdx) > 0.005f || _previewMode;
         bool isSkyMode = _cfg.DisplayMode == "Floating Lyrics";
         bool isLargeSky = isSkyMode && (_cfg.SkyFullscreen || _lastWinW * _lastWinH > 800_000);
-        int targetInterval = visTransitioning
-            ? 16
-            : needsFast
-                ? (isLargeSky ? 25 : 16)
-                : 500;
+        int targetInterval;
+        if (visTransitioning)
+        {
+            targetInterval = 16;
+        }
+        else if (needsFast)
+        {
+            if (isSkyMode && !_skyEngine.NeedsHighFrameRate(lyrics, activeIdx, posSec, durSec, _cfg))
+                targetInterval = 33; // Gentle ambient floating drift at 30 FPS -> ~50% lower CPU & DWM bandwidth!
+            else
+                targetInterval = isLargeSky ? 22 : 16;
+        }
+        else
+        {
+            targetInterval = 600;
+        }
         if (_uiTimer != null && _uiTimer.Interval != targetInterval)
             _uiTimer.Interval = targetInterval;
 
@@ -845,6 +893,8 @@ public sealed class WonderLyricsAddon : IWidgetAddon
         if (_window == null || _window.IsDisposed) return;
         var (w, h) = ComputeWindowSize();
         var (x, y) = ResolveInitialPosition(w, h);
+        _lastWinX = x;
+        _lastWinY = y;
         _lastWinW = w;
         _lastWinH = h;
         _window.LayerMode = _cfg.LayerMode;
@@ -1738,9 +1788,7 @@ public sealed class WonderLyricsAddon : IWidgetAddon
             }
 
             behavior.Add(new ToggleItem("Lock Position", _cfg.LockPosition,
-                v => { _cfg.LockPosition = v; SaveConfig(); RepositionAndRedraw(); }, SettingSpan.Half));
-            behavior.Add(new ToggleItem("Pause in Game Mode", _cfg.PauseInGameMode,
-                v => { _cfg.PauseInGameMode = v; SaveConfig(); _host?.NotifyAddonStateChanged(Id); }, SettingSpan.Half));
+                v => { _cfg.LockPosition = v; SaveConfig(); RepositionAndRedraw(); }, SettingSpan.Full));
             behavior.Add(new ActionRowItem(null, [new SettingAction("Auto-Center", AutoCenter)]));
 
             // DATA / SOURCE

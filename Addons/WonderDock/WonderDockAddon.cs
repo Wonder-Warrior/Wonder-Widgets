@@ -201,11 +201,9 @@ public sealed class WonderDockAddon : IWidgetAddon
                 new SliderItem("Hide Delay", 150, 2500, _cfg.DelayToHideMs, " ms", 0,
                     v => _cfg.DelayToHideMs = (int)v, _ => SaveAndApply(), Span: SettingSpan.Half),
                 new ToggleItem("Hide Native Windows Taskbar", _cfg.HideWindowsTaskbar,
-                    v => { _cfg.HideWindowsTaskbar = v; SaveAndApply(); }, Span: SettingSpan.Third),
+                    v => { _cfg.HideWindowsTaskbar = v; SaveAndApply(); }, Span: SettingSpan.Half),
                 new ToggleItem("Show Running Apps", _cfg.ShowRunningApps,
-                    v => { _cfg.ShowRunningApps = v; SaveAndApply(); }, Span: SettingSpan.Third),
-                new ToggleItem("Pause in Game Mode", _cfg.PauseInGameMode,
-                    v => { _cfg.PauseInGameMode = v; SaveConfig(); _host?.NotifyAddonStateChanged(Id); }, Span: SettingSpan.Third)
+                    v => { _cfg.ShowRunningApps = v; SaveAndApply(); }, Span: SettingSpan.Half)
             ],
 
             DataSource =
