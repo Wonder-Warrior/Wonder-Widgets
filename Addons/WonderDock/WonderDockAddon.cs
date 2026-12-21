@@ -40,6 +40,7 @@ public sealed class WonderDockAddon : IWidgetAddon
     {
         if (IsRunning) return;
         _tracker = new DockWindowTracker();
+        _tracker.SetWindowsTaskbarHidden(_cfg.HideWindowsTaskbar);
         _overlay = new DockOverlayForm(
             _cfg,
             _tracker,

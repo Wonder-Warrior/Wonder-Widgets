@@ -117,10 +117,23 @@ public sealed class AddonManager : IWidgetHost, IDisposable
         {
             string name = Path.GetFileNameWithoutExtension(pkgPath);
             string targetDir = Path.Combine(_extractCacheDir, name);
-            if (Directory.Exists(targetDir))
-                try { Directory.Delete(targetDir, true); } catch { }
-            Directory.CreateDirectory(targetDir);
-            ZipFile.ExtractToDirectory(pkgPath, targetDir, overwriteFiles: true);
+            var fi = new FileInfo(pkgPath);
+            string stamp = $"{fi.Length}:{fi.LastWriteTimeUtc.Ticks}";
+            string stampPath = Path.Combine(targetDir, ".wwa_stamp");
+
+            bool cacheValid = Directory.Exists(targetDir) &&
+                              File.Exists(stampPath) &&
+                              File.ReadAllText(stampPath) == stamp &&
+                              Directory.GetFiles(targetDir, "*.dll").Length > 0;
+
+            if (!cacheValid)
+            {
+                if (Directory.Exists(targetDir))
+                    try { Directory.Delete(targetDir, true); } catch { }
+                Directory.CreateDirectory(targetDir);
+                ZipFile.ExtractToDirectory(pkgPath, targetDir, overwriteFiles: true);
+                try { File.WriteAllText(stampPath, stamp); } catch { }
+            }
 
             foreach (var dll in Directory.GetFiles(targetDir, "*.dll"))
                 LoadAssemblyFile(dll);
