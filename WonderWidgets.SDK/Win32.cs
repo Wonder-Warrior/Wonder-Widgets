@@ -131,6 +131,13 @@ public static class Win32
     public static extern bool UpdateLayeredWindow(IntPtr hwnd, IntPtr hdcDst, ref POINT pptDst, ref SIZE psize,
         IntPtr hdcSrc, ref POINT pprSrc, int crKey, ref BLENDFUNCTION pblend, uint dwFlags);
 
+    /// <summary>
+    /// GPU-composited DWM layered window transform: updates position and global alpha without redrawing or re-uploading pixels.
+    /// </summary>
+    [DllImport("user32.dll", ExactSpelling = true, SetLastError = true, EntryPoint = "UpdateLayeredWindow")]
+    public static extern bool UpdateLayeredWindowPositionAndAlpha(IntPtr hwnd, IntPtr hdcDst, ref POINT pptDst, IntPtr psize,
+        IntPtr hdcSrc, IntPtr pprSrc, int crKey, ref BLENDFUNCTION pblend, uint dwFlags);
+
     [DllImport("user32.dll", ExactSpelling = true, SetLastError = true)]
     public static extern bool UpdateLayeredWindowIndirect(IntPtr hwnd, ref UPDATELAYEREDWINDOWINFO pULWInfo);
 
