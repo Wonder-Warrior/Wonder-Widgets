@@ -379,6 +379,7 @@ public sealed class WonderToolbarAddon : IWidgetAddon
                 dragging = false;
                 downScreenY = Control.MousePosition.Y;
                 targetIdx = itemIndex;
+                ctrl.Capture = true;
             };
             ctrl.MouseMove += (_, e) =>
             {
@@ -393,11 +394,9 @@ public sealed class WonderToolbarAddon : IWidgetAddon
                 if (dragging)
                 {
                     int localY = host.PointToClient(Control.MousePosition).Y;
-                    targetIdx = Math.Clamp((localY - listTopY + rowStepY / 2) / rowStepY, 0, count - 1);
-                    int barY = targetIdx > itemIndex
-                        ? listTopY + (targetIdx + 1) * rowStepY - 3
-                        : listTopY + targetIdx * rowStepY - 2;
-                    dropBar.Location = new Point(0, Math.Max(0, barY));
+                    int insertSlot = Math.Clamp((int)Math.Round((localY - listTopY) / (double)rowStepY), 0, count);
+                    dropBar.Location = new Point(0, Math.Max(0, listTopY + insertSlot * rowStepY - 2));
+                    targetIdx = Math.Clamp(insertSlot > itemIndex ? insertSlot - 1 : insertSlot, 0, count - 1);
                 }
             };
             ctrl.MouseUp += (_, e) =>
@@ -406,10 +405,21 @@ public sealed class WonderToolbarAddon : IWidgetAddon
                 pressed = false;
                 bool didDrag = dragging;
                 dragging = false;
+                if (ctrl.Capture) ctrl.Capture = false;
                 row.BackColor = WonderTheme.Surface2;
                 dropBar.Visible = false;
                 if (didDrag && targetIdx != itemIndex)
                     onReorder(itemIndex, targetIdx);
+            };
+            ctrl.MouseCaptureChanged += (_, _) =>
+            {
+                if (pressed && !ctrl.Capture)
+                {
+                    pressed = false;
+                    dragging = false;
+                    row.BackColor = WonderTheme.Surface2;
+                    dropBar.Visible = false;
+                }
             };
         }
 

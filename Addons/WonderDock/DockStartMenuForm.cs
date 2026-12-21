@@ -485,6 +485,7 @@ internal sealed unsafe class DockStartMenuForm : Form
                     _dragDownPt = e.Location;
                     _dragCurrPt = e.Location;
                     _isDragging = false;
+                    Capture = true;
                     break;
                 }
             }
@@ -497,9 +498,10 @@ internal sealed unsafe class DockStartMenuForm : Form
         if (_dragStartIdx >= 0 && (e.Button & MouseButtons.Left) != 0)
         {
             int dx = e.X - _dragDownPt.X, dy = e.Y - _dragDownPt.Y;
-            if (!_isDragging && (dx * dx + dy * dy) >= 36)
+            if (!_isDragging && (dx * dx + dy * dy) >= 25)
             {
                 _isDragging = true;
+                Capture = true;
                 Cursor = Cursors.SizeAll;
             }
             if (_isDragging)
@@ -559,6 +561,21 @@ internal sealed unsafe class DockStartMenuForm : Form
         }
     }
 
+    protected override void OnMouseCaptureChanged(EventArgs e)
+    {
+        base.OnMouseCaptureChanged(e);
+        if (_isDragging && !Capture)
+        {
+            _dragStartIdx = -1;
+            _dragHoverIdx = -1;
+            _isDragging = false;
+            _dragApp = null;
+            _footerHint = "";
+            Cursor = Cursors.Default;
+            RenderAndCommit();
+        }
+    }
+
     protected override void OnMouseUp(MouseEventArgs e)
     {
         base.OnMouseUp(e);
@@ -571,6 +588,7 @@ internal sealed unsafe class DockStartMenuForm : Form
             _dragHoverIdx = -1;
             _isDragging = false;
             _dragApp = null;
+            if (Capture) Capture = false;
             Cursor = Cursors.Default;
             if (wasDrag)
             {

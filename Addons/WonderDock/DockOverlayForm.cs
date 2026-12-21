@@ -391,9 +391,10 @@ internal sealed unsafe class DockOverlayForm : Form
         if (_dragItem != null && (e.Button & MouseButtons.Left) != 0)
         {
             int dx = e.X - _dragDownPt.X, dy = e.Y - _dragDownPt.Y;
-            if (!_isDragging && (dx * dx + dy * dy) >= 64)
+            if (!_isDragging && (dx * dx + dy * dy) >= 36)
             {
                 _isDragging = true;
+                Capture = true;
                 _previewPopup?.HidePreview();
                 Cursor = Cursors.SizeAll;
             }
@@ -408,6 +409,22 @@ internal sealed unsafe class DockOverlayForm : Form
         WakeAnimator();
     }
 
+    protected override void OnMouseCaptureChanged(EventArgs e)
+    {
+        base.OnMouseCaptureChanged(e);
+        if (_isDragging && !Capture)
+        {
+            _dragItem = null;
+            _isDragging = false;
+            _dragTargetIdx = -1;
+            _dragDropBarPos = -1f;
+            _pressedIndex = -1;
+            Cursor = Cursors.Default;
+            RenderAndCommit(forceFull: true);
+            WakeAnimator();
+        }
+    }
+
     private void UpdateDockDragTarget(Point pt)
     {
         if (_dragItem == null) return;
@@ -416,26 +433,34 @@ internal sealed unsafe class DockOverlayForm : Form
         float EdgeEnd(RectangleF r) => IsVertical ? r.Bottom : r.Right;
         float Center(RectangleF r) => IsVertical ? (r.Top + r.Height * 0.5f) : (r.Left + r.Width * 0.5f);
 
+        // Unified slot-boundary calculation: insertSlot is in [0..list.Count] where 0 = before first, Count = after last.
+        // Drop bar position and final index are guaranteed 100% consistent (including first & last slots!).
+        (int FinalIdx, float BarPos) ComputeSlot<T>(IReadOnlyList<T> list, int fromListIdx, Func<T, RectangleF> rectOf)
+        {
+            int insertSlot = list.Count;
+            float bar = EdgeEnd(rectOf(list[^1])) + 2f;
+            for (int i = 0; i < list.Count; i++)
+            {
+                if (axis < Center(rectOf(list[i])))
+                {
+                    insertSlot = i;
+                    bar = EdgeStart(rectOf(list[i])) - 2f;
+                    break;
+                }
+            }
+            int finalIdx = insertSlot > fromListIdx ? insertSlot - 1 : insertSlot;
+            finalIdx = Math.Clamp(finalIdx, 0, list.Count - 1);
+            return (finalIdx, bar);
+        }
+
         if (_dragItem.Kind == DockEntryKind.PinnedApp)
         {
             var pinned = _items.Where(x => x.Kind == DockEntryKind.PinnedApp && x.PinnedIndex >= 0).ToList();
             if (pinned.Count < 2) { _dragTargetIdx = _dragItem.PinnedIndex; _dragDropBarPos = -1f; return; }
-
-            int target = pinned[^1].PinnedIndex;
-            float bar = EdgeEnd(pinned[^1].LastHitRect) + 2f;
-            for (int i = 0; i < pinned.Count; i++)
-            {
-                if (axis < Center(pinned[i].LastHitRect))
-                {
-                    target = pinned[i].PinnedIndex;
-                    bar = EdgeStart(pinned[i].LastHitRect) - 2f;
-                    break;
-                }
-            }
-            // Adjust when dragging right/down past original slot
-            if (target > _dragItem.PinnedIndex && axis < EdgeEnd(pinned[^1].LastHitRect))
-                target = Math.Max(0, target - 1);
-            _dragTargetIdx = target;
+            int fromPos = pinned.FindIndex(x => x.PinnedIndex == _dragItem.PinnedIndex);
+            if (fromPos < 0) return;
+            var (finalPos, bar) = ComputeSlot(pinned, fromPos, x => x.LastHitRect);
+            _dragTargetIdx = pinned[finalPos].PinnedIndex;
             _dragDropBarPos = bar;
             return;
         }
@@ -444,44 +469,31 @@ internal sealed unsafe class DockOverlayForm : Form
         {
             var running = _items.Where(x => x.Kind == DockEntryKind.RunningApp).ToList();
             if (running.Count < 2) { _dragTargetIdx = -1; _dragDropBarPos = -1f; return; }
-
-            int srcRun = _runningOrder.FindIndex(p => p.Equals(_dragItem.ProcessName, StringComparison.OrdinalIgnoreCase));
-            int target = running.Count - 1;
-            float bar = EdgeEnd(running[^1].LastHitRect) + 2f;
-            for (int i = 0; i < running.Count; i++)
-            {
-                if (axis < Center(running[i].LastHitRect))
-                {
-                    target = i;
-                    bar = EdgeStart(running[i].LastHitRect) - 2f;
-                    break;
-                }
-            }
-            if (srcRun >= 0 && target > srcRun && axis < EdgeEnd(running[^1].LastHitRect))
-                target = Math.Max(0, target - 1);
-            _dragTargetIdx = target;
+            int fromPos = running.FindIndex(x => x.ProcessName.Equals(_dragItem.ProcessName, StringComparison.OrdinalIgnoreCase));
+            if (fromPos < 0) return;
+            var (finalPos, bar) = ComputeSlot(running, fromPos, x => x.LastHitRect);
+            _dragTargetIdx = finalPos;
             _dragDropBarPos = bar;
             return;
         }
 
-        // Dock module drag (Start, Search, TaskView, Media Player, Recycle Bin, Show Desktop, etc.)
-        var modItems = _items.Where(x => x.ModuleIndex >= 0).ToList();
-        if (modItems.Count < 2) { _dragTargetIdx = _dragItem.ModuleIndex; _dragDropBarPos = -1f; return; }
-
-        int targetMod = modItems[^1].ModuleIndex;
-        float modBar = EdgeEnd(modItems[^1].LastHitRect) + 2f;
-        for (int i = 0; i < modItems.Count; i++)
+        // Dock module drag: group distinct ModuleIndex spans so multi-icon modules (pinned/running) act as one unit
+        var modGroups = new List<(int ModIdx, RectangleF Span)>();
+        for (int i = 0; i < _items.Count; i++)
         {
-            if (axis < Center(modItems[i].LastHitRect))
-            {
-                targetMod = modItems[i].ModuleIndex;
-                modBar = EdgeStart(modItems[i].LastHitRect) - 2f;
-                break;
-            }
+            var it = _items[i];
+            if (it.ModuleIndex < 0 || it.Kind == DockEntryKind.Separator) continue;
+            int existing = modGroups.FindIndex(m => m.ModIdx == it.ModuleIndex);
+            if (existing >= 0)
+                modGroups[existing] = (it.ModuleIndex, RectangleF.Union(modGroups[existing].Span, it.LastHitRect));
+            else
+                modGroups.Add((it.ModuleIndex, it.LastHitRect));
         }
-        if (targetMod > _dragItem.ModuleIndex && axis < EdgeEnd(modItems[^1].LastHitRect))
-            targetMod = Math.Max(0, targetMod - 1);
-        _dragTargetIdx = targetMod;
+        if (modGroups.Count < 2) { _dragTargetIdx = _dragItem.ModuleIndex; _dragDropBarPos = -1f; return; }
+        int fromModPos = modGroups.FindIndex(m => m.ModIdx == _dragItem.ModuleIndex);
+        if (fromModPos < 0) return;
+        var (finalModPos, modBar) = ComputeSlot(modGroups, fromModPos, m => m.Span);
+        _dragTargetIdx = modGroups[finalModPos].ModIdx;
         _dragDropBarPos = modBar;
     }
 
@@ -621,7 +633,7 @@ internal sealed unsafe class DockOverlayForm : Form
                         if (IsDisposed) return;
                         if (overlap.HasValue) _overlappedByWindow = overlap.Value;
                         if (binCount.HasValue) _recycleBinCount = binCount.Value;
-                        if (winsChanged && wins != null)
+                        if (winsChanged && wins != null && !_isDragging)
                         {
                             ApplyWindowSnapshot(wins);
                             if (_revealProgress > 0.05f) WakeAnimator();
@@ -939,7 +951,7 @@ internal sealed unsafe class DockOverlayForm : Form
         bool inKeepAlive = (_revealProgress > 0.15f || _wantVisible) && GetKeepAliveZone().Contains(local);
         bool overPreview = _previewPopup is { IsCursorInside: true };
 
-        EvaluateAutoHide(nowTick, inEdge, inKeepAlive || _menuOpen || overPreview);
+        EvaluateAutoHide(nowTick, inEdge, inKeepAlive || _menuOpen || overPreview || _isDragging);
 
         if (_previewPopup is { Visible: true } && !inKeepAlive && !overPreview)
         {
@@ -1030,7 +1042,7 @@ internal sealed unsafe class DockOverlayForm : Form
             _lastHoverMotionTick = nowTick;
         }
 
-        EvaluateAutoHide(nowTick, inEdge, inKeepAlive || _menuOpen || overPreview);
+        EvaluateAutoHide(nowTick, inEdge, inKeepAlive || _menuOpen || overPreview || _isDragging);
 
         // Smooth critically-damped spring for edge auto-hide slide (used directly without double cubic easing!)
         float targetReveal = _wantVisible ? 1f : 0f;
@@ -1044,8 +1056,8 @@ internal sealed unsafe class DockOverlayForm : Form
             _revealVel = 0f;
         }
 
-        // Smooth critically-damped macOS continuous cosine wave magnification & bounce
-        bool animating = UpdateIconPhysics(dt, local, overIconsNow && !_menuOpen);
+        // Smooth critically-damped macOS continuous cosine wave magnification & bounce (paused during drag so drop slots never shift!)
+        bool animating = UpdateIconPhysics(dt, local, overIconsNow && !_menuOpen && !_isDragging);
         bool waitingForPreview = _cfg.ShowTooltips && overIconsNow && !_menuOpen && !_previewShownForTarget && !string.IsNullOrEmpty(_previewTargetKey);
         bool recentCursorSweep = overIconsNow && (nowTick - _lastHoverMotionTick) < 180;
         bool activeAnim = animating || _tooltipAlpha > 0.005f;
@@ -2303,6 +2315,7 @@ internal sealed unsafe class DockOverlayForm : Form
             _isDragging = false;
             _dragTargetIdx = -1;
             _dragDropBarPos = -1f;
+            Capture = true;
             WakeAnimator();
         }
         else if (e.Button == MouseButtons.Middle && _cfg.MiddleClickNewInstance)
@@ -2354,6 +2367,7 @@ internal sealed unsafe class DockOverlayForm : Form
             _isDragging = false;
             _dragTargetIdx = -1;
             _dragDropBarPos = -1f;
+            if (Capture) Capture = false;
             Cursor = Cursors.Default;
 
             if (wasDrag)
