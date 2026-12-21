@@ -41,6 +41,9 @@ public sealed class WonderGameModeAddon : IWidgetAddon
     private System.Windows.Forms.Timer? _timer;
 
     private bool _isPaused;
+    private bool _winKeyWakeActive;
+    private Control? _uiSyncControl;
+    private GameModeWinKeyHook? _winKeyHook;
     private string _statusText = "Monitoring";
     private Action<string, bool>? _statusUiCallback;
     private IntPtr _cachedFgHwnd;
@@ -86,7 +89,11 @@ public sealed class WonderGameModeAddon : IWidgetAddon
     {
         if (IsRunning) return;
         _isPaused = false;
+        _winKeyWakeActive = false;
         _statusText = _cfg.Enabled ? "Monitoring" : "Disabled";
+
+        _uiSyncControl = new Control();
+        _ = _uiSyncControl.Handle;
 
         _timer = new System.Windows.Forms.Timer { Interval = 1500 };
         _timer.Tick += (_, _) => EvaluateForegroundApp();
@@ -96,18 +103,69 @@ public sealed class WonderGameModeAddon : IWidgetAddon
 
     public void Stop()
     {
+        DisarmWinKeyHook();
         if (_timer != null)
         {
             _timer.Stop();
             _timer.Dispose();
             _timer = null;
         }
-        if (_isPaused)
+        if (_uiSyncControl != null)
+        {
+            try { _uiSyncControl.Dispose(); } catch { }
+            _uiSyncControl = null;
+        }
+        if (_isPaused || _winKeyWakeActive)
         {
             _isPaused = false;
+            _winKeyWakeActive = false;
             _host?.SetTemporarySuspend(Id, null);
         }
         _statusText = "Stopped";
+    }
+
+    private void ArmWinKeyHook()
+    {
+        if (_winKeyHook != null) return;
+        _winKeyHook = new GameModeWinKeyHook(() =>
+        {
+            var ctrl = _uiSyncControl;
+            if (ctrl != null && !ctrl.IsDisposed && ctrl.IsHandleCreated)
+                try { ctrl.BeginInvoke(OnWinKeyPressedWhileGaming); } catch { }
+        });
+    }
+
+    private void DisarmWinKeyHook()
+    {
+        if (_winKeyHook != null)
+        {
+            _winKeyHook.Dispose();
+            _winKeyHook = null;
+        }
+    }
+
+    private void OnWinKeyPressedWhileGaming()
+    {
+        if (_host == null || !_isPaused || _winKeyWakeActive) return;
+        _winKeyWakeActive = true;
+        DisarmWinKeyHook();
+
+        // Wake ONLY Dock & Fancy Toolbar (keep all other widgets paused to conserve RAM!)
+        var ids = GetTargetAddonIdsToPause();
+        ids.RemoveAll(id => id.Equals("wonder-dock", StringComparison.OrdinalIgnoreCase) ||
+                            id.Equals("wonder-toolbar", StringComparison.OrdinalIgnoreCase));
+        _host.SetTemporarySuspend(Id, ids);
+        _statusText = "Game Mode (Start Menu Overlay)";
+        _statusUiCallback?.Invoke(_statusText, true);
+
+        // Open Wonder Start Menu immediately once Dock window is ready
+        uint openMsg = RegisterWindowMessageW("WonderWidgets_OpenStartMenu");
+        if (openMsg != 0)
+        {
+            IntPtr dockHwnd = FindWindowW(null, "Wonder Widgets - Dock");
+            if (dockHwnd != IntPtr.Zero)
+                PostMessageW(dockHwnd, openMsg, IntPtr.Zero, IntPtr.Zero);
+        }
     }
 
     public void AutoCenter() { }
@@ -196,6 +254,32 @@ public sealed class WonderGameModeAddon : IWidgetAddon
             }
         }
 
+        if (_winKeyWakeActive)
+        {
+            if (shouldPause)
+            {
+                // User returned to the game -> cleanly re-enforce Game Mode on Dock & Fancy Toolbar!
+                _winKeyWakeActive = false;
+                forceApply = true;
+            }
+            else
+            {
+                // While interacting with Start Menu / Dock / Explorer, keep other heavy widgets suspended to conserve RAM
+                IntPtr fgNow = GetForegroundWindow();
+                string fgProc = "";
+                if (fgNow != IntPtr.Zero)
+                {
+                    GetWindowThreadProcessId(fgNow, out uint fpid);
+                    if (fpid != 0) fgProc = QueryProcessNameFast(fpid);
+                }
+                if (string.IsNullOrEmpty(fgProc) || ShellProcesses.Contains(fgProc))
+                    return;
+                // User switched to a normal desktop app -> exit Win-key wake and resume all widgets
+                _winKeyWakeActive = false;
+                forceApply = true;
+            }
+        }
+
         if (forceApply || shouldPause != _isPaused || !reason.Equals(_statusText, StringComparison.Ordinal))
         {
             _isPaused = shouldPause;
@@ -205,11 +289,16 @@ public sealed class WonderGameModeAddon : IWidgetAddon
             {
                 var ids = GetTargetAddonIdsToPause();
                 _host.SetTemporarySuspend(Id, ids);
+                if (ids.Any(id => id.Equals("wonder-dock", StringComparison.OrdinalIgnoreCase)))
+                    ArmWinKeyHook();
+                else
+                    DisarmWinKeyHook();
                 if (ids.Count > 0)
                     _statusText = $"{reason} — {ids.Count} widget{(ids.Count == 1 ? "" : "s")}";
             }
             else
             {
+                DisarmWinKeyHook();
                 _host.SetTemporarySuspend(Id, null);
             }
 
@@ -469,6 +558,130 @@ public sealed class WonderGameModeAddon : IWidgetAddon
 
     [DllImport("shell32.dll")]
     private static extern int SHQueryUserNotificationState(out int pquns);
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    private static extern uint RegisterWindowMessageW(string lpString);
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    private static extern IntPtr FindWindowW(string? lpClassName, string? lpWindowName);
+
+    [DllImport("user32.dll")]
+    private static extern bool PostMessageW(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam);
+}
+
+/// <summary>
+/// Ultra-lightweight standalone Windows-key hook armed ONLY while Game Mode has paused Dock/Toolbar.
+/// Intercepts a standalone LWin/RWin tap (never chords like Win+G / Win+Shift+S) so the Start Menu
+/// opens cleanly and wakes ONLY Dock + Fancy Toolbar while conserving RAM for all other widgets.
+/// </summary>
+internal sealed class GameModeWinKeyHook : IDisposable
+{
+    private delegate IntPtr LowLevelKeyboardProc(int nCode, IntPtr wParam, IntPtr lParam);
+    private static readonly LowLevelKeyboardProc _staticProc = StaticHookCallback;
+    private static IntPtr _staticHookId;
+    private static volatile GameModeWinKeyHook? _active;
+
+    private readonly Action _onStandaloneWinKey;
+    private bool _winDown;
+    private bool _otherKeyPressed;
+
+    private const int WH_KEYBOARD_LL = 13;
+    private const int WM_KEYDOWN = 0x0100;
+    private const int WM_KEYUP = 0x0101;
+    private const int WM_SYSKEYDOWN = 0x0104;
+    private const int WM_SYSKEYUP = 0x0105;
+    private const int VK_LWIN = 0x5B;
+    private const int VK_RWIN = 0x5C;
+    private const ushort VK_MASK = 0xE8;
+    private const int LLKHF_INJECTED = 0x10;
+    private const uint INPUT_KEYBOARD = 1;
+    private const uint KEYEVENTF_KEYUP = 0x0002;
+
+    public GameModeWinKeyHook(Action onStandaloneWinKey)
+    {
+        _onStandaloneWinKey = onStandaloneWinKey;
+        if (_staticHookId != IntPtr.Zero)
+        {
+            UnhookWindowsHookEx(_staticHookId);
+            _staticHookId = IntPtr.Zero;
+        }
+        _active = this;
+        _staticHookId = SetWindowsHookExW(WH_KEYBOARD_LL, _staticProc, IntPtr.Zero, 0);
+    }
+
+    private static IntPtr StaticHookCallback(int nCode, IntPtr wParam, IntPtr lParam)
+    {
+        var inst = _active;
+        if (inst != null && nCode >= 0)
+            return inst.HookCallback(nCode, wParam, lParam);
+        return CallNextHookEx(_staticHookId, nCode, wParam, lParam);
+    }
+
+    private IntPtr HookCallback(int nCode, IntPtr wParam, IntPtr lParam)
+    {
+        int vk = Marshal.ReadInt32(lParam);
+        int flags = Marshal.ReadInt32(lParam, 8);
+        int msg = wParam.ToInt32();
+
+        if (vk == VK_MASK || (flags & LLKHF_INJECTED) != 0)
+            return CallNextHookEx(_staticHookId, nCode, wParam, lParam);
+
+        bool isWin = vk == VK_LWIN || vk == VK_RWIN;
+        if (isWin && (msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN))
+        {
+            if (!_winDown) { _winDown = true; _otherKeyPressed = false; }
+        }
+        else if (isWin && (msg == WM_KEYUP || msg == WM_SYSKEYUP))
+        {
+            bool standalone = _winDown && !_otherKeyPressed;
+            _winDown = false;
+            _otherKeyPressed = false;
+            if (standalone)
+            {
+                SendMaskKey();
+                _onStandaloneWinKey();
+            }
+        }
+        else if (_winDown && (msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN))
+        {
+            _otherKeyPressed = true;
+        }
+        return CallNextHookEx(_staticHookId, nCode, wParam, lParam);
+    }
+
+    private static void SendMaskKey()
+    {
+        var inputs = new INPUT[2];
+        inputs[0].type = INPUT_KEYBOARD;
+        inputs[0].u.ki.wVk = VK_MASK;
+        inputs[1].type = INPUT_KEYBOARD;
+        inputs[1].u.ki.wVk = VK_MASK;
+        inputs[1].u.ki.dwFlags = KEYEVENTF_KEYUP;
+        SendInput(2, inputs, Marshal.SizeOf<INPUT>());
+    }
+
+    public void Dispose()
+    {
+        if (ReferenceEquals(_active, this))
+        {
+            _active = null;
+            if (_staticHookId != IntPtr.Zero)
+            {
+                UnhookWindowsHookEx(_staticHookId);
+                _staticHookId = IntPtr.Zero;
+            }
+        }
+    }
+
+    [StructLayout(LayoutKind.Sequential)] private struct INPUT { public uint type; public InputUnion u; }
+    [StructLayout(LayoutKind.Explicit)] private struct InputUnion { [FieldOffset(0)] public MOUSEINPUT mi; [FieldOffset(0)] public KEYBDINPUT ki; }
+    [StructLayout(LayoutKind.Sequential)] private struct MOUSEINPUT { public int dx, dy; public uint mouseData, dwFlags, time; public IntPtr dwExtraInfo; }
+    [StructLayout(LayoutKind.Sequential)] private struct KEYBDINPUT { public ushort wVk, wScan; public uint dwFlags, time; public IntPtr dwExtraInfo; }
+
+    [DllImport("user32.dll", SetLastError = true)] private static extern uint SendInput(uint nInputs, INPUT[] pInputs, int cbSize);
+    [DllImport("user32.dll", SetLastError = true)] private static extern IntPtr SetWindowsHookExW(int idHook, LowLevelKeyboardProc lpfn, IntPtr hMod, uint dwThreadId);
+    [DllImport("user32.dll", SetLastError = true)] private static extern bool UnhookWindowsHookEx(IntPtr hhk);
+    [DllImport("user32.dll")] private static extern IntPtr CallNextHookEx(IntPtr hhk, int nCode, IntPtr wParam, IntPtr lParam);
 }
 
 internal sealed class GameAppPickerDialog : Form

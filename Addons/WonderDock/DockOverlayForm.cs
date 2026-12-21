@@ -2635,10 +2635,17 @@ internal sealed unsafe class DockOverlayForm : Form
         }
     }
 
+    private static readonly int WM_WONDER_OPEN_START = (int)RegisterWindowMessageW("WonderWidgets_OpenStartMenu");
+
     protected override void WndProc(ref Message m)
     {
         const int WM_DISPLAYCHANGE = 0x007E;
         const int WM_DPICHANGED = 0x02E0;
+        if (WM_WONDER_OPEN_START != 0 && m.Msg == WM_WONDER_OPEN_START)
+        {
+            BeginInvoke(ToggleStartMenuFromWinKey);
+            return;
+        }
         if (m.Msg is WM_DISPLAYCHANGE or WM_DPICHANGED)
             BeginInvoke(() => { RebuildSurfaceBounds(); RenderAndCommit(forceFull: true); });
         base.WndProc(ref m);
@@ -2677,6 +2684,7 @@ internal sealed unsafe class DockOverlayForm : Form
     }
 
     [DllImport("dwmapi.dll")] private static extern int DwmFlush();
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern uint RegisterWindowMessageW(string lpString);
 
     private static Color Blend(Color a, Color b, float t) => Color.FromArgb(255,
         Math.Clamp((int)MathF.Round(a.R * (1f - t) + b.R * t), 0, 255),
