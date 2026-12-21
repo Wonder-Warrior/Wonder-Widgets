@@ -70,8 +70,8 @@ public sealed class WonderToolbarConfig
     // Appearance (flat translucent surface — Wonder Emerald default)
     public string BgColor { get; set; } = "0D110F";
     public int BgOpacity { get; set; } = 230;
-    public string BorderColor { get; set; } = "3BFF53";
-    public int BorderOpacity { get; set; } = 0;
+    public string BorderColor { get; set; } = "2E343D";
+    public int BorderOpacity { get; set; } = 90;
     public string TextColor { get; set; } = "ECEFEF";
     public string MutedColor { get; set; } = "9AA8A0";
     public string AccentColor { get; set; } = "3BFF53";
@@ -139,7 +139,7 @@ internal static class ToolbarPresets
             Position = "Top", BarStyle = "Full Bar", HideMode = "OnOverlap",
             ShowOnAllMonitors = true, ShowTooltips = true, WorkspaceStyle = "Numbered",
             BarHeight = 28, FontFamily = "Segoe UI Variable Text", FontSize = 12f, EdgeMargin = 0, SidePadding = 8, CornerRadius = 0,
-            BgColor = "0D110F", BgOpacity = 230, BorderColor = "3BFF53", BorderOpacity = 0,
+            BgColor = "0D110F", BgOpacity = 230, BorderColor = "3BFF53", BorderOpacity = 70,
             TextColor = "ECEFEF", MutedColor = "9AA8A0", AccentColor = "3BFF53",
             LeftModules = ["user", "divider", "workspaces", "ram", "cpu", "gpu"],
             CenterModules = ["media"],
@@ -152,7 +152,7 @@ internal static class ToolbarPresets
             DelayToShowMs = 0, DelayToHideMs = 910,
             ShowOnAllMonitors = true, ShowTooltips = true, WorkspaceStyle = "Numbered",
             BarHeight = 22, FontFamily = "Segoe UI Variable Text", FontSize = 11.8f, EdgeMargin = 0, SidePadding = 6, CornerRadius = 0,
-            BgColor = "18181B", BgOpacity = 230, BorderColor = "27272A", BorderOpacity = 0,
+            BgColor = "18181B", BgOpacity = 230, BorderColor = "27272A", BorderOpacity = 110,
             TextColor = "F4F4F5", MutedColor = "A1A1AA", AccentColor = "E183D9",
             PowerModalBgColor = "000000", PowerModalTileColor = "700084", PowerModalDottedAvatar = true,
             DateFormat = "ddd d MMM, hh:mm tt",
@@ -166,7 +166,7 @@ internal static class ToolbarPresets
             Position = "Top", BarStyle = "Full Bar", HideMode = "OnOverlap",
             ShowOnAllMonitors = true, ShowTooltips = true, WorkspaceStyle = "Numbered",
             BarHeight = 28, FontSize = 12f, EdgeMargin = 0, SidePadding = 8, CornerRadius = 0,
-            BgColor = "141518", BgOpacity = 230, BorderColor = "FFFFFF", BorderOpacity = 0,
+            BgColor = "141518", BgOpacity = 230, BorderColor = "2E343D", BorderOpacity = 110,
             TextColor = "F0F2F5", MutedColor = "9EA4AE", AccentColor = "60A5FA",
             LeftModules = ["user", "divider", "workspaces", "ram", "cpu", "gpu"],
             CenterModules = ["media"],
@@ -178,7 +178,7 @@ internal static class ToolbarPresets
             Position = "Top", BarStyle = "Floating Bar", HideMode = "OnOverlap",
             ShowOnAllMonitors = true, ShowTooltips = true, WorkspaceStyle = "Dotted",
             BarHeight = 28, FontSize = 12f, EdgeMargin = 6, SidePadding = 10, CornerRadius = 8,
-            BgColor = "0D110F", BgOpacity = 230, BorderColor = "3BFF53", BorderOpacity = 0,
+            BgColor = "0D110F", BgOpacity = 230, BorderColor = "3BFF53", BorderOpacity = 70,
             TextColor = "ECEFEF", MutedColor = "9AA8A0", AccentColor = "3BFF53",
             LeftModules = ["user", "divider", "workspaces", "ram", "cpu", "gpu"],
             CenterModules = ["media"],
@@ -190,7 +190,7 @@ internal static class ToolbarPresets
             Position = "Top", BarStyle = "Floating Pills", HideMode = "OnOverlap",
             ShowOnAllMonitors = true, ShowTooltips = true, WorkspaceStyle = "Dotted",
             BarHeight = 28, FontSize = 12f, EdgeMargin = 6, SidePadding = 10, CornerRadius = 8,
-            BgColor = "0D110F", BgOpacity = 230, BorderColor = "3BFF53", BorderOpacity = 0,
+            BgColor = "0D110F", BgOpacity = 230, BorderColor = "3BFF53", BorderOpacity = 70,
             TextColor = "ECEFEF", MutedColor = "9AA8A0", AccentColor = "3BFF53",
             LeftModules = ["user", "workspaces", "ram", "cpu", "gpu"],
             CenterModules = ["clock", "media"],
@@ -202,7 +202,7 @@ internal static class ToolbarPresets
             Position = "Bottom", BarStyle = "Full Bar", HideMode = "Always",
             ShowOnAllMonitors = true, ShowTooltips = true, WorkspaceStyle = "Numbered",
             BarHeight = 26, FontSize = 11.5f, EdgeMargin = 0, SidePadding = 8, CornerRadius = 0,
-            BgColor = "0D110F", BgOpacity = 230, BorderColor = "3BFF53", BorderOpacity = 0,
+            BgColor = "0D110F", BgOpacity = 230, BorderColor = "3BFF53", BorderOpacity = 70,
             TextColor = "ECEFEF", MutedColor = "9AA8A0", AccentColor = "3BFF53",
             LeftModules = ["user", "divider", "ram", "gpu", "cpu"],
             CenterModules = ["media"],

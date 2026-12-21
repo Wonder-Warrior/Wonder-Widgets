@@ -1,13 +1,15 @@
-using System.Drawing;
 using System.Runtime.InteropServices;
+using System.Text;
 using System.Windows.Forms;
 
 namespace WonderWidgets.SDK;
 
 /// <summary>
-/// Process-wide, owner-ref-counted Windows taskbar hider. When hidden it also switches the taskbar
-/// app-bar to auto-hide and expands every monitor's work area to its full bounds, so maximized
-/// windows fill the entire screen instead of leaving an empty strip where the taskbar used to be.
+/// Process-wide, owner-ref-counted Windows taskbar hider.
+/// Combines ABM_SETSTATE (ABS_AUTOHIDE) + full-screen SPI_SETWORKAREA + an Explorer-scoped
+/// SetWinEventHook (EVENT_OBJECT_SHOW &amp; EVENT_OBJECT_LOCATIONCHANGE) + a lightweight guardrail timer
+/// so Explorer can never pop the taskbar back up when the cursor touches the screen edge, while
+/// maximized windows fill 100% of every monitor. Cleanly restores the taskbar on disable or app exit.
 /// </summary>
 public static class TaskbarController
 {
@@ -16,9 +18,15 @@ public static class TaskbarController
     private static bool _hidden;
     private static int _originalState = -1;
 
+    private static IntPtr _primaryTray;
+    private static uint _explorerPid;
+    private static IntPtr _hookShow;
+    private static IntPtr _hookLoc;
+    private static WinEventDelegate? _hookDelegate;
+    private static System.Windows.Forms.Timer? _guardTimer;
+
     static TaskbarController()
     {
-        // Never leave the user without a taskbar / with a stretched work area if the app exits
         AppDomain.CurrentDomain.ProcessExit += (_, _) =>
         {
             lock (_lock)
@@ -37,56 +45,197 @@ public static class TaskbarController
         {
             if (hide) _owners.Add(owner); else _owners.Remove(owner);
             bool want = _owners.Count > 0;
-            if (want == _hidden) return;
-            try { Apply(want); } catch { }
+            if (want == _hidden)
+            {
+                // Re-enforce immediately if already hidden (e.g., config refresh or second addon starting)
+                if (want)
+                {
+                    try { HideAllTrayWindows(); EnsureFullWorkAreas(); } catch { }
+                }
+                return;
+            }
             _hidden = want;
+            try { Apply(want); } catch { }
         }
     }
 
     private static void Apply(bool hide)
     {
         IntPtr tray = FindWindow("Shell_TrayWnd", null);
-
-        if (tray != IntPtr.Zero)
-        {
-            var abd = new APPBARDATA { cbSize = (uint)Marshal.SizeOf<APPBARDATA>(), hWnd = tray };
-            if (hide)
-            {
-                if (_originalState < 0)
-                    _originalState = (int)SHAppBarMessage(ABM_GETSTATE, ref abd);
-                abd.lParam = (IntPtr)ABS_AUTOHIDE;
-            }
-            else
-            {
-                abd.lParam = (IntPtr)(_originalState < 0 ? ABS_ALWAYSONTOP : _originalState);
-                _originalState = -1;
-            }
-            SHAppBarMessage(ABM_SETSTATE, ref abd);
-        }
-
-        int cmd = hide ? SW_HIDE : SW_SHOW;
-        if (tray != IntPtr.Zero) ShowWindow(tray, cmd);
-        IntPtr sec = IntPtr.Zero;
-        while ((sec = FindWindowEx(IntPtr.Zero, sec, "Shell_SecondaryTrayWnd", null)) != IntPtr.Zero)
-            ShowWindow(sec, cmd);
+        _primaryTray = tray;
 
         if (hide)
         {
-            // Reclaim the strip Explorer reserved for the taskbar on every monitor
-            foreach (var scr in Screen.AllScreens)
+            if (tray != IntPtr.Zero)
             {
-                var b = scr.Bounds;
-                var rc = new RECT { Left = b.Left, Top = b.Top, Right = b.Right, Bottom = b.Bottom };
-                SystemParametersInfo(SPI_SETWORKAREA, 0, ref rc, SPIF_SENDCHANGE);
+                var abd = new APPBARDATA { cbSize = (uint)Marshal.SizeOf<APPBARDATA>(), hWnd = tray };
+                if (_originalState < 0)
+                    _originalState = (int)SHAppBarMessage(ABM_GETSTATE, ref abd);
+                abd.lParam = (IntPtr)ABS_AUTOHIDE;
+                SHAppBarMessage(ABM_SETSTATE, ref abd);
             }
+
+            HideAllTrayWindows();
+            EnsureFullWorkAreas();
+            InstallExplorerHooks(tray);
+            StartGuardTimer();
         }
         else
         {
-            // Explorer recomputes the reserved work area once the app-bar state is restored
+            StopGuardTimer();
+            UninstallExplorerHooks();
+
+            if (tray != IntPtr.Zero)
+            {
+                EnableWindow(tray, true);
+                ShowWindow(tray, SW_SHOW);
+                var abd = new APPBARDATA
+                {
+                    cbSize = (uint)Marshal.SizeOf<APPBARDATA>(),
+                    hWnd = tray,
+                    lParam = (IntPtr)(_originalState < 0 ? ABS_ALWAYSONTOP : _originalState)
+                };
+                _originalState = -1;
+                SHAppBarMessage(ABM_SETSTATE, ref abd);
+            }
+
+            IntPtr sec = IntPtr.Zero;
+            while ((sec = FindWindowEx(IntPtr.Zero, sec, "Shell_SecondaryTrayWnd", null)) != IntPtr.Zero)
+            {
+                EnableWindow(sec, true);
+                ShowWindow(sec, SW_SHOW);
+            }
+
+            // Let Explorer reclaim its normal taskbar work area
             var rc = new RECT();
             SystemParametersInfo(SPI_SETWORKAREA, 0, ref rc, SPIF_SENDCHANGE);
         }
     }
+
+    private static void HideAllTrayWindows()
+    {
+        IntPtr tray = FindWindow("Shell_TrayWnd", null);
+        _primaryTray = tray;
+        if (tray != IntPtr.Zero)
+            SuppressTrayWindow(tray);
+
+        IntPtr sec = IntPtr.Zero;
+        while ((sec = FindWindowEx(IntPtr.Zero, sec, "Shell_SecondaryTrayWnd", null)) != IntPtr.Zero)
+            SuppressTrayWindow(sec);
+    }
+
+    private static void SuppressTrayWindow(IntPtr hwnd)
+    {
+        if (hwnd == IntPtr.Zero) return;
+        EnableWindow(hwnd, false);
+        ShowWindow(hwnd, SW_HIDE);
+        SetWindowPos(hwnd, IntPtr.Zero, 0, 0, 0, 0,
+            SWP_HIDEWINDOW | SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER);
+    }
+
+    private static void EnsureFullWorkAreas()
+    {
+        foreach (var scr in Screen.AllScreens)
+        {
+            if (scr.WorkingArea == scr.Bounds) continue;
+            var b = scr.Bounds;
+            var rc = new RECT { Left = b.Left, Top = b.Top, Right = b.Right, Bottom = b.Bottom };
+            SystemParametersInfo(SPI_SETWORKAREA, 0, ref rc, SPIF_SENDCHANGE);
+        }
+    }
+
+    private static void InstallExplorerHooks(IntPtr tray)
+    {
+        UninstallExplorerHooks();
+        if (tray == IntPtr.Zero) return;
+        GetWindowThreadProcessId(tray, out uint pid);
+        if (pid == 0) return;
+
+        _explorerPid = pid;
+        _hookDelegate ??= OnWinEvent;
+        _hookShow = SetWinEventHook(EVENT_OBJECT_SHOW, EVENT_OBJECT_SHOW, IntPtr.Zero, _hookDelegate,
+            pid, 0, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
+        _hookLoc = SetWinEventHook(EVENT_OBJECT_LOCATIONCHANGE, EVENT_OBJECT_LOCATIONCHANGE, IntPtr.Zero, _hookDelegate,
+            pid, 0, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
+    }
+
+    private static void UninstallExplorerHooks()
+    {
+        if (_hookShow != IntPtr.Zero) { UnhookWinEvent(_hookShow); _hookShow = IntPtr.Zero; }
+        if (_hookLoc != IntPtr.Zero) { UnhookWinEvent(_hookLoc); _hookLoc = IntPtr.Zero; }
+        _explorerPid = 0;
+    }
+
+    private static void OnWinEvent(IntPtr hWinEventHook, uint eventType, IntPtr hwnd,
+        int idObject, int idChild, uint dwEventThread, uint dwmsEventTime)
+    {
+        if (!_hidden || idObject != OBJID_WINDOW || hwnd == IntPtr.Zero) return;
+        if (hwnd == _primaryTray || IsTrayClass(hwnd))
+            SuppressTrayWindow(hwnd);
+    }
+
+    private static bool IsTrayClass(IntPtr hwnd)
+    {
+        var sb = new StringBuilder(32);
+        if (GetClassNameW(hwnd, sb, sb.Capacity) <= 0) return false;
+        string cls = sb.ToString();
+        return cls.Equals("Shell_TrayWnd", StringComparison.OrdinalIgnoreCase) ||
+               cls.Equals("Shell_SecondaryTrayWnd", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static void StartGuardTimer()
+    {
+        if (_guardTimer != null) return;
+        _guardTimer = new System.Windows.Forms.Timer { Interval = 300 };
+        _guardTimer.Tick += (_, _) =>
+        {
+            if (!_hidden) return;
+            try
+            {
+                IntPtr tray = FindWindow("Shell_TrayWnd", null);
+                if (tray != IntPtr.Zero)
+                {
+                    GetWindowThreadProcessId(tray, out uint pid);
+                    if (tray != _primaryTray || pid != _explorerPid)
+                    {
+                        _primaryTray = tray;
+                        // Explorer restarted: re-apply auto-hide and re-attach hooks
+                        var abd = new APPBARDATA
+                        {
+                            cbSize = (uint)Marshal.SizeOf<APPBARDATA>(),
+                            hWnd = tray,
+                            lParam = (IntPtr)ABS_AUTOHIDE
+                        };
+                        SHAppBarMessage(ABM_SETSTATE, ref abd);
+                        InstallExplorerHooks(tray);
+                    }
+                    if (IsWindowVisible(tray))
+                        SuppressTrayWindow(tray);
+                }
+
+                IntPtr sec = IntPtr.Zero;
+                while ((sec = FindWindowEx(IntPtr.Zero, sec, "Shell_SecondaryTrayWnd", null)) != IntPtr.Zero)
+                {
+                    if (IsWindowVisible(sec))
+                        SuppressTrayWindow(sec);
+                }
+
+                EnsureFullWorkAreas();
+            }
+            catch { }
+        };
+        _guardTimer.Start();
+    }
+
+    private static void StopGuardTimer()
+    {
+        if (_guardTimer == null) return;
+        try { _guardTimer.Stop(); _guardTimer.Dispose(); } catch { }
+        _guardTimer = null;
+    }
+
+    private delegate void WinEventDelegate(IntPtr hWinEventHook, uint eventType, IntPtr hwnd,
+        int idObject, int idChild, uint dwEventThread, uint dwmsEventTime);
 
     private const uint ABM_GETSTATE = 0x4;
     private const uint ABM_SETSTATE = 0xA;
@@ -96,6 +245,16 @@ public static class TaskbarController
     private const int SW_SHOW = 5;
     private const uint SPI_SETWORKAREA = 0x002F;
     private const uint SPIF_SENDCHANGE = 0x2;
+    private const uint SWP_NOSIZE = 0x0001;
+    private const uint SWP_NOMOVE = 0x0002;
+    private const uint SWP_NOZORDER = 0x0004;
+    private const uint SWP_NOACTIVATE = 0x0010;
+    private const uint SWP_HIDEWINDOW = 0x0080;
+    private const uint EVENT_OBJECT_SHOW = 0x8002;
+    private const uint EVENT_OBJECT_LOCATIONCHANGE = 0x800B;
+    private const uint WINEVENT_OUTOFCONTEXT = 0x0000;
+    private const uint WINEVENT_SKIPOWNPROCESS = 0x0002;
+    private const int OBJID_WINDOW = 0;
 
     [StructLayout(LayoutKind.Sequential)]
     private struct RECT { public int Left, Top, Right, Bottom; }
@@ -116,4 +275,11 @@ public static class TaskbarController
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern IntPtr FindWindow(string? cls, string? title);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern IntPtr FindWindowEx(IntPtr parent, IntPtr after, string? cls, string? title);
     [DllImport("user32.dll")] private static extern bool ShowWindow(IntPtr hWnd, int cmd);
+    [DllImport("user32.dll")] private static extern bool IsWindowVisible(IntPtr hWnd);
+    [DllImport("user32.dll")] private static extern bool EnableWindow(IntPtr hWnd, bool bEnable);
+    [DllImport("user32.dll")] private static extern bool SetWindowPos(IntPtr hWnd, IntPtr hWndInsertAfter, int X, int Y, int cx, int cy, uint uFlags);
+    [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern int GetClassNameW(IntPtr hWnd, StringBuilder lpClassName, int nMaxCount);
+    [DllImport("user32.dll")] private static extern IntPtr SetWinEventHook(uint eventMin, uint eventMax, IntPtr hmodWinEventProc, WinEventDelegate lpfnWinEventProc, uint idProcess, uint idThread, uint dwFlags);
+    [DllImport("user32.dll")] private static extern bool UnhookWinEvent(IntPtr hWinEventHook);
 }

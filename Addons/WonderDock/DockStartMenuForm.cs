@@ -631,9 +631,14 @@ internal sealed unsafe class DockStartMenuForm : Form
         if (!string.IsNullOrWhiteSpace(_searchQuery))
         {
             string q = _searchQuery.Trim();
-            var starts = _allApps.Where(a => a.Name.StartsWith(q, StringComparison.OrdinalIgnoreCase));
-            var contains = _allApps.Where(a => !a.Name.StartsWith(q, StringComparison.OrdinalIgnoreCase) &&
-                                               a.Name.Contains(q, StringComparison.OrdinalIgnoreCase));
+            var starts = _allApps.Where(a =>
+                a.Name.StartsWith(q, StringComparison.OrdinalIgnoreCase) ||
+                a.ProcessName.StartsWith(q, StringComparison.OrdinalIgnoreCase));
+            var contains = _allApps.Where(a =>
+                !a.Name.StartsWith(q, StringComparison.OrdinalIgnoreCase) &&
+                !a.ProcessName.StartsWith(q, StringComparison.OrdinalIgnoreCase) &&
+                (a.Name.Contains(q, StringComparison.OrdinalIgnoreCase) ||
+                 a.ProcessName.Contains(q, StringComparison.OrdinalIgnoreCase)));
             return starts.Concat(contains).Take(60).ToList();
         }
 
@@ -1313,8 +1318,13 @@ internal sealed class WinKeyInterceptor : IDisposable
     private const int WM_KEYDOWN = 0x0100;
     private const int WM_KEYUP = 0x0101;
     private const int WM_SYSKEYDOWN = 0x0104;
+    private const int WM_SYSKEYUP = 0x0105;
     private const int VK_LWIN = 0x5B;
     private const int VK_RWIN = 0x5C;
+    private const ushort VK_MASK = 0xE8;
+    private const int LLKHF_INJECTED = 0x10;
+    private const uint INPUT_KEYBOARD = 1;
+    private const uint KEYEVENTF_KEYUP = 0x0002;
 
     public WinKeyInterceptor(Action onStandaloneWinKey)
     {
@@ -1328,22 +1338,30 @@ internal sealed class WinKeyInterceptor : IDisposable
         if (nCode >= 0)
         {
             int vk = Marshal.ReadInt32(lParam);
+            int flags = Marshal.ReadInt32(lParam, 8);
             int msg = wParam.ToInt32();
+
+            // Ignore our own injected mask key and synthetic events
+            if (vk == VK_MASK || (flags & LLKHF_INJECTED) != 0)
+                return CallNextHookEx(_hookId, nCode, wParam, lParam);
+
             bool isWin = vk == VK_LWIN || vk == VK_RWIN;
 
-            if (isWin && msg == WM_KEYDOWN)
+            if (isWin && (msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN))
             {
                 if (!_winDown) { _winDown = true; _otherKeyPressed = false; }
             }
-            else if (isWin && msg == WM_KEYUP)
+            else if (isWin && (msg == WM_KEYUP || msg == WM_SYSKEYUP))
             {
                 bool standalone = _winDown && !_otherKeyPressed;
                 _winDown = false;
                 _otherKeyPressed = false;
                 if (standalone)
                 {
+                    // Inject unassigned mask key BEFORE letting real Win key-up pass through:
+                    // Explorer cancels native Start Menu AND Windows kernel cleanly releases Win key!
+                    SendMaskKey();
                     _onStandaloneWinKey();
-                    return (IntPtr)1;
                 }
             }
             else if (_winDown && (msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN))
@@ -1354,10 +1372,53 @@ internal sealed class WinKeyInterceptor : IDisposable
         return CallNextHookEx(_hookId, nCode, wParam, lParam);
     }
 
+    private static void SendMaskKey()
+    {
+        var inputs = new INPUT[2];
+        inputs[0].type = INPUT_KEYBOARD;
+        inputs[0].u.ki.wVk = VK_MASK;
+        inputs[1].type = INPUT_KEYBOARD;
+        inputs[1].u.ki.wVk = VK_MASK;
+        inputs[1].u.ki.dwFlags = KEYEVENTF_KEYUP;
+        SendInput(2, inputs, Marshal.SizeOf<INPUT>());
+    }
+
     public void Dispose()
     {
         if (_hookId != IntPtr.Zero) { UnhookWindowsHookEx(_hookId); _hookId = IntPtr.Zero; }
     }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct INPUT
+    {
+        public uint type;
+        public InputUnion u;
+    }
+
+    [StructLayout(LayoutKind.Explicit)]
+    private struct InputUnion
+    {
+        [FieldOffset(0)] public MOUSEINPUT mi;
+        [FieldOffset(0)] public KEYBDINPUT ki;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct MOUSEINPUT
+    {
+        public int dx, dy;
+        public uint mouseData, dwFlags, time;
+        public IntPtr dwExtraInfo;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct KEYBDINPUT
+    {
+        public ushort wVk, wScan;
+        public uint dwFlags, time;
+        public IntPtr dwExtraInfo;
+    }
+
+    [DllImport("user32.dll", SetLastError = true)] private static extern uint SendInput(uint nInputs, INPUT[] pInputs, int cbSize);
 
     [DllImport("user32.dll", SetLastError = true)] private static extern IntPtr SetWindowsHookExW(int idHook, LowLevelKeyboardProc lpfn, IntPtr hMod, uint dwThreadId);
     [DllImport("user32.dll", SetLastError = true)] private static extern bool UnhookWindowsHookEx(IntPtr hhk);

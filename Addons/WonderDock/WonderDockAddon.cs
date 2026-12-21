@@ -45,11 +45,13 @@ public sealed class WonderDockAddon : IWidgetAddon
             _tracker,
             onPinApp: app =>
             {
-                if (!_cfg.PinnedApps.Any(p => p.TargetPath.Equals(app.TargetPath, StringComparison.OrdinalIgnoreCase)))
-                {
+                bool exists = _cfg.PinnedApps.Any(p =>
+                    (!string.IsNullOrWhiteSpace(app.TargetPath) && p.TargetPath.Equals(app.TargetPath, StringComparison.OrdinalIgnoreCase)) ||
+                    (!string.IsNullOrWhiteSpace(app.ProcessName) && p.ProcessName.Equals(app.ProcessName, StringComparison.OrdinalIgnoreCase)));
+                if (!exists)
                     _cfg.PinnedApps.Add(app);
-                    SaveAndApply();
-                }
+                EnsurePinnedModuleVisible();
+                SaveAndApply();
             },
             onUnpinApp: target =>
             {
@@ -98,6 +100,18 @@ public sealed class WonderDockAddon : IWidgetAddon
     {
         _cfg.Position = "Bottom";
         SaveAndApply();
+    }
+
+    private void EnsurePinnedModuleVisible()
+    {
+        _cfg.HidePinnedModule = false;
+        _cfg.DockModules ??= ["start", "search", "taskview", "divider", "pinned", "running", "divider", "player", "recycle-bin", "show-desktop"];
+        if (_cfg.DockModules.Any(m => m.Equals("pinned", StringComparison.OrdinalIgnoreCase))) return;
+        int runIdx = _cfg.DockModules.FindIndex(m => m.Equals("running", StringComparison.OrdinalIgnoreCase));
+        if (runIdx >= 0) { _cfg.DockModules.Insert(runIdx, "pinned"); return; }
+        int startIdx = _cfg.DockModules.FindIndex(m => m.Equals("start", StringComparison.OrdinalIgnoreCase));
+        if (startIdx >= 0) { _cfg.DockModules.Insert(startIdx + 1, "pinned"); return; }
+        _cfg.DockModules.Add("pinned");
     }
 
     private void EnsureStartPinsMaterialized()
@@ -392,6 +406,8 @@ public sealed class WonderDockAddon : IWidgetAddon
                 string id = DockModuleCatalog.All.FirstOrDefault(x => x.Label == selected).Id ?? "divider";
                 if (id != "divider")
                     _cfg.DockModules.RemoveAll(x => x.Equals(id, StringComparison.OrdinalIgnoreCase));
+                if (id.Equals("pinned", StringComparison.OrdinalIgnoreCase))
+                    _cfg.HidePinnedModule = false;
                 _cfg.DockModules.Add(id);
                 SaveAndApply();
                 RebuildModules();
@@ -447,6 +463,8 @@ public sealed class WonderDockAddon : IWidgetAddon
                 var bDel = new WonderButton("×", 28, 24, danger: true) { Location = new Point(w - 32, 5) };
                 bDel.Click += (_, _) =>
                 {
+                    if (_cfg.DockModules[i].Equals("pinned", StringComparison.OrdinalIgnoreCase))
+                        _cfg.HidePinnedModule = true;
                     _cfg.DockModules.RemoveAt(i);
                     SaveAndApply();
                     RebuildModules();
@@ -515,6 +533,7 @@ public sealed class WonderDockAddon : IWidgetAddon
                         ProcessName = proc,
                         IconPath = !string.IsNullOrWhiteSpace(resolved) && File.Exists(resolved) ? resolved : path
                     });
+                    EnsurePinnedModuleVisible();
                     SaveAndApply();
                     RebuildPins();
                 }
@@ -529,6 +548,7 @@ public sealed class WonderDockAddon : IWidgetAddon
                     if (!_cfg.PinnedApps.Any(p => p.TargetPath.Equals(app.TargetPath, StringComparison.OrdinalIgnoreCase)))
                         _cfg.PinnedApps.Add(app);
                 }
+                EnsurePinnedModuleVisible();
                 SaveAndApply();
                 RebuildPins();
             };
@@ -808,6 +828,11 @@ public sealed class WonderDockAddon : IWidgetAddon
             if (_cfg.DockModules == null || _cfg.DockModules.Count == 0)
             {
                 _cfg.DockModules = ["start", "search", "taskview", "divider", "pinned", "running", "divider", "player", "recycle-bin", "show-desktop"];
+            }
+            else if (!_cfg.HidePinnedModule && _cfg.PinnedApps.Count > 0 &&
+                     !_cfg.DockModules.Any(m => m.Equals("pinned", StringComparison.OrdinalIgnoreCase)))
+            {
+                EnsurePinnedModuleVisible();
             }
         }
         catch { _cfg = DockPresets.All["Seelen UI"](); }

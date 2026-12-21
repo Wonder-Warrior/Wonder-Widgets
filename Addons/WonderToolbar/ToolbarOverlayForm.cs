@@ -1072,22 +1072,12 @@ internal sealed unsafe class ToolbarOverlayForm : Form
             if (path != null) g.FillPath(fill, path);
             else g.FillRectangle(fill, r);
         }
-        // Subtle minimalist frosted glass hairline edge
-        using (var glassPen = new Pen(Color.FromArgb(Math.Clamp((int)(bgAlpha * 0.12f), 0, 28), 255, 255, 255), 1f))
-        {
-            if (fullBar)
-            {
-                float y = IsBottom ? r.Y + 0.5f : r.Bottom - 0.5f;
-                g.DrawLine(glassPen, r.X, y, r.Right, y);
-            }
-            else if (path != null) g.DrawPath(glassPen, path);
-        }
         if (bdAlpha > 0)
         {
-            using var pen = new Pen(Color.FromArgb(bdAlpha, bd), 1f);
+            using var pen = new Pen(Color.FromArgb(bdAlpha, bd), 1.25f);
             if (fullBar)
             {
-                float y = IsBottom ? r.Y + 0.5f : r.Bottom - 0.5f;
+                float y = IsBottom ? (r.Y + 0.6f) : (r.Bottom - 0.6f);
                 g.DrawLine(pen, r.X, y, r.Right, y);
             }
             else if (path != null) g.DrawPath(pen, path);

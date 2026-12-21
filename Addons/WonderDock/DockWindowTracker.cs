@@ -36,39 +36,96 @@ internal sealed class DockWindowTracker : IDisposable
 
     public sealed record StartMenuAppEntry(string Name, string ShortcutPath, string ResolvedExe, string ProcessName);
 
-    /// <summary>Scans Windows Start Menu program shortcuts for the custom Start Menu launcher.</summary>
+    /// <summary>
+    /// Scans all installed applications: Start Menu shortcuts, shell:AppsFolder (all Microsoft Store /
+    /// UWP / MSIX / PWA / Win32 apps registered with Windows 11 Start), and Desktop shortcuts.
+    /// </summary>
     public static List<StartMenuAppEntry> ScanStartMenuApps()
     {
         var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var entries = new List<StartMenuAppEntry>();
-        string[] roots =
+
+        static bool IsJunkEntry(string name, string target)
+        {
+            string lower = name.Trim().ToLowerInvariant();
+            if (string.IsNullOrWhiteSpace(lower)) return true;
+            if (lower.Contains("uninstall") || lower.Contains("readme") || lower.Contains("license") ||
+                lower.Contains("website") || lower.Contains("manual") || lower.Contains("safe mode") ||
+                lower.StartsWith("about ") || lower.StartsWith("visit ") || lower.EndsWith(" help") ||
+                lower == "help" || lower == "get help")
+                return true;
+            if (!string.IsNullOrWhiteSpace(target))
+            {
+                string tl = target.Trim().ToLowerInvariant();
+                if (tl.StartsWith("http://") || tl.StartsWith("https://") ||
+                    tl.EndsWith(".url") || tl.EndsWith(".chm") || tl.EndsWith(".txt") || tl.EndsWith(".pdf") ||
+                    tl.Contains("unins000.exe") || tl.Contains("uninstall.exe"))
+                    return true;
+            }
+            return false;
+        }
+
+        // 1. Start Menu .lnk shortcuts (recursive)
+        string[] recursiveRoots =
         [
-            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonStartMenu), "Programs"),
-            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.StartMenu), "Programs")
+            Environment.GetFolderPath(Environment.SpecialFolder.CommonStartMenu),
+            Environment.GetFolderPath(Environment.SpecialFolder.StartMenu)
         ];
 
-        foreach (string root in roots)
+        foreach (string root in recursiveRoots)
         {
-            if (!Directory.Exists(root)) continue;
+            if (string.IsNullOrWhiteSpace(root) || !Directory.Exists(root)) continue;
             try
             {
                 foreach (string lnk in Directory.EnumerateFiles(root, "*.lnk", SearchOption.AllDirectories))
                 {
                     string name = Path.GetFileNameWithoutExtension(lnk);
-                    if (string.IsNullOrWhiteSpace(name)) continue;
-                    string lower = name.ToLowerInvariant();
-                    if (lower.Contains("uninstall") || lower.Contains("readme") || lower.Contains("help") ||
-                        lower.Contains("license") || lower.Contains("website") || lower.Contains("manual"))
-                        continue;
+                    string target = ResolveShortcutTarget(lnk);
+                    if (IsJunkEntry(name, target)) continue;
                     if (!seen.Add(name)) continue;
 
+                    string proc = !string.IsNullOrWhiteSpace(target)
+                        ? Path.GetFileNameWithoutExtension(target)
+                        : GuessProcessName(name);
+                    entries.Add(new StartMenuAppEntry(name, lnk, target, proc));
+                }
+            }
+            catch { }
+        }
+
+        // 2. Windows 11 shell:AppsFolder (finds ALL Microsoft Store / UWP / MSIX / PWA / Steam / NVIDIA / AMD apps)
+        foreach (var (name, parsingPath) in EnumerateShellAppsFolder())
+        {
+            if (IsJunkEntry(name, parsingPath)) continue;
+            if (!seen.Add(name)) continue;
+
+            bool isExe = !string.IsNullOrWhiteSpace(parsingPath) &&
+                         parsingPath.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) &&
+                         File.Exists(parsingPath);
+            string launch = isExe ? parsingPath : $"shell:AppsFolder\\{parsingPath}";
+            string resolved = isExe ? parsingPath : "";
+            string proc = isExe ? Path.GetFileNameWithoutExtension(parsingPath) : GuessProcessName(name);
+            entries.Add(new StartMenuAppEntry(name, launch, resolved, proc));
+        }
+
+        // 3. Desktop .lnk shortcuts (top-level only, catches portable apps & games not in Start Menu)
+        string[] desktopRoots =
+        [
+            Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory),
+            Environment.GetFolderPath(Environment.SpecialFolder.CommonDesktopDirectory)
+        ];
+
+        foreach (string root in desktopRoots)
+        {
+            if (string.IsNullOrWhiteSpace(root) || !Directory.Exists(root)) continue;
+            try
+            {
+                foreach (string lnk in Directory.EnumerateFiles(root, "*.lnk", SearchOption.TopDirectoryOnly))
+                {
+                    string name = Path.GetFileNameWithoutExtension(lnk);
                     string target = ResolveShortcutTarget(lnk);
-                    if (!string.IsNullOrWhiteSpace(target) &&
-                        (target.EndsWith(".url", StringComparison.OrdinalIgnoreCase) ||
-                         target.EndsWith(".chm", StringComparison.OrdinalIgnoreCase) ||
-                         target.EndsWith(".txt", StringComparison.OrdinalIgnoreCase) ||
-                         target.EndsWith(".pdf", StringComparison.OrdinalIgnoreCase)))
-                        continue;
+                    if (IsJunkEntry(name, target)) continue;
+                    if (!seen.Add(name)) continue;
 
                     string proc = !string.IsNullOrWhiteSpace(target)
                         ? Path.GetFileNameWithoutExtension(target)
@@ -81,6 +138,58 @@ internal sealed class DockWindowTracker : IDisposable
 
         entries.Sort((a, b) => string.Compare(a.Name, b.Name, StringComparison.OrdinalIgnoreCase));
         return entries;
+    }
+
+    private static List<(string Name, string ParsingPath)> EnumerateShellAppsFolder()
+    {
+        var results = new List<(string Name, string ParsingPath)>();
+        var thread = new Thread(() =>
+        {
+            IShellItem? folder = null;
+            IEnumShellItems? enumerator = null;
+            try
+            {
+                Guid iidShellItem = new("43826d1e-e718-42ee-bc55-a1e261c37bfe");
+                Guid bhidEnumItems = new("94f60519-2850-4924-aa5a-d15e84868039");
+                Guid iidEnumShellItems = new("70629033-e363-4a28-a567-0db78006e6d7");
+
+                if (SHCreateItemFromParsingNameShell("shell:AppsFolder", IntPtr.Zero, in iidShellItem, out folder) != 0 || folder == null)
+                    return;
+                if (folder.BindToHandler(IntPtr.Zero, in bhidEnumItems, in iidEnumShellItems, out object? enumObj) != 0 ||
+                    enumObj is not IEnumShellItems enumIt)
+                    return;
+                enumerator = enumIt;
+
+                while (enumerator.Next(1, out IShellItem? child, out uint fetched) == 0 && fetched == 1 && child != null)
+                {
+                    try
+                    {
+                        if (child.GetDisplayName(0x00000000 /* SIGDN_NORMALDISPLAY */, out string? name) == 0 &&
+                            child.GetDisplayName(0x80018001 /* SIGDN_PARENTRELATIVEPARSING */, out string? parsing) == 0 &&
+                            !string.IsNullOrWhiteSpace(name) && !string.IsNullOrWhiteSpace(parsing))
+                        {
+                            results.Add((name.Trim(), parsing.Trim()));
+                        }
+                    }
+                    catch { }
+                    finally
+                    {
+                        Marshal.ReleaseComObject(child);
+                    }
+                }
+            }
+            catch { }
+            finally
+            {
+                if (enumerator != null) Marshal.ReleaseComObject(enumerator);
+                if (folder != null) Marshal.ReleaseComObject(folder);
+            }
+        })
+        { IsBackground = true, Name = "WonderDock.AppsFolderScan" };
+        thread.SetApartmentState(ApartmentState.STA);
+        thread.Start();
+        thread.Join(2500);
+        return results;
     }
 
     /// <summary>Imports the user's current Windows Taskbar pinned shortcuts on first run.</summary>
@@ -320,16 +429,23 @@ internal sealed class DockWindowTracker : IDisposable
             catch { }
         }
 
-        // 2. Shell Jumbo/Extra-Large icon from exe or .lnk (gives crisp 48-256px Windows icons!)
+        // 2. Shell Jumbo/Extra-Large icon from exe, .lnk, or shell:AppsFolder (gives crisp 48-256px Windows icons!)
         if (bmp == null && !string.IsNullOrWhiteSpace(filePath))
         {
-            string resolved = filePath.EndsWith(".lnk", StringComparison.OrdinalIgnoreCase)
-                ? ResolveShortcutTarget(filePath) : filePath;
-
-            if (!string.IsNullOrWhiteSpace(resolved) && File.Exists(resolved))
-                bmp = ExtractShellIcon(resolved);
-            if (bmp == null && File.Exists(filePath))
+            if (filePath.StartsWith("shell:", StringComparison.OrdinalIgnoreCase))
+            {
                 bmp = ExtractShellIcon(filePath);
+            }
+            else
+            {
+                string resolved = filePath.EndsWith(".lnk", StringComparison.OrdinalIgnoreCase)
+                    ? ResolveShortcutTarget(filePath) : filePath;
+
+                if (!string.IsNullOrWhiteSpace(resolved) && File.Exists(resolved))
+                    bmp = ExtractShellIcon(resolved);
+                if (bmp == null && File.Exists(filePath))
+                    bmp = ExtractShellIcon(filePath);
+            }
         }
 
         // 3. Live window icon handle (WM_GETICON / GCLP_HICON)
@@ -361,11 +477,18 @@ internal sealed class DockWindowTracker : IDisposable
                 try
                 {
                     var sz = new SIZE_STRUCT { cx = 256, cy = 256 };
-                    if (factory.GetImage(sz, 0x00000004 /* SIIGBF_ICONONLY */ | 0x00000001 /* SIIGBF_BIGGERSIZEOK */, out hBmp) == 0 && hBmp != IntPtr.Zero)
+                    uint[] flagAttempts = path.StartsWith("shell:", StringComparison.OrdinalIgnoreCase)
+                        ? [0x00000004u | 0x00000001u, 0x00000001u, 0x00000000u]
+                        : [0x00000004u | 0x00000001u];
+                    foreach (uint fl in flagAttempts)
                     {
-                        using var raw = BitmapFromHBitmapWithAlpha(hBmp);
-                        if (raw != null && !IsTinyCornerIcon(raw))
-                            return ResizeToIconBitmap(raw, 128);
+                        if (hBmp != IntPtr.Zero) { DeleteObject(hBmp); hBmp = IntPtr.Zero; }
+                        if (factory.GetImage(sz, fl, out hBmp) == 0 && hBmp != IntPtr.Zero)
+                        {
+                            using var raw = BitmapFromHBitmapWithAlpha(hBmp);
+                            if (raw != null && !IsTinyCornerIcon(raw))
+                                return ResizeToIconBitmap(raw, 128);
+                        }
                     }
                 }
                 finally
@@ -1214,9 +1337,29 @@ internal sealed class DockWindowTracker : IDisposable
         [PreserveSig] int GetImage(SIZE_STRUCT size, uint flags, out IntPtr phbm);
     }
 
+    [ComImport, InterfaceType(ComInterfaceType.InterfaceIsIUnknown), Guid("43826d1e-e718-42ee-bc55-a1e261c37bfe")]
+    private interface IShellItem
+    {
+        [PreserveSig] int BindToHandler(IntPtr pbc, in Guid bhid, in Guid riid, [MarshalAs(UnmanagedType.Interface)] out object? ppv);
+        [PreserveSig] int GetParent([MarshalAs(UnmanagedType.Interface)] out IShellItem? ppsi);
+        [PreserveSig] int GetDisplayName(uint sigdnName, [MarshalAs(UnmanagedType.LPWStr)] out string? ppszName);
+        [PreserveSig] int GetAttributes(uint sfgaoMask, out uint psfgaoAttribs);
+        [PreserveSig] int Compare([MarshalAs(UnmanagedType.Interface)] IShellItem psi, uint hint, out int piOrder);
+    }
+
+    [ComImport, InterfaceType(ComInterfaceType.InterfaceIsIUnknown), Guid("70629033-e363-4a28-a567-0db78006e6d7")]
+    private interface IEnumShellItems
+    {
+        [PreserveSig] int Next(uint celt, [MarshalAs(UnmanagedType.Interface)] out IShellItem? rgelt, out uint pceltFetched);
+        [PreserveSig] int Skip(uint celt);
+        [PreserveSig] int Reset();
+        [PreserveSig] int Clone([MarshalAs(UnmanagedType.Interface)] out IEnumShellItems? ppenum);
+    }
+
     [DllImport("shell32.dll", CharSet = CharSet.Unicode)] private static extern IntPtr SHGetFileInfoW(string pszPath, uint dwFileAttributes, ref SHFILEINFOW psfi, uint cbFileInfo, uint uFlags);
     [DllImport("shell32.dll", EntryPoint = "#727")] private static extern int SHGetImageList(int iImageList, ref Guid riid, [MarshalAs(UnmanagedType.Interface)] out IImageList ppv);
     [DllImport("shell32.dll", CharSet = CharSet.Unicode)] private static extern int SHCreateItemFromParsingName(string pszPath, IntPtr pbc, in Guid riid, [MarshalAs(UnmanagedType.Interface)] out IShellItemImageFactory? ppv);
+    [DllImport("shell32.dll", EntryPoint = "SHCreateItemFromParsingName", CharSet = CharSet.Unicode)] private static extern int SHCreateItemFromParsingNameShell(string pszPath, IntPtr pbc, in Guid riid, [MarshalAs(UnmanagedType.Interface)] out IShellItem? ppv);
     [DllImport("gdi32.dll")] private static extern bool DeleteObject(IntPtr hObject);
     [DllImport("user32.dll")] private static extern bool DestroyIcon(IntPtr hIcon);
     [DllImport("user32.dll")] private static extern bool EnumWindows(EnumWindowsProc lpEnumFunc, IntPtr lParam);

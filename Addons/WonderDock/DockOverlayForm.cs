@@ -228,25 +228,32 @@ internal sealed unsafe class DockOverlayForm : Form
 
     private Point GetStartMenuAnchor(DockItemModel? triggerItem = null)
     {
+        // Always compute from the resting visible dock geometry so auto-hidden/sliding states
+        // never push the Start Menu anchor down to the very bottom edge of the screen.
+        var scr = Screen.PrimaryScreen!.Bounds;
+        int pillCross = Math.Clamp(_cfg.IconSize, 28, 68) + Math.Clamp(_cfg.Padding, 4, 20) * 2;
+        int margin = Math.Clamp(_cfg.EdgeMargin, 0, 180);
         var startBtn = triggerItem ?? _items.FirstOrDefault(i => i.Kind == DockEntryKind.StartButton);
+        bool useVisibleBtn = _revealProgress > 0.5f && startBtn != null && startBtn.LastHitRect.Width > 0 && startBtn.LastHitRect.Height > 0;
+
         if (IsVertical)
         {
             int ax = _cfg.Position == "Left"
-                ? Left + (int)_pillBounds.Right
-                : Left + (int)_pillBounds.Left;
-            int ay = startBtn != null && startBtn.LastHitRect.Height > 0
-                ? Top + (int)(startBtn.LastHitRect.Y + startBtn.LastHitRect.Height * 0.5f)
-                : Top + Height / 2;
+                ? scr.Left + margin + pillCross
+                : scr.Right - margin - pillCross;
+            int ay = useVisibleBtn
+                ? Top + (int)(startBtn!.LastHitRect.Y + startBtn.LastHitRect.Height * 0.5f)
+                : scr.Top + scr.Height / 2;
             return new Point(ax, ay);
         }
         else
         {
-            int ax = startBtn != null && startBtn.LastHitRect.Width > 0
-                ? Left + (int)(startBtn.LastHitRect.X + startBtn.LastHitRect.Width * 0.5f)
-                : Left + Width / 2;
+            int ax = useVisibleBtn
+                ? Left + (int)(startBtn!.LastHitRect.X + startBtn.LastHitRect.Width * 0.5f)
+                : scr.Left + scr.Width / 2;
             int ay = _cfg.Position == "Top"
-                ? Top + (int)_pillBounds.Bottom
-                : Top + (int)_pillBounds.Top;
+                ? scr.Top + margin + pillCross
+                : scr.Bottom - margin - pillCross;
             return new Point(ax, ay);
         }
     }

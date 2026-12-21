@@ -159,7 +159,7 @@ public sealed class WonderToolbarAddon : IWidgetAddon
                 new SliderItem("Bg Opacity", 50, 252, _cfg.BgOpacity, "", 0,
                     v => { _cfg.BgOpacity = (int)v; foreach (var o in _overlays) o.UpdateConfig(_cfg); },
                     _ => SaveAndApply(), Span: SettingSpan.Third),
-                new SliderItem("Border Opacity", 0, 240, _cfg.BorderOpacity, "", 0,
+                new SliderItem("Border Opacity", 0, 255, Math.Clamp(_cfg.BorderOpacity, 0, 255), "", 0,
                     v => { _cfg.BorderOpacity = (int)v; foreach (var o in _overlays) o.UpdateConfig(_cfg); },
                     _ => SaveAndApply(), Span: SettingSpan.Third),
                 new DropdownItem("Font Family", ToolbarFonts.Options, curFont,
@@ -167,7 +167,12 @@ public sealed class WonderToolbarAddon : IWidgetAddon
                 new DropdownItem("Date & Clock Format", DateFormatOptions, curFmt,
                     v => { _cfg.DateFormat = v; SaveAndApply(); }, Span: SettingSpan.Half),
                 new ColorItem("Surface Bg", _cfg.BgColor, h => { _cfg.BgColor = h; SaveAndApply(); }, Span: SettingSpan.Third),
-                new ColorItem("Border", _cfg.BorderColor, h => { _cfg.BorderColor = h; SaveAndApply(); }, Span: SettingSpan.Third),
+                new ColorItem("Border", _cfg.BorderColor, h =>
+                {
+                    _cfg.BorderColor = h;
+                    if (_cfg.BorderOpacity < 40) _cfg.BorderOpacity = 180;
+                    SaveAndApply();
+                }, Span: SettingSpan.Third),
                 new ColorItem("Accent", _cfg.AccentColor, h => { _cfg.AccentColor = h; SaveAndApply(); }, Span: SettingSpan.Third),
                 new ColorItem("Text", _cfg.TextColor, h => { _cfg.TextColor = h; SaveAndApply(); }, Span: SettingSpan.Half),
                 new ColorItem("Muted / Icons", _cfg.MutedColor, h => { _cfg.MutedColor = h; SaveAndApply(); }, Span: SettingSpan.Half)
