@@ -40,23 +40,36 @@ internal sealed class HostApplicationContext : ApplicationContext
     private readonly Control _uiInvoker;
     private readonly System.Windows.Forms.Timer _startupTrimTimer;
     private readonly System.Windows.Forms.Timer _periodicTrimTimer;
+    private readonly System.Windows.Forms.Timer _powerDebounceTimer;
     private DashboardForm? _dashboard;
-    private bool _sessionLocked;
-    private bool _systemSuspended;
-    private bool _displayOff;
+    private volatile bool _sessionLocked;
+    private volatile bool _systemSuspended;
+    private volatile bool _displayOff;
 
     public HostApplicationContext()
     {
         _uiInvoker = new Control();
         _ = _uiInvoker.Handle; // Force handle creation on the UI thread for safe cross-thread marshaling
         _manager = new AddonManager(OpenDashboard);
+        _powerDebounceTimer = new System.Windows.Forms.Timer { Interval = 200 };
+        _powerDebounceTimer.Tick += (_, _) =>
+        {
+            _powerDebounceTimer.Stop();
+            ApplyPowerSuspendStateNow();
+        };
         _hotkeyWnd = new HotkeyMessageWindow(
             () => ToggleDashboard(),
             () => EnsureTrayIconVisible(),
             isDisplayOff =>
             {
                 _displayOff = isDisplayOff;
-                SyncPowerSuspendState();
+                SchedulePowerSuspendSync();
+            },
+            isSuspended =>
+            {
+                _systemSuspended = isSuspended;
+                if (!isSuspended) _displayOff = false; // Wake from hibernate/sleep clears stale display-off flag
+                SchedulePowerSuspendSync();
             });
         Win32.RegisterHotKey(_hotkeyWnd.Handle, HotkeyId, Win32.MOD_CONTROL | Win32.MOD_ALT | Win32.MOD_NOREPEAT, (uint)Keys.M);
         SystemEvents.SessionSwitch += OnSessionSwitch;
@@ -259,56 +272,72 @@ internal sealed class HostApplicationContext : ApplicationContext
     private void OnSessionSwitch(object? sender, SessionSwitchEventArgs e)
     {
         if (e.Reason == SessionSwitchReason.SessionLock) _sessionLocked = true;
-        else if (e.Reason == SessionSwitchReason.SessionUnlock) _sessionLocked = false;
+        else if (e.Reason == SessionSwitchReason.SessionUnlock) { _sessionLocked = false; _systemSuspended = false; _displayOff = false; }
         else return;
-        SyncPowerSuspendState();
+        SchedulePowerSuspendSync();
     }
 
     private void OnPowerModeChanged(object? sender, PowerModeChangedEventArgs e)
     {
         if (e.Mode == PowerModes.Suspend) _systemSuspended = true;
-        else if (e.Mode == PowerModes.Resume) _systemSuspended = false;
+        else if (e.Mode == PowerModes.Resume) { _systemSuspended = false; _displayOff = false; }
         else return;
-        SyncPowerSuspendState();
+        SchedulePowerSuspendSync();
     }
 
-    private void SyncPowerSuspendState()
+    /// <summary>
+    /// Always marshals power/session transitions asynchronously off WndProc(WM_POWERBROADCAST) and
+    /// debounces hibernate/sleep wake by 1100ms so DWM, GPU driver, Explorer, and WinRT finish
+    /// waking before addons resume (prevents "Not Responding" deadlocks after hibernate).
+    /// </summary>
+    private void SchedulePowerSuspendSync()
     {
-        bool shouldSuspend = _sessionLocked || _systemSuspended || _displayOff;
-        void Apply()
-        {
-            if (shouldSuspend)
-            {
-                var toSuspend = _manager.GetInstalledAddons()
-                    .Where(a => !a.Id.Equals("wonder-streamdeck", StringComparison.OrdinalIgnoreCase))
-                    .Select(a => a.Id)
-                    .ToList();
-                _manager.SetTemporarySuspend("host-power-state", toSuspend);
-            }
-            else
-            {
-                _manager.SetTemporarySuspend("host-power-state", null);
-            }
-        }
-
         if (_uiInvoker.IsDisposed || !_uiInvoker.IsHandleCreated) return;
         try
         {
-            if (_uiInvoker.InvokeRequired)
-                _uiInvoker.BeginInvoke(Apply);
-            else
-                Apply();
+            _uiInvoker.BeginInvoke(() =>
+            {
+                if (_uiInvoker.IsDisposed) return;
+                bool shouldSuspend = _sessionLocked || _systemSuspended || _displayOff;
+                _powerDebounceTimer.Stop();
+                // Suspend promptly (120ms); debounce wake (1100ms) so hibernate/GPU/Explorer reset settles cleanly
+                _powerDebounceTimer.Interval = shouldSuspend ? 120 : 1100;
+                _powerDebounceTimer.Start();
+            });
         }
         catch { }
     }
 
+    private void ApplyPowerSuspendStateNow()
+    {
+        bool shouldSuspend = _sessionLocked || _systemSuspended || _displayOff;
+
+        if (shouldSuspend)
+        {
+            var toSuspend = _manager.GetInstalledAddons()
+                .Where(a => !a.Id.Equals("wonder-streamdeck", StringComparison.OrdinalIgnoreCase))
+                .Select(a => a.Id)
+                .ToList();
+            TaskbarController.SuppressRestoreDuringSuspend = true;
+            _manager.SetTemporarySuspend("host-power-state", toSuspend);
+        }
+        else
+        {
+            TaskbarController.SuppressRestoreDuringSuspend = false;
+            _manager.SetTemporarySuspend("host-power-state", null);
+        }
+    }
+
     protected override void ExitThreadCore()
     {
+        TaskbarController.SuppressRestoreDuringSuspend = false;
         SystemEvents.SessionSwitch -= OnSessionSwitch;
         SystemEvents.PowerModeChanged -= OnPowerModeChanged;
         Win32.UnregisterHotKey(_hotkeyWnd.Handle, HotkeyId);
         _hotkeyWnd.DisposePowerNotification();
         _hotkeyWnd.DestroyHandle();
+        _powerDebounceTimer.Stop();
+        _powerDebounceTimer.Dispose();
         _startupTrimTimer.Stop();
         _startupTrimTimer.Dispose();
         _periodicTrimTimer.Stop();
@@ -326,6 +355,9 @@ internal sealed class HostApplicationContext : ApplicationContext
     private sealed class HotkeyMessageWindow : NativeWindow
     {
         private const int WM_POWERBROADCAST = 0x0218;
+        private const int PBT_APMSUSPEND = 0x0004;
+        private const int PBT_APMRESUMESUSPEND = 0x0007;
+        private const int PBT_APMRESUMEAUTOMATIC = 0x0012;
         private const int PBT_POWERSETTINGCHANGE = 0x8013;
         private const uint DEVICE_NOTIFY_WINDOW_HANDLE = 0x00000000;
         private static readonly Guid GUID_CONSOLE_DISPLAY_STATE = new("6FE69556-704A-47A0-8F24-C28D936FDA47");
@@ -350,14 +382,16 @@ internal sealed class HostApplicationContext : ApplicationContext
         private readonly Action _onHotkey;
         private readonly Action _onTaskbarCreated;
         private readonly Action<bool> _onDisplayOffChanged;
+        private readonly Action<bool> _onSystemSuspendedChanged;
         private readonly uint _wmTaskbarCreated;
         private IntPtr _powerNotifyHandle;
 
-        public HotkeyMessageWindow(Action onHotkey, Action onTaskbarCreated, Action<bool> onDisplayOffChanged)
+        public HotkeyMessageWindow(Action onHotkey, Action onTaskbarCreated, Action<bool> onDisplayOffChanged, Action<bool> onSystemSuspendedChanged)
         {
             _onHotkey = onHotkey;
             _onTaskbarCreated = onTaskbarCreated;
             _onDisplayOffChanged = onDisplayOffChanged;
+            _onSystemSuspendedChanged = onSystemSuspendedChanged;
             _wmTaskbarCreated = RegisterWindowMessage("TaskbarCreated");
             CreateHandle(new CreateParams());
             Guid guid = GUID_CONSOLE_DISPLAY_STATE;
@@ -385,12 +419,22 @@ internal sealed class HostApplicationContext : ApplicationContext
                 _onTaskbarCreated();
                 return;
             }
-            if (m.Msg == WM_POWERBROADCAST && m.WParam.ToInt32() == PBT_POWERSETTINGCHANGE && m.LParam != IntPtr.Zero)
+            if (m.Msg == WM_POWERBROADCAST)
             {
-                var setting = Marshal.PtrToStructure<POWERBROADCAST_SETTING>(m.LParam);
-                if (setting.PowerSetting == GUID_CONSOLE_DISPLAY_STATE && setting.DataLength >= 1)
+                int wp = m.WParam.ToInt32();
+                if (wp == PBT_APMSUSPEND)
                 {
-                    _onDisplayOffChanged(setting.Data == 0);
+                    _onSystemSuspendedChanged(true);
+                }
+                else if (wp is PBT_APMRESUMEAUTOMATIC or PBT_APMRESUMESUSPEND)
+                {
+                    _onSystemSuspendedChanged(false);
+                }
+                else if (wp == PBT_POWERSETTINGCHANGE && m.LParam != IntPtr.Zero)
+                {
+                    var setting = Marshal.PtrToStructure<POWERBROADCAST_SETTING>(m.LParam);
+                    if (setting.PowerSetting == GUID_CONSOLE_DISPLAY_STATE && setting.DataLength >= 1)
+                        _onDisplayOffChanged(setting.Data == 0);
                 }
             }
             base.WndProc(ref m);

@@ -17,6 +17,15 @@ public static class TaskbarController
     private static readonly HashSet<string> _owners = new(StringComparer.OrdinalIgnoreCase);
     private static bool _hidden;
     private static int _originalState = -1;
+    private static int _shellSyncBusy;
+    private static volatile bool _shellSyncPending;
+    private static volatile bool _shellSyncTargetHide;
+
+    /// <summary>
+    /// Set true by Host during transient power suspend (sleep/hibernate/lock) so stopping addons
+    /// does not flash the Windows taskbar or deadlock on cross-process Explorer IPC during hibernate.
+    /// </summary>
+    public static volatile bool SuppressRestoreDuringSuspend;
 
     private static IntPtr _primaryTray;
     private static uint _explorerPid;
@@ -29,10 +38,11 @@ public static class TaskbarController
     {
         AppDomain.CurrentDomain.ProcessExit += (_, _) =>
         {
+            SuppressRestoreDuringSuspend = false;
             lock (_lock)
             {
                 if (!_hidden) return;
-                try { Apply(false); } catch { }
+                try { Apply(false, synchronousShellIpc: true); } catch { }
                 _hidden = false;
                 _owners.Clear();
             }
@@ -43,76 +53,116 @@ public static class TaskbarController
     {
         lock (_lock)
         {
+            if (!hide && SuppressRestoreDuringSuspend)
+            {
+                // Transient sleep/hibernate/lock: keep the taskbar hidden without blocking Explorer IPC
+                return;
+            }
             if (hide) _owners.Add(owner); else _owners.Remove(owner);
             bool want = _owners.Count > 0;
             if (want == _hidden)
             {
-                // Re-enforce immediately if already hidden (e.g., config refresh or second addon starting)
+                // Re-enforce non-blockingly if already hidden
                 if (want)
                 {
-                    try { HideAllTrayWindows(); EnsureFullWorkAreas(); } catch { }
+                    try { HideAllTrayWindowsAsync(); QueueShellSync(hide: true); } catch { }
                 }
                 return;
             }
             _hidden = want;
-            try { Apply(want); } catch { }
+            try { Apply(want, synchronousShellIpc: false); } catch { }
         }
     }
 
-    private static void Apply(bool hide)
+    private static void Apply(bool hide, bool synchronousShellIpc)
     {
         IntPtr tray = FindWindow("Shell_TrayWnd", null);
         _primaryTray = tray;
 
         if (hide)
         {
-            if (tray != IntPtr.Zero)
-            {
-                var abd = new APPBARDATA { cbSize = (uint)Marshal.SizeOf<APPBARDATA>(), hWnd = tray };
-                if (_originalState < 0)
-                    _originalState = (int)SHAppBarMessage(ABM_GETSTATE, ref abd);
-                abd.lParam = (IntPtr)ABS_AUTOHIDE;
-                SHAppBarMessage(ABM_SETSTATE, ref abd);
-            }
-
-            HideAllTrayWindows();
-            EnsureFullWorkAreas();
+            HideAllTrayWindowsAsync();
             InstallExplorerHooks(tray);
             StartGuardTimer();
+            if (synchronousShellIpc) ApplyShellAppBarAndWorkArea(hide: true);
+            else QueueShellSync(hide: true);
         }
         else
         {
             StopGuardTimer();
             UninstallExplorerHooks();
-
-            if (tray != IntPtr.Zero)
-            {
-                EnableWindow(tray, true);
-                ShowWindow(tray, SW_SHOW);
-                var abd = new APPBARDATA
-                {
-                    cbSize = (uint)Marshal.SizeOf<APPBARDATA>(),
-                    hWnd = tray,
-                    lParam = (IntPtr)(_originalState < 0 ? ABS_ALWAYSONTOP : _originalState)
-                };
-                _originalState = -1;
-                SHAppBarMessage(ABM_SETSTATE, ref abd);
-            }
-
-            IntPtr sec = IntPtr.Zero;
-            while ((sec = FindWindowEx(IntPtr.Zero, sec, "Shell_SecondaryTrayWnd", null)) != IntPtr.Zero)
-            {
-                EnableWindow(sec, true);
-                ShowWindow(sec, SW_SHOW);
-            }
-
-            // Let Explorer reclaim its normal taskbar work area
-            var rc = new RECT();
-            SystemParametersInfo(SPI_SETWORKAREA, 0, ref rc, SPIF_SENDCHANGE);
+            ShowAllTrayWindowsAsync();
+            if (synchronousShellIpc) ApplyShellAppBarAndWorkArea(hide: false);
+            else QueueShellSync(hide: false);
         }
     }
 
-    private static void HideAllTrayWindows()
+    private static void QueueShellSync(bool hide)
+    {
+        _shellSyncTargetHide = hide;
+        _shellSyncPending = true;
+        if (Interlocked.CompareExchange(ref _shellSyncBusy, 1, 0) != 0) return;
+
+        ThreadPool.QueueUserWorkItem(_ =>
+        {
+            try
+            {
+                while (_shellSyncPending)
+                {
+                    _shellSyncPending = false;
+                    bool target = _shellSyncTargetHide;
+                    ApplyShellAppBarAndWorkArea(target);
+                }
+            }
+            catch { }
+            finally
+            {
+                Interlocked.Exchange(ref _shellSyncBusy, 0);
+                if (_shellSyncPending) QueueShellSync(_shellSyncTargetHide);
+            }
+        });
+    }
+
+    private static void ApplyShellAppBarAndWorkArea(bool hide)
+    {
+        try
+        {
+            IntPtr tray = FindWindow("Shell_TrayWnd", null);
+            if (hide)
+            {
+                if (tray != IntPtr.Zero)
+                {
+                    var abd = new APPBARDATA { cbSize = (uint)Marshal.SizeOf<APPBARDATA>(), hWnd = tray };
+                    if (_originalState < 0)
+                        _originalState = (int)SHAppBarMessage(ABM_GETSTATE, ref abd);
+                    abd.lParam = (IntPtr)ABS_AUTOHIDE;
+                    SHAppBarMessage(ABM_SETSTATE, ref abd);
+                }
+                HideAllTrayWindowsAsync();
+                EnsureFullWorkAreas();
+            }
+            else
+            {
+                ShowAllTrayWindowsAsync();
+                if (tray != IntPtr.Zero)
+                {
+                    var abd = new APPBARDATA
+                    {
+                        cbSize = (uint)Marshal.SizeOf<APPBARDATA>(),
+                        hWnd = tray,
+                        lParam = (IntPtr)(_originalState < 0 ? ABS_ALWAYSONTOP : _originalState)
+                    };
+                    _originalState = -1;
+                    SHAppBarMessage(ABM_SETSTATE, ref abd);
+                }
+                var rc = new RECT();
+                SystemParametersInfo(SPI_SETWORKAREA, 0, ref rc, SPIF_SENDCHANGE);
+            }
+        }
+        catch { }
+    }
+
+    private static void HideAllTrayWindowsAsync()
     {
         IntPtr tray = FindWindow("Shell_TrayWnd", null);
         _primaryTray = tray;
@@ -124,13 +174,30 @@ public static class TaskbarController
             SuppressTrayWindow(sec);
     }
 
+    private static void ShowAllTrayWindowsAsync()
+    {
+        IntPtr tray = FindWindow("Shell_TrayWnd", null);
+        if (tray != IntPtr.Zero)
+        {
+            EnableWindow(tray, true);
+            ShowWindowAsync(tray, SW_SHOW);
+        }
+
+        IntPtr sec = IntPtr.Zero;
+        while ((sec = FindWindowEx(IntPtr.Zero, sec, "Shell_SecondaryTrayWnd", null)) != IntPtr.Zero)
+        {
+            EnableWindow(sec, true);
+            ShowWindowAsync(sec, SW_SHOW);
+        }
+    }
+
     private static void SuppressTrayWindow(IntPtr hwnd)
     {
         if (hwnd == IntPtr.Zero) return;
         EnableWindow(hwnd, false);
-        ShowWindow(hwnd, SW_HIDE);
+        ShowWindowAsync(hwnd, SW_HIDE);
         SetWindowPos(hwnd, IntPtr.Zero, 0, 0, 0, 0,
-            SWP_HIDEWINDOW | SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER);
+            SWP_HIDEWINDOW | SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_ASYNCWINDOWPOS);
     }
 
     private static void EnsureFullWorkAreas()
@@ -189,25 +256,19 @@ public static class TaskbarController
         _guardTimer = new System.Windows.Forms.Timer { Interval = 1500 };
         _guardTimer.Tick += (_, _) =>
         {
-            if (!_hidden) return;
+            if (!_hidden || SuppressRestoreDuringSuspend) return;
             try
             {
                 IntPtr tray = FindWindow("Shell_TrayWnd", null);
+                bool needShellSync = false;
                 if (tray != IntPtr.Zero)
                 {
                     GetWindowThreadProcessId(tray, out uint pid);
                     if (tray != _primaryTray || pid != _explorerPid)
                     {
                         _primaryTray = tray;
-                        // Explorer restarted: re-apply auto-hide and re-attach hooks
-                        var abd = new APPBARDATA
-                        {
-                            cbSize = (uint)Marshal.SizeOf<APPBARDATA>(),
-                            hWnd = tray,
-                            lParam = (IntPtr)ABS_AUTOHIDE
-                        };
-                        SHAppBarMessage(ABM_SETSTATE, ref abd);
                         InstallExplorerHooks(tray);
+                        needShellSync = true;
                     }
                     if (IsWindowVisible(tray))
                         SuppressTrayWindow(tray);
@@ -220,7 +281,11 @@ public static class TaskbarController
                         SuppressTrayWindow(sec);
                 }
 
-                EnsureFullWorkAreas();
+                foreach (var scr in Screen.AllScreens)
+                {
+                    if (scr.WorkingArea != scr.Bounds) { needShellSync = true; break; }
+                }
+                if (needShellSync) QueueShellSync(hide: true);
             }
             catch { }
         };
@@ -250,6 +315,7 @@ public static class TaskbarController
     private const uint SWP_NOZORDER = 0x0004;
     private const uint SWP_NOACTIVATE = 0x0010;
     private const uint SWP_HIDEWINDOW = 0x0080;
+    private const uint SWP_ASYNCWINDOWPOS = 0x4000;
     private const uint EVENT_OBJECT_SHOW = 0x8002;
     private const uint EVENT_OBJECT_LOCATIONCHANGE = 0x800B;
     private const uint WINEVENT_OUTOFCONTEXT = 0x0000;
@@ -274,7 +340,7 @@ public static class TaskbarController
     [DllImport("user32.dll", SetLastError = true)] private static extern bool SystemParametersInfo(uint action, uint param, ref RECT rc, uint winIni);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern IntPtr FindWindow(string? cls, string? title);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern IntPtr FindWindowEx(IntPtr parent, IntPtr after, string? cls, string? title);
-    [DllImport("user32.dll")] private static extern bool ShowWindow(IntPtr hWnd, int cmd);
+    [DllImport("user32.dll")] private static extern bool ShowWindowAsync(IntPtr hWnd, int cmd);
     [DllImport("user32.dll")] private static extern bool IsWindowVisible(IntPtr hWnd);
     [DllImport("user32.dll")] private static extern bool EnableWindow(IntPtr hWnd, bool bEnable);
     [DllImport("user32.dll")] private static extern bool SetWindowPos(IntPtr hWnd, IntPtr hWndInsertAfter, int X, int Y, int cx, int cy, uint uFlags);

@@ -82,7 +82,7 @@ internal sealed unsafe class SpotifyMediaReader : IDisposable
     {
         _running = false;
         try { _wakeEvent.Set(); } catch { }
-        try { _thread?.Join(600); } catch { }
+        try { _thread?.Join(100); } catch { }
         _thread = null;
     }
 

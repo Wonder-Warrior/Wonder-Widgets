@@ -86,7 +86,7 @@ internal sealed unsafe class LyricsMediaReader : IDisposable
     {
         _running = false;
         try { _stopEvent.Set(); } catch { }
-        try { _thread?.Join(400); } catch { }
+        try { _thread?.Join(100); } catch { }
         _thread = null;
     }
 

@@ -421,7 +421,9 @@ internal sealed unsafe class ToolbarFlyoutForm : Form
                 try { _animWake.Wait(token); }
                 catch (OperationCanceledException) { break; }
                 if (token.IsCancellationRequested) break;
-                DwmFlush();
+                long dwmT0 = Stopwatch.GetTimestamp();
+                if (DwmFlush() != 0 || (Stopwatch.GetTimestamp() - dwmT0) < (Stopwatch.Frequency / 500))
+                    Thread.Sleep(16);
                 if (Interlocked.CompareExchange(ref _frameQueued, 1, 0) == 0)
                 {
                     try

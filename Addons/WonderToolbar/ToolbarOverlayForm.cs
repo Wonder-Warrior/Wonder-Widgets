@@ -132,15 +132,14 @@ internal sealed unsafe class ToolbarOverlayForm : Form
     {
         base.OnShown(e);
         RebuildSurfaceBounds();
-        if (_isPrimaryHost)
-            RefreshMonitorNow();
-        _workspaces = ToolbarNativeControls.GetVirtualDesktops();
         _wantVisible = _cfg.HideMode != "Always";
         _revealProgress = _wantVisible ? 1f : 0f;
         _revealVel = 0f;
         _lastFrameTs = Stopwatch.GetTimestamp();
         _lastPinnedConfigKey = BuildPinnedConfigKey();
         RenderAndCommit(force: true);
+        // Never block the UI thread on PDH/CoreAudio/SMTC/VirtualDesktop COM during startup or hibernate resume
+        QueueBackgroundPoll(Environment.TickCount64 + 10000);
         if ((_cfg.PinnedTrayApps?.Count ?? 0) > 0)
             RefreshPinnedTrayImmediate();
         StartVsyncLoop();
@@ -238,7 +237,11 @@ internal sealed unsafe class ToolbarOverlayForm : Form
                 try { _animWake.Wait(token); }
                 catch (OperationCanceledException) { break; }
                 if (token.IsCancellationRequested) break;
-                DwmFlush();
+                long dwmT0 = Stopwatch.GetTimestamp();
+                int dwmHr = DwmFlush();
+                // Guard against DwmFlush returning immediately during hibernate/sleep/GPU reset (prevents 100% spin + UI flood!)
+                if (dwmHr != 0 || (Stopwatch.GetTimestamp() - dwmT0) < (Stopwatch.Frequency / 500))
+                    Thread.Sleep(16);
 
                 if (Interlocked.CompareExchange(ref _frameQueued, 1, 0) == 0)
                 {

@@ -713,14 +713,21 @@ public sealed class WallpaperForm : Form
     {
         _mediaReady = false;
         if (!IsDisposed && IsHandleCreated) try { ShowWindow(Handle, SW_HIDE); } catch { }
-        if (_player != null)
-        {
-            try { _player.Shutdown(); } catch { }
-            try { Marshal.ReleaseComObject(_player); } catch { }
-            _player = null;
-        }
+        var player = _player;
+        _player = null;
         _callback = null;
         _activePlaybackPath = "";
+        if (player != null)
+        {
+            // Release Media Foundation player off the UI thread so a DXVA device reset during
+            // sleep/hibernate can NEVER hang the WinForms message pump!
+            ThreadPool.QueueUserWorkItem(_ =>
+            {
+                try { player.Stop(); } catch { }
+                try { player.Shutdown(); } catch { }
+                try { Marshal.ReleaseComObject(player); } catch { }
+            });
+        }
     }
 
     private async Task<bool> BakeVideoWithFfmpegAsync(string inputPath, string outputPath, CancellationToken ct)

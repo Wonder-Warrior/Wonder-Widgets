@@ -237,14 +237,10 @@ public sealed class WonderClockAddon : IWidgetAddon
         _starting = true;
         try
         {
-            // Ensure any missing preset fonts are downloaded BEFORE creating the window.
-            // Runs synchronously on startup if needed so CreateWidgetWindow() ALWAYS executes on the WinForms UI thread!
+            // Ensure any missing preset fonts are downloaded asynchronously without blocking UI thread
             bool needsDownload = _fonts != null && new[] { _cfg.FontDay, _cfg.FontDate, _cfg.FontTime }
                 .Distinct(StringComparer.OrdinalIgnoreCase)
                 .Any(f => !_fonts.IsFontAvailable(f));
-
-            if (needsDownload)
-                Task.Run(() => EnsureConfigFontsAsync(_cfg)).GetAwaiter().GetResult();
 
             RebuildFontsAndMeasure();
             if (_cfg.HasSavedAnchor)
@@ -269,6 +265,21 @@ public sealed class WonderClockAddon : IWidgetAddon
             _timer = new System.Windows.Forms.Timer { Interval = ComputeNextTickIntervalMs() };
             _timer.Tick += (_, _) => CheckClockTick();
             _timer.Start();
+
+            if (needsDownload)
+            {
+                var cfgSnapshot = _cfg;
+                _ = Task.Run(async () =>
+                {
+                    await EnsureConfigFontsAsync(cfgSnapshot);
+                    var w = _window;
+                    if (w != null && !w.IsDisposed && w.IsHandleCreated)
+                    {
+                        try { w.BeginInvoke(() => { if (IsRunning) ApplyLive(save: false); }); }
+                        catch { }
+                    }
+                });
+            }
         }
         finally
         {
