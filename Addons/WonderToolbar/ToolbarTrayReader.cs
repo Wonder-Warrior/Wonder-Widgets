@@ -13,6 +13,7 @@ internal sealed class TrayAppItem : IDisposable
     public string Subtitle { get; init; } = "";
     public string ProcessName { get; init; } = "";
     public string ExePath { get; init; } = "";
+    public string IconUri { get; init; } = "";
     public uint ProcessId { get; init; }
     public IntPtr TrayHwnd { get; init; }
     public uint TrayUid { get; init; }
@@ -83,8 +84,7 @@ internal static class ToolbarTrayReader
         var result = new List<TrayAppItem>();
         if (pinnedProcs == null || pinnedProcs.Count == 0) return result;
 
-        // Read Win11 tooltip labels once from registry only if needed for display names (fast dict lookup)
-        Dictionary<string, string>? tipsByProc = null;
+        Dictionary<string, (string Tip, string ResolvedExe)>? regMeta = null;
 
         foreach (string rawProc in pinnedProcs)
         {
@@ -116,21 +116,29 @@ internal static class ToolbarTrayReader
 
             if (bestPid == 0) continue;
 
+            // Elevated / SYSTEM processes (Taskmgr, nvcontainer, etc.): fall back to registry's resolved ExePath!
+            if (string.IsNullOrWhiteSpace(bestExe))
+            {
+                regMeta ??= LoadNotifyIconMeta();
+                if (regMeta.TryGetValue(proc, out var m) && !string.IsNullOrWhiteSpace(m.ResolvedExe))
+                    bestExe = m.ResolvedExe;
+            }
+
+            string iconUri = ResolveIconSource(bestPid, bestExe);
             string displayName = "";
-            if (!string.IsNullOrEmpty(bestExe) && _prettyNameCache.TryGetValue(bestExe, out var cachedName))
+            string cacheKey = !string.IsNullOrEmpty(bestExe) ? bestExe : proc;
+            if (_prettyNameCache.TryGetValue(cacheKey, out var cachedName))
             {
                 displayName = cachedName;
             }
             else
             {
-                tipsByProc ??= LoadNotifyIconTooltips();
-                if (tipsByProc.TryGetValue(proc, out var tip) && !string.IsNullOrWhiteSpace(tip))
-                    displayName = tip;
+                regMeta ??= LoadNotifyIconMeta();
+                if (regMeta.TryGetValue(proc, out var m) && !string.IsNullOrWhiteSpace(m.Tip))
+                    displayName = m.Tip;
                 else
                     displayName = FormatPrettyAppName(proc, bestExe);
-
-                if (!string.IsNullOrEmpty(bestExe))
-                    _prettyNameCache[bestExe] = displayName;
+                _prettyNameCache[cacheKey] = displayName;
             }
 
             result.Add(new TrayAppItem
@@ -139,6 +147,7 @@ internal static class ToolbarTrayReader
                 Subtitle = proc,
                 ProcessName = proc,
                 ExePath = bestExe,
+                IconUri = iconUri,
                 ProcessId = bestPid,
                 IsLiveWin32Tray = false,
                 Icon = null
@@ -147,9 +156,9 @@ internal static class ToolbarTrayReader
         return result;
     }
 
-    private static Dictionary<string, string> LoadNotifyIconTooltips()
+    private static Dictionary<string, (string Tip, string ResolvedExe)> LoadNotifyIconMeta()
     {
-        var map = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        var map = new Dictionary<string, (string Tip, string ResolvedExe)>(StringComparer.OrdinalIgnoreCase);
         try
         {
             using var root = Registry.CurrentUser.OpenSubKey(@"Control Panel\NotifyIconSettings");
@@ -162,10 +171,18 @@ internal static class ToolbarTrayReader
                     if (sk == null) continue;
                     string rawExe = (sk.GetValue("ExecutablePath") as string ?? "").Trim();
                     if (string.IsNullOrWhiteSpace(rawExe)) continue;
-                    string procName = Path.GetFileNameWithoutExtension(ResolveKnownFolderPath(rawExe));
+                    string resolved = ResolveKnownFolderPath(rawExe);
+                    string procName = Path.GetFileNameWithoutExtension(resolved);
                     string tip = (sk.GetValue("InitialTooltip") as string ?? "").Trim().Split('\n', '\r')[0].Trim();
-                    if (!string.IsNullOrWhiteSpace(procName) && !string.IsNullOrWhiteSpace(tip) && !map.ContainsKey(procName))
-                        map[procName] = tip;
+                    if (string.IsNullOrWhiteSpace(procName)) continue;
+                    if (!map.TryGetValue(procName, out var prev) ||
+                        (string.IsNullOrWhiteSpace(prev.Tip) && !string.IsNullOrWhiteSpace(tip)) ||
+                        (!File.Exists(prev.ResolvedExe) && File.Exists(resolved)))
+                    {
+                        map[procName] = (
+                            !string.IsNullOrWhiteSpace(tip) ? tip : prev.Tip ?? "",
+                            File.Exists(resolved) ? resolved : (prev.ResolvedExe ?? resolved));
+                    }
                 }
                 catch { }
             }
@@ -174,17 +191,152 @@ internal static class ToolbarTrayReader
         return map;
     }
 
+    private static string ResolveIconSource(uint pid, string exePath)
+    {
+        if (pid != 0 && (string.IsNullOrWhiteSpace(exePath) ||
+            exePath.Contains(@"\WindowsApps\", StringComparison.OrdinalIgnoreCase) ||
+            exePath.Contains(@"\SystemApps\", StringComparison.OrdinalIgnoreCase)))
+        {
+            string aumid = QueryProcessAumid(pid);
+            if (!string.IsNullOrWhiteSpace(aumid))
+                return $"shell:AppsFolder\\{aumid}";
+        }
+        return exePath;
+    }
+
     public static Bitmap? ExtractExeIcon(string path, int size = 24)
     {
-        if (string.IsNullOrWhiteSpace(path) || !File.Exists(path)) return null;
+        if (string.IsNullOrWhiteSpace(path)) return null;
+        bool isShell = path.StartsWith("shell:", StringComparison.OrdinalIgnoreCase);
+        if (!isShell && !File.Exists(path)) return null;
+
+        // 1. High-DPI IShellItemImageFactory (works on shell:AppsFolder Store apps, WindowsApps, System32, DriverStore, & modern EXEs!)
+        var shellBmp = ExtractShellImageBitmap(path, size);
+        if (shellBmp != null) return shellBmp;
+        if (isShell) return null;
+
+        // 2. Direct PE resource icon extraction
+        try
+        {
+            var hIcons = new IntPtr[1];
+            var ids = new uint[1];
+            if (PrivateExtractIconsW(path, 0, Math.Max(32, size), Math.Max(32, size), hIcons, ids, 1, 0) > 0 && hIcons[0] != IntPtr.Zero)
+            {
+                try
+                {
+                    using var ico = Icon.FromHandle(hIcons[0]);
+                    using var raw = ico.ToBitmap();
+                    return ResizeTrayBitmap(raw, size);
+                }
+                finally { DestroyIcon(hIcons[0]); }
+            }
+        }
+        catch { }
+
+        // 3. Classic Icon.ExtractAssociatedIcon fallback
         try
         {
             using var ico = Icon.ExtractAssociatedIcon(path);
             if (ico == null) return null;
             using var raw = ico.ToBitmap();
-            return new Bitmap(raw, size, size);
+            return ResizeTrayBitmap(raw, size);
         }
         catch { return null; }
+    }
+
+    private static Bitmap? ExtractShellImageBitmap(string path, int size)
+    {
+        try
+        {
+            Guid iidFac = new("bcc18b79-ba16-442f-80c4-8a59c30c463b");
+            if (SHCreateItemFromParsingName(path, IntPtr.Zero, in iidFac, out IShellItemImageFactory? fac) != 0 || fac == null)
+                return null;
+            IntPtr hbm = IntPtr.Zero;
+            try
+            {
+                int req = Math.Max(48, size * 2);
+                uint[] flags = path.StartsWith("shell:", StringComparison.OrdinalIgnoreCase)
+                    ? [0x00000004u | 0x00000001u, 0x00000001u, 0u]
+                    : [0x00000004u | 0x00000001u];
+                foreach (uint fl in flags)
+                {
+                    if (hbm != IntPtr.Zero) { DeleteObject(hbm); hbm = IntPtr.Zero; }
+                    if (fac.GetImage(new SIZE_STRUCT { cx = req, cy = req }, fl, out hbm) == 0 && hbm != IntPtr.Zero)
+                    {
+                        using var raw = HBitmapToPArgb(hbm);
+                        if (raw != null) return ResizeTrayBitmap(raw, size);
+                    }
+                }
+            }
+            finally
+            {
+                if (hbm != IntPtr.Zero) DeleteObject(hbm);
+                Marshal.ReleaseComObject(fac);
+            }
+        }
+        catch { }
+        return null;
+    }
+
+    private static Bitmap? HBitmapToPArgb(IntPtr hBitmap)
+    {
+        if (hBitmap == IntPtr.Zero) return null;
+        if (GetObjectBitmap(hBitmap, Marshal.SizeOf<BITMAP_STRUCT>(), out var bm) == 0 || bm.bmWidth <= 0 || bm.bmHeight <= 0)
+            return null;
+        int w = bm.bmWidth, h = bm.bmHeight;
+        var bmi = new BITMAPINFOHEADER_DIB
+        {
+            biSize = (uint)Marshal.SizeOf<BITMAPINFOHEADER_DIB>(),
+            biWidth = w, biHeight = -h, biPlanes = 1, biBitCount = 32, biCompression = 0
+        };
+        byte[] buf = new byte[w * h * 4];
+        IntPtr dc = GetDC(IntPtr.Zero);
+        try { if (GetDIBits(dc, hBitmap, 0, (uint)h, buf, ref bmi, 0) == 0) return null; }
+        finally { ReleaseDC(IntPtr.Zero, dc); }
+
+        bool hasAlpha = false, hasRgb = false;
+        for (int i = 0; i + 3 < buf.Length; i += 4)
+        {
+            if (buf[i + 3] > 0) hasAlpha = true;
+            if (buf[i] > 0 || buf[i + 1] > 0 || buf[i + 2] > 0) hasRgb = true;
+            if (hasAlpha && hasRgb) break;
+        }
+        if (!hasRgb) return null;
+        if (!hasAlpha)
+        {
+            for (int i = 3; i < buf.Length; i += 4) buf[i] = 255;
+        }
+        else
+        {
+            for (int i = 0; i + 3 < buf.Length; i += 4)
+            {
+                byte a = buf[i + 3];
+                if (a == 0) buf[i] = buf[i + 1] = buf[i + 2] = 0;
+                else if (a < 255)
+                {
+                    buf[i] = (byte)((buf[i] * a + 127) / 255);
+                    buf[i + 1] = (byte)((buf[i + 1] * a + 127) / 255);
+                    buf[i + 2] = (byte)((buf[i + 2] * a + 127) / 255);
+                }
+            }
+        }
+        var dst = new Bitmap(w, h, System.Drawing.Imaging.PixelFormat.Format32bppPArgb);
+        var data = dst.LockBits(new Rectangle(0, 0, w, h), System.Drawing.Imaging.ImageLockMode.WriteOnly, System.Drawing.Imaging.PixelFormat.Format32bppPArgb);
+        try { Marshal.Copy(buf, 0, data.Scan0, buf.Length); }
+        finally { dst.UnlockBits(data); }
+        return dst;
+    }
+
+    private static Bitmap ResizeTrayBitmap(Bitmap src, int size)
+    {
+        var dst = new Bitmap(size, size, System.Drawing.Imaging.PixelFormat.Format32bppPArgb);
+        using var g = Graphics.FromImage(dst);
+        g.Clear(Color.Transparent);
+        g.InterpolationMode = System.Drawing.Drawing2D.InterpolationMode.HighQualityBicubic;
+        g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+        g.PixelOffsetMode = System.Drawing.Drawing2D.PixelOffsetMode.HighQuality;
+        g.DrawImage(src, 0, 0, size, size);
+        return dst;
     }
 
     public static List<TrayAppItem> EnumerateTrayApps()
@@ -619,7 +771,7 @@ internal static class ToolbarTrayReader
 
     private static void ReadWin11NotifyIconSettings(List<TrayAppItem> items, HashSet<string> seenProcs)
     {
-        // Group all running processes by process name so we prefer the PID that actually owns a window
+        // Group all running processes by process name (including elevated/SYSTEM apps whose QueryProcessPath fails!)
         var runningByName = new Dictionary<string, (uint Pid, string Path)>(StringComparer.OrdinalIgnoreCase);
 
         foreach (var p in Process.GetProcesses())
@@ -632,13 +784,12 @@ internal static class ToolbarTrayReader
                 if (!runningByName.TryGetValue(p.ProcessName, out var existing))
                 {
                     string path = QueryProcessPath(pid);
-                    if (!string.IsNullOrWhiteSpace(path))
-                        runningByName[p.ProcessName] = (pid, path);
+                    runningByName[p.ProcessName] = (pid, path);
                 }
-                else if (hasWin)
+                else if (hasWin || string.IsNullOrEmpty(existing.Path))
                 {
-                    // Prefer the main UI PID over renderer/helper child PIDs
-                    runningByName[p.ProcessName] = (pid, existing.Path);
+                    string path = !string.IsNullOrEmpty(existing.Path) ? existing.Path : QueryProcessPath(pid);
+                    runningByName[p.ProcessName] = (hasWin ? pid : existing.Pid, path);
                 }
             }
             catch { }
@@ -648,7 +799,7 @@ internal static class ToolbarTrayReader
         using var root = Registry.CurrentUser.OpenSubKey(@"Control Panel\NotifyIconSettings");
         if (root == null) return;
 
-        // Collect best tooltip per unique running process (avoids duplicates across app updates)
+        // Collect best tooltip & valid exe path per unique running process
         var candidates = new Dictionary<string, (uint Pid, string Exe, string Tip)>(StringComparer.OrdinalIgnoreCase);
 
         foreach (string subName in root.GetSubKeyNames())
@@ -666,11 +817,17 @@ internal static class ToolbarTrayReader
                 if (seenProcs.Contains(procName)) continue;
                 if (!runningByName.TryGetValue(procName, out var hit)) continue;
 
+                // Use live process path when accessible; fall back to registry's resolved path for elevated/SYSTEM apps!
+                string bestExe = !string.IsNullOrWhiteSpace(hit.Path) ? hit.Path : resolvedExe;
                 string tip = (sk.GetValue("InitialTooltip") as string ?? "").Trim().Split('\n', '\r')[0].Trim();
                 if (!candidates.TryGetValue(procName, out var prev) ||
-                    (string.IsNullOrWhiteSpace(prev.Tip) && !string.IsNullOrWhiteSpace(tip)))
+                    (string.IsNullOrWhiteSpace(prev.Tip) && !string.IsNullOrWhiteSpace(tip)) ||
+                    (!File.Exists(prev.Exe) && File.Exists(bestExe)))
                 {
-                    candidates[procName] = (hit.Pid, hit.Path, tip);
+                    candidates[procName] = (
+                        hit.Pid,
+                        File.Exists(bestExe) ? bestExe : (prev.Exe ?? bestExe),
+                        !string.IsNullOrWhiteSpace(tip) ? tip : (prev.Tip ?? ""));
                 }
             }
             catch { }
@@ -682,6 +839,7 @@ internal static class ToolbarTrayReader
             string title = !string.IsNullOrWhiteSpace(info.Tip)
                 ? info.Tip
                 : FormatPrettyAppName(procName, info.Exe);
+            string iconSrc = ResolveIconSource(info.Pid, info.Exe);
 
             items.Add(new TrayAppItem
             {
@@ -689,9 +847,10 @@ internal static class ToolbarTrayReader
                 Subtitle = procName,
                 ProcessName = procName,
                 ExePath = info.Exe,
+                IconUri = iconSrc,
                 ProcessId = info.Pid,
                 IsLiveWin32Tray = false,
-                Icon = ExtractBitmapFromExe(info.Exe)
+                Icon = ExtractExeIcon(iconSrc, 24) ?? ExtractExeIcon(info.Exe, 24)
             });
         }
     }
@@ -727,7 +886,14 @@ internal static class ToolbarTrayReader
             "{6D809377-6AF0-444B-8957-A3773F02200E}" => Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles),
             "{7C5A40EF-A0FB-4BFC-874A-C0F2E0B9FA8E}" => Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86),
             "{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}" => Environment.GetFolderPath(Environment.SpecialFolder.System),
+            "{D65231B0-B2F1-4857-A4CE-A8E7C6EA7D27}" => Environment.GetFolderPath(Environment.SpecialFolder.SystemX86),
             "{F38BF404-1D43-42F2-9305-67DE0B28FC23}" => Environment.GetFolderPath(Environment.SpecialFolder.Windows),
+            "{F1B32785-6FBA-4FCF-9D55-7B8E7F157091}" => Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+            "{3EB685DB-65F9-4CF6-A03A-E3EF65729F3D}" => Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
+            "{62AB5D82-FDC1-4DC3-A9DD-070D1D495D97}" => Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData),
+            "{5E6C858F-0E22-4760-9AFE-EA3317B67173}" => Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
+            "{F7F1ED05-9F6D-47A2-AAAE-29D317C6F066}" => Environment.GetFolderPath(Environment.SpecialFolder.CommonProgramFiles),
+            "{DE974D24-D9C6-4D3E-BF91-F4455120B917}" => Environment.GetFolderPath(Environment.SpecialFolder.CommonProgramFilesX86),
             _ => null
         };
         return baseDir != null ? Path.Combine(baseDir, tail) : raw;
@@ -745,17 +911,21 @@ internal static class ToolbarTrayReader
         catch { return null; }
     }
 
-    private static Bitmap? ExtractBitmapFromExe(string path)
+    private static Bitmap? ExtractBitmapFromExe(string path) => ExtractExeIcon(path, 24);
+
+    private static string QueryProcessAumid(uint pid)
     {
-        if (string.IsNullOrWhiteSpace(path) || !File.Exists(path)) return null;
+        if (pid == 0) return "";
+        IntPtr h = OpenProcess(0x1000, false, pid);
+        if (h == IntPtr.Zero) return "";
         try
         {
-            using var ico = Icon.ExtractAssociatedIcon(path);
-            if (ico == null) return null;
-            using var raw = ico.ToBitmap();
-            return new Bitmap(raw, 24, 24);
+            uint len = 256;
+            var sb = new StringBuilder(256);
+            return GetApplicationUserModelId(h, ref len, sb) == 0 && len > 1 ? sb.ToString() : "";
         }
-        catch { return null; }
+        catch { return ""; }
+        finally { CloseHandle(h); }
     }
 
     private static string QueryProcessPath(uint pid)
@@ -788,6 +958,22 @@ internal static class ToolbarTrayReader
         GetWindowTextW(hwnd, sb, sb.Capacity);
         return sb.ToString();
     }
+
+    [StructLayout(LayoutKind.Sequential)] private struct SIZE_STRUCT { public int cx, cy; }
+    [StructLayout(LayoutKind.Sequential)] private struct BITMAP_STRUCT { public int bmType, bmWidth, bmHeight, bmWidthBytes; public ushort bmPlanes, bmBitsPixel; public IntPtr bmBits; }
+    [StructLayout(LayoutKind.Sequential)] private struct BITMAPINFOHEADER_DIB { public uint biSize; public int biWidth, biHeight; public ushort biPlanes, biBitCount; public uint biCompression, biSizeImage; public int biXPelsPerMeter, biYPelsPerMeter; public uint biClrUsed, biClrImportant; }
+    [ComImport, InterfaceType(ComInterfaceType.InterfaceIsIUnknown), Guid("bcc18b79-ba16-442f-80c4-8a59c30c463b")]
+    private interface IShellItemImageFactory { [PreserveSig] int GetImage(SIZE_STRUCT size, uint flags, out IntPtr phbm); }
+
+    [DllImport("shell32.dll", CharSet = CharSet.Unicode)] private static extern int SHCreateItemFromParsingName(string pszPath, IntPtr pbc, in Guid riid, [MarshalAs(UnmanagedType.Interface)] out IShellItemImageFactory? ppv);
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] private static extern int GetApplicationUserModelId(IntPtr hProcess, ref uint applicationUserModelIdLength, [Out] StringBuilder applicationUserModelId);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern uint PrivateExtractIconsW(string szFileName, int nIconIndex, int cxIcon, int cyIcon, [Out] IntPtr[] phicon, [Out] uint[] piconid, uint nIcons, uint flags);
+    [DllImport("user32.dll")] private static extern bool DestroyIcon(IntPtr hIcon);
+    [DllImport("gdi32.dll")] private static extern bool DeleteObject(IntPtr hObject);
+    [DllImport("gdi32.dll", EntryPoint = "GetObjectW")] private static extern int GetObjectBitmap(IntPtr hObj, int cbBuffer, out BITMAP_STRUCT lpvObject);
+    [DllImport("gdi32.dll")] private static extern int GetDIBits(IntPtr hdc, IntPtr hbm, uint start, uint cLines, [Out] byte[] lpvBits, ref BITMAPINFOHEADER_DIB lpbmi, uint usage);
+    [DllImport("user32.dll")] private static extern IntPtr GetDC(IntPtr hWnd);
+    [DllImport("user32.dll")] private static extern int ReleaseDC(IntPtr hWnd, IntPtr hDC);
 
     private delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);
     [DllImport("user32.dll")] private static extern bool EnumWindows(EnumWindowsProc lpEnumFunc, IntPtr lParam);

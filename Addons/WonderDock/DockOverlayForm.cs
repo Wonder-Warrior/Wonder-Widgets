@@ -691,7 +691,13 @@ internal sealed unsafe class DockOverlayForm : Form
                         item.ProcessName = pin.ProcessName;
                         item.LaunchPath = pin.TargetPath;
                         item.LaunchArgs = pin.Arguments;
-                        item.IconPath = string.IsNullOrWhiteSpace(pin.IconPath) ? pin.TargetPath : pin.IconPath;
+                        // Prefer .lnk / .url TargetPath so pinned custom-icon shortcuts (PWAs, games) always keep their real icon!
+                        string pinIcon = (!string.IsNullOrWhiteSpace(pin.TargetPath) &&
+                            (pin.TargetPath.EndsWith(".lnk", StringComparison.OrdinalIgnoreCase) || pin.TargetPath.EndsWith(".url", StringComparison.OrdinalIgnoreCase)) &&
+                            File.Exists(pin.TargetPath))
+                            ? pin.TargetPath
+                            : (string.IsNullOrWhiteSpace(pin.IconPath) ? pin.TargetPath : pin.IconPath);
+                        item.IconPath = pinIcon;
                         item.IsPinned = true;
                         item.ModuleIndex = modIdx;
                         item.PinnedIndex = pinIdx;
@@ -702,8 +708,13 @@ internal sealed unsafe class DockOverlayForm : Form
                             item.IsFocused = matched.Any(x => x.IsFocused);
                             item.WindowCount = matched.Count;
                             foreach (var mw in matched) item.Windows.Add(mw.Hwnd);
-                            if (string.IsNullOrWhiteSpace(item.IconPath) && !string.IsNullOrWhiteSpace(matched[0].ExePath))
-                                item.IconPath = matched[0].ExePath;
+                            bool iconMissing = string.IsNullOrWhiteSpace(item.IconPath) ||
+                                (!item.IconPath.StartsWith("shell:", StringComparison.OrdinalIgnoreCase) && !File.Exists(item.IconPath));
+                            if (iconMissing)
+                            {
+                                string liveIcon = !string.IsNullOrWhiteSpace(matched[0].IconUri) ? matched[0].IconUri : matched[0].ExePath;
+                                if (!string.IsNullOrWhiteSpace(liveIcon)) item.IconPath = liveIcon;
+                            }
                         }
                         else
                         {
@@ -731,7 +742,7 @@ internal sealed unsafe class DockOverlayForm : Form
                         item.ProcessName = proc;
                         item.LaunchPath = wins[0].ExePath;
                         item.LaunchArgs = "";
-                        item.IconPath = wins[0].ExePath;
+                        item.IconPath = !string.IsNullOrWhiteSpace(wins[0].IconUri) ? wins[0].IconUri : wins[0].ExePath;
                         item.IsPinned = false;
                         item.IsRunning = true;
                         item.IsFocused = wins.Any(x => x.IsFocused);

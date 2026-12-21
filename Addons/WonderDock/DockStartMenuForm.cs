@@ -152,7 +152,8 @@ internal sealed unsafe class DockStartMenuForm : Form
             {
                 Name = a.Name,
                 TargetPath = a.ShortcutPath,
-                IconPath = !string.IsNullOrWhiteSpace(a.ResolvedExe) && File.Exists(a.ResolvedExe) ? a.ResolvedExe : a.ShortcutPath,
+                // Always prefer .lnk / .url / shell: ShortcutPath so custom icons (YouTube, VALORANT, Roblox, etc.) are preserved!
+                IconPath = !string.IsNullOrWhiteSpace(a.ShortcutPath) ? a.ShortcutPath : a.ResolvedExe,
                 ProcessName = a.ProcessName,
                 IsPinned = IsPinnedToStart(a.Name, a.ShortcutPath)
             }).ToList();
@@ -652,14 +653,23 @@ internal sealed unsafe class DockStartMenuForm : Form
             ? _cfg.StartMenuPinnedApps
             : (_cfg.StartMenuPinnedApps.Count > 0 ? _cfg.StartMenuPinnedApps : _cfg.PinnedApps);
 
-        var list = sourcePins.Select(p => new DisplayApp
+        var list = sourcePins.Select(p =>
         {
-            Name = string.IsNullOrWhiteSpace(p.Name) ? p.ProcessName : p.Name,
-            TargetPath = p.TargetPath,
-            IconPath = string.IsNullOrWhiteSpace(p.IconPath) ? p.TargetPath : p.IconPath,
-            ProcessName = p.ProcessName,
-            Arguments = p.Arguments,
-            IsPinned = true
+            // Prefer .lnk / .url TargetPath when present so pinned shortcuts (e.g. YouTube.lnk) use their own custom icon!
+            string preferredIcon = (!string.IsNullOrWhiteSpace(p.TargetPath) &&
+                (p.TargetPath.EndsWith(".lnk", StringComparison.OrdinalIgnoreCase) || p.TargetPath.EndsWith(".url", StringComparison.OrdinalIgnoreCase)) &&
+                File.Exists(p.TargetPath))
+                ? p.TargetPath
+                : (string.IsNullOrWhiteSpace(p.IconPath) ? p.TargetPath : p.IconPath);
+            return new DisplayApp
+            {
+                Name = string.IsNullOrWhiteSpace(p.Name) ? p.ProcessName : p.Name,
+                TargetPath = p.TargetPath,
+                IconPath = preferredIcon,
+                ProcessName = p.ProcessName,
+                Arguments = p.Arguments,
+                IsPinned = true
+            };
         }).ToList();
 
         if (!_cfg.HasCustomStartPins && list.Count < 15 && _allApps.Count > 0)
@@ -677,21 +687,20 @@ internal sealed unsafe class DockStartMenuForm : Form
 
     private Bitmap GetAppIcon(DisplayApp app)
     {
-        string key = $"sm:{app.IconPath}|{app.Name}";
+        string key = $"sm:{app.IconPath}|{app.TargetPath}|{app.Name}";
         if (_localIcons.TryGetValue(key, out var cached)) return cached;
 
-        // Compact 48x48 transient cache (160 icons = ~1.4 MB, disposed on close) so scrolling never thrashes
-        if (_localIcons.Count > 160)
+        // Compact 48x48 transient cache (220 icons = ~1.9 MB, disposed on close) isolated from Dock's icon cache!
+        if (_localIcons.Count > 220)
         {
             var oldest = _localIcons.Keys.First();
             _localIcons[oldest].Dispose();
             _localIcons.Remove(oldest);
         }
 
-        var extracted = _tracker.GetOrExtractIcon(key, app.IconPath, IntPtr.Zero, app.Name);
-        var copy = new Bitmap(extracted, 48, 48);
-        _localIcons[key] = copy;
-        return copy;
+        var bmp = _tracker.ExtractIconBitmapStandalone(app.IconPath, app.TargetPath, app.Name, 48);
+        _localIcons[key] = bmp;
+        return bmp;
     }
 
     private void RenderAndCommit()

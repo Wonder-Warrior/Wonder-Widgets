@@ -185,10 +185,13 @@ internal sealed unsafe class ToolbarOverlayForm : Form
         _pinnedTrayItems = found;
         foreach (var item in found)
         {
-            if (!string.IsNullOrWhiteSpace(item.ExePath) && !_pinnedIconCache.ContainsKey(item.ExePath))
+            string iconKey = !string.IsNullOrWhiteSpace(item.IconUri) ? item.IconUri : item.ExePath;
+            if (!string.IsNullOrWhiteSpace(iconKey) && !_pinnedIconCache.ContainsKey(iconKey))
             {
-                var bmp = ToolbarTrayReader.ExtractExeIcon(item.ExePath, 24);
-                if (bmp != null) _pinnedIconCache[item.ExePath] = bmp;
+                var bmp = ToolbarTrayReader.ExtractExeIcon(iconKey, 24)
+                       ?? (!string.IsNullOrWhiteSpace(item.ExePath) && item.ExePath != iconKey
+                           ? ToolbarTrayReader.ExtractExeIcon(item.ExePath, 24) : null);
+                if (bmp != null) _pinnedIconCache[iconKey] = bmp;
             }
         }
         if (!_animWake.IsSet) RenderAndCommit(force: false);
@@ -998,7 +1001,8 @@ internal sealed unsafe class ToolbarOverlayForm : Form
                     {
                         var pApp = _pinnedTrayItems[pi];
                         string pKey = !string.IsNullOrWhiteSpace(pApp.ProcessName) ? pApp.ProcessName : pApp.Name;
-                        Bitmap? pIcon = !string.IsNullOrWhiteSpace(pApp.ExePath) && _pinnedIconCache.TryGetValue(pApp.ExePath, out var cachedIco)
+                        string iconKey = !string.IsNullOrWhiteSpace(pApp.IconUri) ? pApp.IconUri : pApp.ExePath;
+                        Bitmap? pIcon = !string.IsNullOrWhiteSpace(iconKey) && _pinnedIconCache.TryGetValue(iconKey, out var cachedIco)
                             ? cachedIco : null;
                         list.Add(new ZoneItem
                         {

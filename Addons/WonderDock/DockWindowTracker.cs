@@ -58,14 +58,41 @@ internal sealed class DockWindowTracker : IDisposable
             {
                 string tl = target.Trim().ToLowerInvariant();
                 if (tl.StartsWith("http://") || tl.StartsWith("https://") ||
-                    tl.EndsWith(".url") || tl.EndsWith(".chm") || tl.EndsWith(".txt") || tl.EndsWith(".pdf") ||
+                    tl.EndsWith(".chm") || tl.EndsWith(".txt") || tl.EndsWith(".pdf") ||
                     tl.Contains("unins000.exe") || tl.Contains("uninstall.exe"))
                     return true;
             }
             return false;
         }
 
-        // 1. Start Menu .lnk shortcuts (recursive)
+        static void TryAddUrlShortcut(string urlFile, HashSet<string> seenSet, List<StartMenuAppEntry> dest)
+        {
+            try
+            {
+                string name = Path.GetFileNameWithoutExtension(urlFile);
+                if (IsJunkEntry(name, "")) return;
+                string url = "";
+                string iconFile = "";
+                foreach (var rawLine in File.ReadLines(urlFile))
+                {
+                    string line = rawLine.Trim();
+                    if (line.StartsWith("URL=", StringComparison.OrdinalIgnoreCase))
+                        url = line[4..].Trim();
+                    else if (line.StartsWith("IconFile=", StringComparison.OrdinalIgnoreCase))
+                        iconFile = line[9..].Trim();
+                }
+                if (string.IsNullOrWhiteSpace(url)) return;
+                // Only include native protocol game/app launchers (steam://, epic, uplay, etc.), skip web links
+                if (url.StartsWith("http://", StringComparison.OrdinalIgnoreCase) ||
+                    url.StartsWith("https://", StringComparison.OrdinalIgnoreCase))
+                    return;
+                if (!seenSet.Add(name)) return;
+                dest.Add(new StartMenuAppEntry(name, urlFile, iconFile, GuessProcessName(name)));
+            }
+            catch { }
+        }
+
+        // 1. Start Menu .lnk & game .url shortcuts (recursive)
         string[] recursiveRoots =
         [
             Environment.GetFolderPath(Environment.SpecialFolder.CommonStartMenu),
@@ -89,6 +116,8 @@ internal sealed class DockWindowTracker : IDisposable
                         : GuessProcessName(name);
                     entries.Add(new StartMenuAppEntry(name, lnk, target, proc));
                 }
+                foreach (string urlFile in Directory.EnumerateFiles(root, "*.url", SearchOption.AllDirectories))
+                    TryAddUrlShortcut(urlFile, seen, entries);
             }
             catch { }
         }
@@ -108,7 +137,7 @@ internal sealed class DockWindowTracker : IDisposable
             entries.Add(new StartMenuAppEntry(name, launch, resolved, proc));
         }
 
-        // 3. Desktop .lnk shortcuts (top-level only, catches portable apps & games not in Start Menu)
+        // 3. Desktop .lnk & game .url shortcuts (top-level only, catches portable apps & games not in Start Menu)
         string[] desktopRoots =
         [
             Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory),
@@ -132,6 +161,8 @@ internal sealed class DockWindowTracker : IDisposable
                         : GuessProcessName(name);
                     entries.Add(new StartMenuAppEntry(name, lnk, target, proc));
                 }
+                foreach (string urlFile in Directory.EnumerateFiles(root, "*.url", SearchOption.TopDirectoryOnly))
+                    TryAddUrlShortcut(urlFile, seen, entries);
             }
             catch { }
         }
@@ -279,7 +310,68 @@ internal sealed class DockWindowTracker : IDisposable
         return "";
     }
 
-    public sealed record RunningWindowInfo(IntPtr Hwnd, uint Pid, string ProcessName, string ExePath, string Title, bool IsFocused, bool IsMinimized);
+    public static (string IconFile, int IconIndex) ResolveShortcutIconLocation(string lnkPath)
+    {
+        if (!File.Exists(lnkPath)) return ("", 0);
+        IShellLinkW? link = null;
+        try
+        {
+            link = (IShellLinkW)new ShellLinkCom();
+            if (link is IPersistFile pf)
+            {
+                pf.Load(lnkPath, 0);
+                var sb = new StringBuilder(520);
+                link.GetIconLocation(sb, sb.Capacity, out int idx);
+                string raw = sb.ToString().Trim();
+                if (!string.IsNullOrEmpty(raw))
+                {
+                    string expanded = Environment.ExpandEnvironmentVariables(raw).Replace('/', '\\');
+                    return (expanded, idx);
+                }
+            }
+        }
+        catch { }
+        finally
+        {
+            if (link != null) try { Marshal.ReleaseComObject(link); } catch { }
+        }
+        return ("", 0);
+    }
+
+    public sealed record RunningWindowInfo(IntPtr Hwnd, uint Pid, string ProcessName, string ExePath, string IconUri, string Title, bool IsFocused, bool IsMinimized);
+
+    private readonly Dictionary<uint, string> _pidAumidCache = new();
+
+    private string QueryProcessAumidCached(uint pid)
+    {
+        if (_pidAumidCache.TryGetValue(pid, out var cached)) return cached;
+        string aumid = "";
+        IntPtr h = OpenProcess(0x1000 /* PROCESS_QUERY_LIMITED_INFORMATION */, false, pid);
+        if (h != IntPtr.Zero)
+        {
+            try
+            {
+                uint len = 256;
+                var sb = new StringBuilder(256);
+                if (GetApplicationUserModelId(h, ref len, sb) == 0 && len > 1)
+                    aumid = sb.ToString();
+            }
+            catch { }
+            finally { CloseHandle(h); }
+        }
+        _pidAumidCache[pid] = aumid;
+        return aumid;
+    }
+
+    private static string ResolveElevatedSystemExe(string procName)
+    {
+        if (string.IsNullOrWhiteSpace(procName)) return "";
+        string sys32 = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), procName + ".exe");
+        if (File.Exists(sys32)) return sys32;
+        string winDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), procName + ".exe");
+        if (File.Exists(winDir)) return winDir;
+        return "";
+    }
 
     public List<RunningWindowInfo> SnapshotRunningWindows(IntPtr ignoreSelfHwnd)
     {
@@ -322,6 +414,19 @@ internal sealed class DockWindowTracker : IDisposable
                 }
             }
 
+            // Elevated / PPL processes (e.g. Task Manager): QueryFullProcessImageName can fail; fall back cleanly!
+            if (string.IsNullOrEmpty(procName))
+            {
+                try
+                {
+                    using var p = Process.GetProcessById((int)pid);
+                    procName = p.ProcessName;
+                    if (string.IsNullOrEmpty(exePath))
+                        exePath = ResolveElevatedSystemExe(procName);
+                }
+                catch { }
+            }
+
             if (string.IsNullOrEmpty(procName) || IgnoredProcesses.Contains(procName))
             {
                 // Allow WonderWidgets Dashboard window itself to appear on dock, just not desktop widget overlays
@@ -335,16 +440,32 @@ internal sealed class DockWindowTracker : IDisposable
                 if ((rc.Right - rc.Left) < 80 || (rc.Bottom - rc.Top) < 50) return true;
             }
 
+            // Prefer shell:AppsFolder\<AUMID> for MSIX / Store / WindowsApps processes so they always get crisp unplated icons!
+            string iconUri = exePath;
+            if (string.IsNullOrEmpty(exePath) ||
+                exePath.Contains(@"\WindowsApps\", StringComparison.OrdinalIgnoreCase) ||
+                exePath.Contains(@"\SystemApps\", StringComparison.OrdinalIgnoreCase))
+            {
+                string aumid = QueryProcessAumidCached(pid);
+                if (!string.IsNullOrWhiteSpace(aumid))
+                    iconUri = $"shell:AppsFolder\\{aumid}";
+            }
+
             seenPids.Add(pid);
-            list.Add(new RunningWindowInfo(hwnd, pid, procName, exePath, title, hwnd == fg, iconic));
+            list.Add(new RunningWindowInfo(hwnd, pid, procName, exePath, iconUri, title, hwnd == fg, iconic));
             return true;
         }, IntPtr.Zero);
 
-        // Prune dead PIDs from cache periodically
+        // Prune dead PIDs from caches periodically
         if (_pidPathCache.Count > 64)
         {
             foreach (var k in _pidPathCache.Keys.Where(k => !seenPids.Contains(k)).ToList())
                 _pidPathCache.Remove(k);
+        }
+        if (_pidAumidCache.Count > 64)
+        {
+            foreach (var k in _pidAumidCache.Keys.Where(k => !seenPids.Contains(k)).ToList())
+                _pidAumidCache.Remove(k);
         }
 
         return list;
@@ -418,53 +539,159 @@ internal sealed class DockWindowTracker : IDisposable
             }
         }
 
-        Bitmap? bmp = null;
+        var bmp = ExtractIconCore(filePath, null, hwnd, fallbackLabel, 96);
+        _iconCache[cacheKey] = bmp;
+        return bmp;
+    }
 
-        // 1. Custom PNG/ICO file
-        if (!string.IsNullOrWhiteSpace(filePath) && File.Exists(filePath) &&
-            filePath.EndsWith(".png", StringComparison.OrdinalIgnoreCase))
+    /// <summary>
+    /// Standalone extractor for transient Start Menu icons so scrolling 160+ installed apps
+    /// never pollutes or evicts the Dock's live icon cache.
+    /// </summary>
+    public Bitmap ExtractIconBitmapStandalone(string? primaryPath, string? fallbackPath, string fallbackLabel, int targetSize = 48) =>
+        ExtractIconCore(primaryPath, fallbackPath, IntPtr.Zero, fallbackLabel, targetSize);
+
+    private static Bitmap ExtractIconCore(string? filePath, string? fallbackPath, IntPtr hwnd, string fallbackLabel, int targetSize)
+    {
+        Bitmap? bmp = TryExtractFromAnySource(filePath, targetSize);
+        if (bmp == null && !string.IsNullOrWhiteSpace(fallbackPath) && !fallbackPath.Equals(filePath, StringComparison.OrdinalIgnoreCase))
+            bmp = TryExtractFromAnySource(fallbackPath, targetSize);
+
+        // Live window icon handle (WM_GETICON / GCLP_HICON)
+        if (bmp == null && hwnd != IntPtr.Zero && IsWindow(hwnd))
+            bmp = ExtractWindowIcon(hwnd, targetSize);
+
+        return bmp ?? CreateFallbackMonogram(fallbackLabel);
+    }
+
+    private static Bitmap? TryExtractFromAnySource(string? filePath, int targetSize)
+    {
+        if (string.IsNullOrWhiteSpace(filePath)) return null;
+        string normalized = filePath.StartsWith("shell:", StringComparison.OrdinalIgnoreCase)
+            ? filePath
+            : Environment.ExpandEnvironmentVariables(filePath).Replace('/', '\\');
+
+        // 1. Direct image or .ico file
+        if (File.Exists(normalized))
+        {
+            if (normalized.EndsWith(".png", StringComparison.OrdinalIgnoreCase) ||
+                normalized.EndsWith(".jpg", StringComparison.OrdinalIgnoreCase) ||
+                normalized.EndsWith(".bmp", StringComparison.OrdinalIgnoreCase))
+            {
+                try { using var raw = new Bitmap(normalized); return ResizeToIconBitmap(raw, targetSize); }
+                catch { }
+            }
+            if (normalized.EndsWith(".ico", StringComparison.OrdinalIgnoreCase))
+            {
+                var icoBmp = ExtractFromExplicitIconLocation(normalized, 0, targetSize);
+                if (icoBmp != null) return icoBmp;
+            }
+        }
+
+        // 2. Steam / Epic .url game shortcuts (parse IconFile= & IconIndex=)
+        if (normalized.EndsWith(".url", StringComparison.OrdinalIgnoreCase) && File.Exists(normalized))
         {
             try
             {
-                using var raw = new Bitmap(filePath);
-                bmp = ResizeToIconBitmap(raw, 96);
-            }
-            catch { }
-        }
-
-        // 2. Shell high-DPI icon from shell:AppsFolder, .lnk (preferring .lnk's own custom icon!), or .exe
-        if (bmp == null && !string.IsNullOrWhiteSpace(filePath))
-        {
-            if (filePath.StartsWith("shell:", StringComparison.OrdinalIgnoreCase))
-            {
-                bmp = ExtractShellIcon(filePath);
-            }
-            else if (filePath.EndsWith(".lnk", StringComparison.OrdinalIgnoreCase))
-            {
-                if (File.Exists(filePath))
-                    bmp = ExtractShellIcon(filePath);
-                if (bmp == null)
+                string iconFile = "";
+                int iconIndex = 0;
+                foreach (var rawLine in File.ReadLines(normalized))
                 {
-                    string resolved = ResolveShortcutTarget(filePath);
-                    if (!string.IsNullOrWhiteSpace(resolved) && File.Exists(resolved))
-                        bmp = ExtractShellIcon(resolved);
+                    string line = rawLine.Trim();
+                    if (line.StartsWith("IconFile=", StringComparison.OrdinalIgnoreCase))
+                        iconFile = Environment.ExpandEnvironmentVariables(line[9..].Trim()).Replace('/', '\\');
+                    else if (line.StartsWith("IconIndex=", StringComparison.OrdinalIgnoreCase))
+                        int.TryParse(line[10..].Trim(), out iconIndex);
+                }
+                if (!string.IsNullOrWhiteSpace(iconFile))
+                {
+                    var fromUrl = ExtractFromExplicitIconLocation(iconFile, iconIndex, targetSize)
+                               ?? (File.Exists(iconFile) ? ExtractShellIcon(iconFile, targetSize) : null);
+                    if (fromUrl != null) return fromUrl;
                 }
             }
-            else if (File.Exists(filePath))
-            {
-                bmp = ExtractShellIcon(filePath);
-            }
+            catch { }
+            return ExtractShellIcon(normalized, targetSize);
         }
 
-        // 3. Live window icon handle (WM_GETICON / GCLP_HICON)
-        if (bmp == null && hwnd != IntPtr.Zero && IsWindow(hwnd))
-            bmp = ExtractWindowIcon(hwnd);
+        // 3. shell:AppsFolder URI
+        if (normalized.StartsWith("shell:", StringComparison.OrdinalIgnoreCase))
+            return ExtractShellIcon(normalized, targetSize);
 
-        // 4. Clean monogram fallback badge
-        bmp ??= CreateFallbackMonogram(fallbackLabel);
+        // 4. .lnk shortcut: honor custom IconLocation (e.g. YouTube.ico, VALORANT.ico, imageres.dll,-114) FIRST!
+        if (normalized.EndsWith(".lnk", StringComparison.OrdinalIgnoreCase) && File.Exists(normalized))
+        {
+            var (icoLoc, icoIdx) = ResolveShortcutIconLocation(normalized);
+            if (!string.IsNullOrWhiteSpace(icoLoc) && File.Exists(icoLoc))
+            {
+                var explicitBmp = ExtractFromExplicitIconLocation(icoLoc, icoIdx, targetSize);
+                if (explicitBmp != null) return explicitBmp;
+            }
 
-        _iconCache[cacheKey] = bmp;
-        return bmp;
+            var lnkBmp = ExtractShellIcon(normalized, targetSize);
+            if (lnkBmp != null) return lnkBmp;
+
+            string resolved = ResolveShortcutTarget(normalized);
+            if (!string.IsNullOrWhiteSpace(resolved) && File.Exists(resolved))
+                return ExtractShellIcon(resolved, targetSize);
+            return null;
+        }
+
+        // 5. Regular .exe / .dll / file
+        if (File.Exists(normalized))
+            return ExtractShellIcon(normalized, targetSize);
+
+        return null;
+    }
+
+    private static Bitmap? ExtractFromExplicitIconLocation(string iconFile, int iconIndex, int targetSize)
+    {
+        if (string.IsNullOrWhiteSpace(iconFile) || !File.Exists(iconFile)) return null;
+        try
+        {
+            if (iconFile.EndsWith(".ico", StringComparison.OrdinalIgnoreCase))
+            {
+                try
+                {
+                    using var ico = new Icon(iconFile, new Size(128, 128));
+                    using var raw = ico.ToBitmap();
+                    return ResizeToIconBitmap(raw, targetSize);
+                }
+                catch
+                {
+                    using var ico = new Icon(iconFile);
+                    using var raw = ico.ToBitmap();
+                    return ResizeToIconBitmap(raw, targetSize);
+                }
+            }
+
+            if (iconFile.EndsWith(".png", StringComparison.OrdinalIgnoreCase) ||
+                iconFile.EndsWith(".bmp", StringComparison.OrdinalIgnoreCase))
+            {
+                using var raw = new Bitmap(iconFile);
+                return ResizeToIconBitmap(raw, targetSize);
+            }
+
+            // DLL / EXE resource icon at explicit index (supports negative resource IDs like imageres.dll,-114!)
+            foreach (int dim in new[] { 128, 64, 48, 32 })
+            {
+                var hIcons = new IntPtr[1];
+                var ids = new uint[1];
+                uint got = PrivateExtractIconsW(iconFile, iconIndex, dim, dim, hIcons, ids, 1, 0);
+                if (got > 0 && hIcons[0] != IntPtr.Zero)
+                {
+                    try
+                    {
+                        using var ico = Icon.FromHandle(hIcons[0]);
+                        using var raw = ico.ToBitmap();
+                        return ResizeToIconBitmap(raw, targetSize);
+                    }
+                    finally { DestroyIcon(hIcons[0]); }
+                }
+            }
+        }
+        catch { }
+        return null;
     }
 
     public void InvalidateIconCache()
@@ -473,9 +700,9 @@ internal sealed class DockWindowTracker : IDisposable
         _iconCache.Clear();
     }
 
-    private static Bitmap? ExtractShellIcon(string path)
+    private static Bitmap? ExtractShellIcon(string path, int targetSize = 96)
     {
-        // 1. Primary: IShellItemImageFactory (128px first, 48px fallback for legacy icons so IsTinyCornerIcon never drops apps)
+        // 1. Primary: IShellItemImageFactory (128px first, 48px fallback, plus opaque fallback so legacy apps never drop!)
         bool isShellUri = path.StartsWith("shell:", StringComparison.OrdinalIgnoreCase);
         try
         {
@@ -487,7 +714,7 @@ internal sealed class DockWindowTracker : IDisposable
                 {
                     (int dim, uint fl, bool allowOpaque)[] attempts = isShellUri
                         ? [(128, 0x00000004u | 0x00000001u, false), (128, 0x00000001u, true), (64, 0x00000001u, true), (48, 0x00000000u, true)]
-                        : [(128, 0x00000004u | 0x00000001u, false), (48, 0x00000004u | 0x00000001u, false)];
+                        : [(128, 0x00000004u | 0x00000001u, false), (48, 0x00000004u | 0x00000001u, false), (48, 0x00000004u | 0x00000001u, true)];
 
                     foreach (var (dim, fl, allowOpaque) in attempts)
                     {
@@ -497,7 +724,7 @@ internal sealed class DockWindowTracker : IDisposable
                         {
                             using var raw = BitmapFromHBitmapWithAlpha(hBmp, allowOpaque);
                             if (raw != null && (dim <= 64 || !IsTinyCornerIcon(raw)))
-                                return ResizeToIconBitmap(raw, 96);
+                                return ResizeToIconBitmap(raw, targetSize);
                         }
                     }
                 }
@@ -533,7 +760,7 @@ internal sealed class DockWindowTracker : IDisposable
                                 using var raw = ico.ToBitmap();
                                 if (shil == 4 && IsTinyCornerIcon(raw))
                                     continue;
-                                return ResizeToIconBitmap(raw, 128);
+                                return ResizeToIconBitmap(raw, targetSize);
                             }
                         }
                         finally
@@ -547,13 +774,17 @@ internal sealed class DockWindowTracker : IDisposable
         }
         catch { }
 
+        // 3. Direct PE resource icon extraction
+        var peBmp = ExtractFromExplicitIconLocation(path, 0, targetSize);
+        if (peBmp != null) return peBmp;
+
         try
         {
             using var ico = Icon.ExtractAssociatedIcon(path);
             if (ico != null)
             {
                 using var raw = ico.ToBitmap();
-                return ResizeToIconBitmap(raw, 128);
+                return ResizeToIconBitmap(raw, targetSize);
             }
         }
         catch { }
@@ -659,7 +890,7 @@ internal sealed class DockWindowTracker : IDisposable
         return true;
     }
 
-    private static Bitmap? ExtractWindowIcon(IntPtr hwnd)
+    private static Bitmap? ExtractWindowIcon(IntPtr hwnd, int targetSize = 96)
     {
         IntPtr hIcon = IntPtr.Zero;
         SendMessageTimeout(hwnd, WM_GETICON, (IntPtr)2 /* ICON_BIG2 */, IntPtr.Zero, 0x0002, 120, out hIcon);
@@ -675,7 +906,7 @@ internal sealed class DockWindowTracker : IDisposable
         {
             using var ico = Icon.FromHandle(hIcon);
             using var raw = ico.ToBitmap();
-            return ResizeToIconBitmap(raw, 128);
+            return ResizeToIconBitmap(raw, targetSize);
         }
         catch { return null; }
     }
@@ -1408,6 +1639,8 @@ internal sealed class DockWindowTracker : IDisposable
     [DllImport("kernel32.dll")] private static extern uint GetCurrentThreadId();
     [DllImport("kernel32.dll", SetLastError = true)] private static extern IntPtr OpenProcess(uint dwDesiredAccess, bool bInheritHandle, uint dwProcessId);
     [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)] private static extern bool QueryFullProcessImageName(IntPtr hProcess, uint dwFlags, [Out] char[] lpExeName, ref uint lpdwSize);
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] private static extern int GetApplicationUserModelId(IntPtr hProcess, ref uint applicationUserModelIdLength, [Out] StringBuilder applicationUserModelId);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern uint PrivateExtractIconsW(string szFileName, int nIconIndex, int cxIcon, int cyIcon, [Out] IntPtr[] phicon, [Out] uint[] piconid, uint nIcons, uint flags);
     [StructLayout(LayoutKind.Sequential)]
     private struct BITMAP_STRUCT
     {
