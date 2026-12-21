@@ -160,6 +160,10 @@ internal sealed class DockItemModel
     public float LiftVel;
     public float BouncePhase; // > 0 when playing macOS launch bounce
     public float HoverGlow;
+    public float NotchWidth;      // Animated active-window indicator length (0 -> 6 -> 16px)
+    public float NotchWidthVel;
+    public float NotchAlpha;      // 0..1 fade-in/out when app opens/closes
+    public float NotchFocusBlend; // 0..1 smooth color blend between running & focused accent
     public System.Drawing.RectangleF LastHitRect;
 }
 

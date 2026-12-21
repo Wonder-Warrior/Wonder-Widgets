@@ -621,7 +621,11 @@ internal sealed unsafe class DockOverlayForm : Form
                         if (IsDisposed) return;
                         if (overlap.HasValue) _overlappedByWindow = overlap.Value;
                         if (binCount.HasValue) _recycleBinCount = binCount.Value;
-                        if (winsChanged && wins != null) ApplyWindowSnapshot(wins);
+                        if (winsChanged && wins != null)
+                        {
+                            ApplyWindowSnapshot(wins);
+                            if (_revealProgress > 0.05f) WakeAnimator();
+                        }
                         if (!_animWake.IsSet)
                             RenderAndCommit(forceFull: false);
                     });
@@ -1228,6 +1232,29 @@ internal sealed unsafe class DockOverlayForm : Form
                 item.BouncePhase = MathF.Max(0f, item.BouncePhase - dt * 1.65f);
                 anyMoving = true;
             }
+
+            // Smooth spring animation for the active-window notch/pill (0 -> 6px running -> 16px focused)
+            float targetNotchW = item.IsRunning ? (item.IsFocused ? 16f : 6f) : 0f;
+            float targetNotchA = item.IsRunning ? 1f : 0f;
+            float targetFocusB = (item.IsRunning && item.IsFocused) ? 1f : 0f;
+            StepSpring(ref item.NotchWidth, ref item.NotchWidthVel, targetNotchW, 22f, dt);
+            item.NotchWidth = MathF.Max(0f, item.NotchWidth);
+            float notchLerp = 1f - MathF.Exp(-18f * dt);
+            item.NotchAlpha += (targetNotchA - item.NotchAlpha) * notchLerp;
+            item.NotchFocusBlend += (targetFocusB - item.NotchFocusBlend) * notchLerp;
+
+            if (MathF.Abs(targetNotchW - item.NotchWidth) > 0.08f || MathF.Abs(item.NotchWidthVel) > 0.15f ||
+                MathF.Abs(targetNotchA - item.NotchAlpha) > 0.01f || MathF.Abs(targetFocusB - item.NotchFocusBlend) > 0.01f)
+            {
+                anyMoving = true;
+            }
+            else
+            {
+                item.NotchWidth = targetNotchW;
+                item.NotchWidthVel = 0f;
+                item.NotchAlpha = targetNotchA;
+                item.NotchFocusBlend = targetFocusB;
+            }
         }
 
         _hoveredIndex = newHovered;
@@ -1730,27 +1757,29 @@ internal sealed unsafe class DockOverlayForm : Form
                 }
             }
 
-            // Bottom-edge running/focused indicator pill (6px running, 16px focused accent)
-            if (_cfg.ShowRunningDots && item.IsRunning)
+            // Animated bottom-edge running/focused indicator notch (expands 0 -> 6px running -> 16px focused)
+            if (_cfg.ShowRunningDots && item.NotchAlpha > 0.02f && item.NotchWidth > 0.6f)
             {
-                float dotW = item.IsFocused ? 16f : 6f;
-                float dotH = 3f;
-                Color dotCol = item.IsFocused ? accentCol : Color.FromArgb(185, indCol);
+                float dotW = item.NotchWidth;
+                float dotH = 3f * MathF.Min(1f, item.NotchAlpha * 1.4f);
+                Color baseCol = Blend(indCol, accentCol, item.NotchFocusBlend);
+                int dotA = Math.Clamp((int)MathF.Round((185f + 70f * item.NotchFocusBlend) * item.NotchAlpha * easedReveal), 0, 255);
+                Color dotCol = Color.FromArgb(dotA, baseCol);
 
                 RectangleF dotR;
                 if (!IsVertical)
                 {
-                    float dx = Snap(ix + (sz - dotW) * 0.5f);
-                    float dy = _cfg.Position == "Top" ? (pillY + 2.5f) : (pillY + pillH - 5.5f);
+                    float dx = ix + (sz - dotW) * 0.5f;
+                    float dy = _cfg.Position == "Top" ? (pillY + 2.5f) : (pillY + pillH - 2.5f - dotH);
                     dotR = new RectangleF(dx, dy, dotW, dotH);
                 }
                 else
                 {
-                    float dy = Snap(iy + (sz - dotW) * 0.5f);
-                    float dx = _cfg.Position == "Left" ? (pillX + 2.5f) : (pillX + pillW - 5.5f);
+                    float dy = iy + (sz - dotW) * 0.5f;
+                    float dx = _cfg.Position == "Left" ? (pillX + 2.5f) : (pillX + pillW - 2.5f - dotH);
                     dotR = new RectangleF(dx, dy, dotH, dotW);
                 }
-                using var dp = WonderTheme.RoundRect(dotR, 1.5f);
+                using var dp = WonderTheme.RoundRect(dotR, MathF.Min(1.5f, dotH * 0.5f));
                 using var dbr = new SolidBrush(dotCol);
                 g.FillPath(dbr, dp);
             }
