@@ -94,6 +94,7 @@ internal sealed unsafe class ToolbarSystemMonitor : IDisposable
     private bool _pdhCollectedOnce;
     private long _lastPdhTick;
     private long _lastDriveInfoTick;
+    private long _lastNetStatusTick;
 
     private readonly object _audioLock = new();
     private IntPtr _audioEnum;
@@ -173,7 +174,7 @@ internal sealed unsafe class ToolbarSystemMonitor : IDisposable
     private void SampleGpuAndDisk(bool wantGpu, bool wantDisk)
     {
         long now = Environment.TickCount64;
-        if (now - _lastPdhTick >= 4000)
+        if (now - _lastPdhTick >= 5000)
         {
             _lastPdhTick = now;
             EnsurePdh();
@@ -251,6 +252,10 @@ internal sealed unsafe class ToolbarSystemMonitor : IDisposable
 
     private void SampleNetwork(bool calcSpeed)
     {
+        long nowCheck = Environment.TickCount64;
+        if (!calcSpeed && _lastNetStatusTick != 0 && nowCheck - _lastNetStatusTick < 6000)
+            return;
+        _lastNetStatusTick = nowCheck;
         try
         {
             bool connected = false;

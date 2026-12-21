@@ -409,10 +409,13 @@ internal sealed class DockWindowTracker : IDisposable
         if (_iconCache.TryGetValue(cacheKey, out var cached))
             return cached;
 
-        if (_iconCache.Count >= 96)
+        if (_iconCache.Count >= 128)
         {
-            foreach (var b in _iconCache.Values) b.Dispose();
-            _iconCache.Clear();
+            foreach (var oldKey in _iconCache.Keys.Take(24).ToList())
+            {
+                _iconCache[oldKey].Dispose();
+                _iconCache.Remove(oldKey);
+            }
         }
 
         Bitmap? bmp = null;
@@ -429,22 +432,27 @@ internal sealed class DockWindowTracker : IDisposable
             catch { }
         }
 
-        // 2. Shell Jumbo/Extra-Large icon from exe, .lnk, or shell:AppsFolder (gives crisp 48-256px Windows icons!)
+        // 2. Shell high-DPI icon from shell:AppsFolder, .lnk (preferring .lnk's own custom icon!), or .exe
         if (bmp == null && !string.IsNullOrWhiteSpace(filePath))
         {
             if (filePath.StartsWith("shell:", StringComparison.OrdinalIgnoreCase))
             {
                 bmp = ExtractShellIcon(filePath);
             }
-            else
+            else if (filePath.EndsWith(".lnk", StringComparison.OrdinalIgnoreCase))
             {
-                string resolved = filePath.EndsWith(".lnk", StringComparison.OrdinalIgnoreCase)
-                    ? ResolveShortcutTarget(filePath) : filePath;
-
-                if (!string.IsNullOrWhiteSpace(resolved) && File.Exists(resolved))
-                    bmp = ExtractShellIcon(resolved);
-                if (bmp == null && File.Exists(filePath))
+                if (File.Exists(filePath))
                     bmp = ExtractShellIcon(filePath);
+                if (bmp == null)
+                {
+                    string resolved = ResolveShortcutTarget(filePath);
+                    if (!string.IsNullOrWhiteSpace(resolved) && File.Exists(resolved))
+                        bmp = ExtractShellIcon(resolved);
+                }
+            }
+            else if (File.Exists(filePath))
+            {
+                bmp = ExtractShellIcon(filePath);
             }
         }
 
@@ -467,7 +475,8 @@ internal sealed class DockWindowTracker : IDisposable
 
     private static Bitmap? ExtractShellIcon(string path)
     {
-        // 1. Primary: IShellItemImageFactory (256x256 native Windows 11 high-DPI app icon, zero 32px upscaling)
+        // 1. Primary: IShellItemImageFactory (128px first, 48px fallback for legacy icons so IsTinyCornerIcon never drops apps)
+        bool isShellUri = path.StartsWith("shell:", StringComparison.OrdinalIgnoreCase);
         try
         {
             Guid iidFactory = new("bcc18b79-ba16-442f-80c4-8a59c30c463b");
@@ -476,18 +485,19 @@ internal sealed class DockWindowTracker : IDisposable
                 IntPtr hBmp = IntPtr.Zero;
                 try
                 {
-                    var sz = new SIZE_STRUCT { cx = 256, cy = 256 };
-                    uint[] flagAttempts = path.StartsWith("shell:", StringComparison.OrdinalIgnoreCase)
-                        ? [0x00000004u | 0x00000001u, 0x00000001u, 0x00000000u]
-                        : [0x00000004u | 0x00000001u];
-                    foreach (uint fl in flagAttempts)
+                    (int dim, uint fl, bool allowOpaque)[] attempts = isShellUri
+                        ? [(128, 0x00000004u | 0x00000001u, false), (128, 0x00000001u, true), (64, 0x00000001u, true), (48, 0x00000000u, true)]
+                        : [(128, 0x00000004u | 0x00000001u, false), (48, 0x00000004u | 0x00000001u, false)];
+
+                    foreach (var (dim, fl, allowOpaque) in attempts)
                     {
                         if (hBmp != IntPtr.Zero) { DeleteObject(hBmp); hBmp = IntPtr.Zero; }
+                        var sz = new SIZE_STRUCT { cx = dim, cy = dim };
                         if (factory.GetImage(sz, fl, out hBmp) == 0 && hBmp != IntPtr.Zero)
                         {
-                            using var raw = BitmapFromHBitmapWithAlpha(hBmp);
-                            if (raw != null && !IsTinyCornerIcon(raw))
-                                return ResizeToIconBitmap(raw, 128);
+                            using var raw = BitmapFromHBitmapWithAlpha(hBmp, allowOpaque);
+                            if (raw != null && (dim <= 64 || !IsTinyCornerIcon(raw)))
+                                return ResizeToIconBitmap(raw, 96);
                         }
                     }
                 }
@@ -499,6 +509,8 @@ internal sealed class DockWindowTracker : IDisposable
             }
         }
         catch { }
+
+        if (isShellUri) return null;
 
         // 2. Fallback: SHGetFileInfo -> SHIL_JUMBO (256px) or SHIL_EXTRALARGE (48px)
         try
@@ -548,7 +560,7 @@ internal sealed class DockWindowTracker : IDisposable
         return null;
     }
 
-    private static Bitmap? BitmapFromHBitmapWithAlpha(IntPtr hBitmap)
+    private static Bitmap? BitmapFromHBitmapWithAlpha(IntPtr hBitmap, bool allowOpaqueFallback = false)
     {
         if (hBitmap == IntPtr.Zero) return null;
         try
@@ -581,19 +593,23 @@ internal sealed class DockWindowTracker : IDisposable
                 ReleaseDC(IntPtr.Zero, screenDc);
             }
 
-            // Verify real alpha exists; some legacy icons return 0 alpha for every pixel
+            // Verify real alpha exists; some UWP/shell tile bitmaps return 0 alpha with valid RGB
             bool hasAlpha = false;
-            bool hasNonOpaque = false;
-            for (int i = 3; i < buf.Length; i += 4)
+            bool hasNonZeroRgb = false;
+            for (int i = 0; i + 3 < buf.Length; i += 4)
             {
-                byte a = buf[i];
-                if (a > 0) hasAlpha = true;
-                if (a < 255) hasNonOpaque = true;
-                if (hasAlpha && hasNonOpaque) break;
+                if (buf[i + 3] > 0) hasAlpha = true;
+                if (buf[i] > 0 || buf[i + 1] > 0 || buf[i + 2] > 0) hasNonZeroRgb = true;
+                if (hasAlpha && hasNonZeroRgb) break;
             }
 
             if (!hasAlpha)
-                return null; // Let SHGetImageList / Icon.FromHandle extract with mask instead of solid black!
+            {
+                if (!allowOpaqueFallback || !hasNonZeroRgb)
+                    return null; // Let SHGetImageList / Icon.FromHandle extract with mask instead of solid black!
+                for (int i = 3; i < buf.Length; i += 4)
+                    buf[i] = 255;
+            }
 
             // Premultiply RGB by Alpha for Format32bppPArgb (exact layered window composition)
             for (int i = 0; i + 3 < buf.Length; i += 4)

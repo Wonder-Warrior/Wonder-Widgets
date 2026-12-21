@@ -126,6 +126,7 @@ internal sealed unsafe class SkyBeatReactor : IDisposable
                 int histPos = 0;
                 int histFilled = 0;
                 int hopCounter = 0;
+                int silentTicks = 0;
                 float drop = 0f;
                 long lastDropMs = 0;
 
@@ -147,11 +148,13 @@ internal sealed unsafe class SkyBeatReactor : IDisposable
                     if (fnNextPkt(pCap, out uint pktFrames) != 0) break;
                     if (pktFrames == 0)
                     {
+                        silentTicks++;
                         drop *= 0.90f;
                         Volatile.Write(ref _dropBoost, drop);
-                        Thread.Sleep(12);
+                        Thread.Sleep(silentTicks >= 12 ? 120 : 18);
                         continue;
                     }
+                    silentTicks = 0;
 
                     while (pktFrames > 0 && _running)
                     {

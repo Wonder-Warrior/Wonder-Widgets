@@ -678,17 +678,16 @@ internal sealed unsafe class DockStartMenuForm : Form
         string key = $"sm:{app.IconPath}|{app.Name}";
         if (_localIcons.TryGetValue(key, out var cached)) return cached;
 
-        // Limit local transient icon cache to keep RAM tiny
-        if (_localIcons.Count > 64)
+        // Compact 48x48 transient cache (160 icons = ~1.4 MB, disposed on close) so scrolling never thrashes
+        if (_localIcons.Count > 160)
         {
             var oldest = _localIcons.Keys.First();
             _localIcons[oldest].Dispose();
             _localIcons.Remove(oldest);
         }
 
-        // Reuse tracker icon extractor and clone so our transient cache owns only Start Menu icons
         var extracted = _tracker.GetOrExtractIcon(key, app.IconPath, IntPtr.Zero, app.Name);
-        var copy = new Bitmap(extracted);
+        var copy = new Bitmap(extracted, 48, 48);
         _localIcons[key] = copy;
         return copy;
     }

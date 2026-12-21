@@ -526,9 +526,10 @@ internal sealed unsafe class DockOverlayForm : Form
 
     private void QueueBackgroundPoll(long nowTick)
     {
-        bool needWins = nowTick - _lastWindowPollTick >= 650;
-        bool needOverlap = _cfg.HideMode == "OnOverlap" && nowTick - _lastOverlapPollTick >= 550;
-        bool needRecycle = _cfg.HasModule("recycle-bin") && nowTick - _lastRecyclePollTick >= 4000;
+        bool dockHidden = _revealProgress <= 0.01f && _cfg.HideMode != "Never";
+        bool needWins = !dockHidden && nowTick - _lastWindowPollTick >= 1100;
+        bool needOverlap = _cfg.HideMode == "OnOverlap" && nowTick - _lastOverlapPollTick >= 900;
+        bool needRecycle = !dockHidden && _cfg.HasModule("recycle-bin") && nowTick - _lastRecyclePollTick >= 6000;
         if (!needWins && !needOverlap && !needRecycle) return;
         if (Interlocked.CompareExchange(ref _pollBusy, 1, 0) != 0) return;
 
@@ -824,7 +825,7 @@ internal sealed unsafe class DockOverlayForm : Form
         if (overDockNow || inEdge || needSlide)
             WakeAnimator();
 
-        int nextIdleMs = (_revealProgress <= 0.002f && _cfg.HideMode != "Never") ? 70 : 180;
+        int nextIdleMs = (_revealProgress <= 0.002f && _cfg.HideMode != "Never") ? 100 : 220;
         if (_idleTimer.Interval != nextIdleMs)
             _idleTimer.Interval = nextIdleMs;
     }

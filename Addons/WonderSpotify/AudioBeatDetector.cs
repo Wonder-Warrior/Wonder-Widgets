@@ -603,7 +603,7 @@ internal sealed unsafe class AudioBeatDetector : IDisposable
                     if (packetFrames == 0)
                     {
                         HandleSilencePacket();
-                        Thread.Sleep(_silentPackets >= 12 ? 40 : 16);
+                        Thread.Sleep(_silentPackets >= 12 ? 120 : 18);
                         continue;
                     }
 

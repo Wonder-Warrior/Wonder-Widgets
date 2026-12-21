@@ -186,7 +186,7 @@ public static class TaskbarController
     private static void StartGuardTimer()
     {
         if (_guardTimer != null) return;
-        _guardTimer = new System.Windows.Forms.Timer { Interval = 300 };
+        _guardTimer = new System.Windows.Forms.Timer { Interval = 1500 };
         _guardTimer.Tick += (_, _) =>
         {
             if (!_hidden) return;

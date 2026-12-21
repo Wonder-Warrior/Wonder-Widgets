@@ -265,10 +265,11 @@ internal sealed unsafe class ToolbarOverlayForm : Form
 
     private void QueueBackgroundPoll(long now)
     {
-        bool fullPoll = _isPrimaryHost && now - _lastTelemetryTick >= 2000;
-        bool fastPoll = _isPrimaryHost && !fullPoll && now - _lastFastPollTick >= 900;
-        bool wsPoll = now - _lastFastPollTick >= 900 && _cfg.HasModule("workspaces");
-        bool overlapPoll = _cfg.HideMode == "OnOverlap" && now - _lastOverlapTick >= 700;
+        bool barHidden = _revealProgress <= 0.01f && _cfg.HideMode != "Never";
+        bool fullPoll = !barHidden && _isPrimaryHost && now - _lastTelemetryTick >= 2500;
+        bool fastPoll = !barHidden && _isPrimaryHost && !fullPoll && now - _lastFastPollTick >= 1500;
+        bool wsPoll = !barHidden && now - _lastFastPollTick >= 1500 && _cfg.HasModule("workspaces");
+        bool overlapPoll = _cfg.HideMode == "OnOverlap" && now - _lastOverlapTick >= 1000;
         if (!fullPoll && !fastPoll && !wsPoll && !overlapPoll) return;
         if (Interlocked.CompareExchange(ref _pollBusy, 1, 0) != 0) return;
 
@@ -1486,7 +1487,8 @@ internal sealed unsafe class ToolbarOverlayForm : Form
                 _lastFlyoutClosedTick = Environment.TickCount64;
                 RenderAndCommit(force: true);
                 WakeAnimator();
-            });
+            },
+            onOpenSettings: _onOpenSettings);
         _activeFlyout.Show();
         RenderAndCommit(force: true);
     }

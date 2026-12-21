@@ -111,20 +111,24 @@ internal sealed class HostApplicationContext : ApplicationContext
         _manager.DiscoverAndStartAll();
 
         // Trim cold initialization pages once async addon startup (e.g., Media Foundation, SMTC) settles
-        _startupTrimTimer = new System.Windows.Forms.Timer { Interval = 4500 };
+        _startupTrimTimer = new System.Windows.Forms.Timer { Interval = 9000 };
         _startupTrimTimer.Tick += (_, _) =>
         {
             _startupTrimTimer.Stop();
+            GC.Collect(2, GCCollectionMode.Optimized, false);
             Win32.TrimWorkingSet(compact: true);
         };
         _startupTrimTimer.Start();
 
         // Gentle periodic working-set trim during multi-hour uptime (skipped while Dashboard is open)
-        _periodicTrimTimer = new System.Windows.Forms.Timer { Interval = 15 * 60 * 1000 };
+        _periodicTrimTimer = new System.Windows.Forms.Timer { Interval = 5 * 60 * 1000 };
         _periodicTrimTimer.Tick += (_, _) =>
         {
             if (_dashboard == null || _dashboard.IsDisposed)
-                Win32.TrimWorkingSet(compact: false);
+            {
+                GC.Collect(1, GCCollectionMode.Optimized, false);
+                Win32.TrimWorkingSet(compact: true);
+            }
         };
         _periodicTrimTimer.Start();
     }

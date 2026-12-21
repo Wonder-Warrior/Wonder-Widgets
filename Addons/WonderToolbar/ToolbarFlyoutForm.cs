@@ -84,6 +84,7 @@ internal sealed unsafe class ToolbarFlyoutForm : Form
     private readonly Action _onOpenPowerModal;
     private readonly Action _onClosed;
     private readonly Action _onStateChanged;
+    private readonly Action? _onOpenSettings;
 
     private ToolbarFlyoutKind _kind;
     private ToolbarFlyoutKind? _backKind;
@@ -189,7 +190,8 @@ internal sealed unsafe class ToolbarFlyoutForm : Form
         bool openUpward,
         Action onOpenPowerModal,
         Action onStateChanged,
-        Action onClosed)
+        Action onClosed,
+        Action? onOpenSettings = null)
     {
         _cfg = cfg;
         _monitor = monitor;
@@ -200,6 +202,7 @@ internal sealed unsafe class ToolbarFlyoutForm : Form
         _onOpenPowerModal = onOpenPowerModal;
         _onStateChanged = onStateChanged;
         _onClosed = onClosed;
+        _onOpenSettings = onOpenSettings;
 
         string ff = cfg.FontFamily;
         _titleFont     = ToolbarFonts.Create(ff, 13f, semibold: true);
@@ -2383,8 +2386,18 @@ internal sealed unsafe class ToolbarFlyoutForm : Form
                     {
                         Id = hid,
                         Bounds = RectangleF.Intersect(rr, listR),
-                        OnClick = () => { ToolbarTrayReader.ActivateItem(captured, rightClick: false); Close(); },
-                        OnRightClick = () => { ToolbarTrayReader.ActivateItem(captured, rightClick: true); Close(); }
+                        OnClick = () =>
+                        {
+                            var pt = Cursor.Position;
+                            Close();
+                            ToolbarTrayReader.ActivateItem(captured, rightClick: false, pt, _onOpenSettings);
+                        },
+                        OnRightClick = () =>
+                        {
+                            var pt = Cursor.Position;
+                            Close();
+                            ToolbarTrayReader.ActivateItem(captured, rightClick: true, pt, _onOpenSettings);
+                        }
                     });
                 }
                 ry += rowH + gap;

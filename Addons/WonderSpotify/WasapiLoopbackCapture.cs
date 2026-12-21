@@ -724,7 +724,7 @@ internal sealed unsafe class WasapiLoopbackCapture : IDisposable
                                 for (int i = 0; i < FftBins; i++) _magnitudes[i] *= 0.72f;
                             }
                         }
-                        Thread.Sleep(silentTicks >= 10 ? 40 : 14);
+                        Thread.Sleep(silentTicks >= 10 ? 120 : 18);
                         continue;
                     }
 
