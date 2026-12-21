@@ -1307,9 +1307,12 @@ internal sealed unsafe class DockStartMenuForm : Form
 internal sealed class WinKeyInterceptor : IDisposable
 {
     private delegate IntPtr LowLevelKeyboardProc(int nCode, IntPtr wParam, IntPtr lParam);
-    private readonly LowLevelKeyboardProc _proc;
+    // Permanently rooted static delegate so GC can NEVER collect the native WH_KEYBOARD_LL callback
+    private static readonly LowLevelKeyboardProc _staticProc = StaticHookCallback;
+    private static IntPtr _staticHookId;
+    private static volatile WinKeyInterceptor? _active;
+
     private readonly Action _onStandaloneWinKey;
-    private IntPtr _hookId;
     private bool _winDown;
     private bool _otherKeyPressed;
 
@@ -1328,47 +1331,57 @@ internal sealed class WinKeyInterceptor : IDisposable
     public WinKeyInterceptor(Action onStandaloneWinKey)
     {
         _onStandaloneWinKey = onStandaloneWinKey;
-        _proc = HookCallback;
-        _hookId = SetWindowsHookExW(WH_KEYBOARD_LL, _proc, IntPtr.Zero, 0);
+        if (_staticHookId != IntPtr.Zero)
+        {
+            UnhookWindowsHookEx(_staticHookId);
+            _staticHookId = IntPtr.Zero;
+        }
+        _active = this;
+        _staticHookId = SetWindowsHookExW(WH_KEYBOARD_LL, _staticProc, IntPtr.Zero, 0);
+    }
+
+    private static IntPtr StaticHookCallback(int nCode, IntPtr wParam, IntPtr lParam)
+    {
+        var inst = _active;
+        if (inst != null && nCode >= 0)
+            return inst.HookCallback(nCode, wParam, lParam);
+        return CallNextHookEx(_staticHookId, nCode, wParam, lParam);
     }
 
     private IntPtr HookCallback(int nCode, IntPtr wParam, IntPtr lParam)
     {
-        if (nCode >= 0)
+        int vk = Marshal.ReadInt32(lParam);
+        int flags = Marshal.ReadInt32(lParam, 8);
+        int msg = wParam.ToInt32();
+
+        // Ignore our own injected mask key and synthetic events
+        if (vk == VK_MASK || (flags & LLKHF_INJECTED) != 0)
+            return CallNextHookEx(_staticHookId, nCode, wParam, lParam);
+
+        bool isWin = vk == VK_LWIN || vk == VK_RWIN;
+
+        if (isWin && (msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN))
         {
-            int vk = Marshal.ReadInt32(lParam);
-            int flags = Marshal.ReadInt32(lParam, 8);
-            int msg = wParam.ToInt32();
-
-            // Ignore our own injected mask key and synthetic events
-            if (vk == VK_MASK || (flags & LLKHF_INJECTED) != 0)
-                return CallNextHookEx(_hookId, nCode, wParam, lParam);
-
-            bool isWin = vk == VK_LWIN || vk == VK_RWIN;
-
-            if (isWin && (msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN))
+            if (!_winDown) { _winDown = true; _otherKeyPressed = false; }
+        }
+        else if (isWin && (msg == WM_KEYUP || msg == WM_SYSKEYUP))
+        {
+            bool standalone = _winDown && !_otherKeyPressed;
+            _winDown = false;
+            _otherKeyPressed = false;
+            if (standalone)
             {
-                if (!_winDown) { _winDown = true; _otherKeyPressed = false; }
-            }
-            else if (isWin && (msg == WM_KEYUP || msg == WM_SYSKEYUP))
-            {
-                bool standalone = _winDown && !_otherKeyPressed;
-                _winDown = false;
-                _otherKeyPressed = false;
-                if (standalone)
-                {
-                    // Inject unassigned mask key BEFORE letting real Win key-up pass through:
-                    // Explorer cancels native Start Menu AND Windows kernel cleanly releases Win key!
-                    SendMaskKey();
-                    _onStandaloneWinKey();
-                }
-            }
-            else if (_winDown && (msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN))
-            {
-                _otherKeyPressed = true;
+                // Inject unassigned mask key BEFORE letting real Win key-up pass through:
+                // Explorer cancels native Start Menu AND Windows kernel cleanly releases Win key!
+                SendMaskKey();
+                _onStandaloneWinKey();
             }
         }
-        return CallNextHookEx(_hookId, nCode, wParam, lParam);
+        else if (_winDown && (msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN))
+        {
+            _otherKeyPressed = true;
+        }
+        return CallNextHookEx(_staticHookId, nCode, wParam, lParam);
     }
 
     private static void SendMaskKey()
@@ -1384,7 +1397,15 @@ internal sealed class WinKeyInterceptor : IDisposable
 
     public void Dispose()
     {
-        if (_hookId != IntPtr.Zero) { UnhookWindowsHookEx(_hookId); _hookId = IntPtr.Zero; }
+        if (ReferenceEquals(_active, this))
+        {
+            _active = null;
+            if (_staticHookId != IntPtr.Zero)
+            {
+                UnhookWindowsHookEx(_staticHookId);
+                _staticHookId = IntPtr.Zero;
+            }
+        }
     }
 
     [StructLayout(LayoutKind.Sequential)]

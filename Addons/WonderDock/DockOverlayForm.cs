@@ -825,7 +825,7 @@ internal sealed unsafe class DockOverlayForm : Form
         if (overDockNow || inEdge || needSlide)
             WakeAnimator();
 
-        int nextIdleMs = (_revealProgress <= 0.002f && _cfg.HideMode != "Never") ? 100 : 220;
+        int nextIdleMs = (_revealProgress <= 0.002f && _cfg.HideMode != "Never") ? 60 : 180;
         if (_idleTimer.Interval != nextIdleMs)
             _idleTimer.Interval = nextIdleMs;
     }

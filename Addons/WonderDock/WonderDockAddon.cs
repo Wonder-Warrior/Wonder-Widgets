@@ -22,6 +22,7 @@ public sealed class WonderDockAddon : IWidgetAddon
     private DockWindowTracker? _tracker;
     private DockOverlayForm? _overlay;
     private WinKeyInterceptor? _winKeyHook;
+    private bool _starting;
 
     public void Initialize(IWidgetHost host)
     {
@@ -38,41 +39,53 @@ public sealed class WonderDockAddon : IWidgetAddon
 
     public void Start()
     {
-        if (IsRunning) return;
-        _tracker = new DockWindowTracker();
-        _tracker.SetWindowsTaskbarHidden(_cfg.HideWindowsTaskbar);
-        _overlay = new DockOverlayForm(
-            _cfg,
-            _tracker,
-            onPinApp: app =>
-            {
-                bool exists = _cfg.PinnedApps.Any(p =>
-                    (!string.IsNullOrWhiteSpace(app.TargetPath) && p.TargetPath.Equals(app.TargetPath, StringComparison.OrdinalIgnoreCase)) ||
-                    (!string.IsNullOrWhiteSpace(app.ProcessName) && p.ProcessName.Equals(app.ProcessName, StringComparison.OrdinalIgnoreCase)));
-                if (!exists)
-                    _cfg.PinnedApps.Add(app);
-                EnsurePinnedModuleVisible();
-                SaveAndApply();
-            },
-            onUnpinApp: target =>
-            {
-                _cfg.PinnedApps.RemoveAll(p => p.TargetPath.Equals(target, StringComparison.OrdinalIgnoreCase));
-                SaveAndApply();
-            },
-            onPinStartApp: PinStartApp,
-            onUnpinStartApp: UnpinStartApp,
-            onMoveStartApp: MoveStartApp,
-            onReorderStartApp: ReorderStartApp,
-            onReorderPinnedApp: ReorderPinnedApp,
-            onReorderDockModule: ReorderDockModule,
-            onOpenSettings: () => _host?.OpenDashboard(Id));
-        _overlay.Show();
-        _winKeyHook = new WinKeyInterceptor(() =>
+        if (IsRunning || _starting) return;
+        _starting = true;
+        try
         {
-            var ov = _overlay;
-            if (ov != null && !ov.IsDisposed && ov.IsHandleCreated)
-                try { ov.BeginInvoke(ov.ToggleStartMenuFromWinKey); } catch { }
-        });
+            // Clean up any leftover hook/tracker if a previous overlay was disposed unexpectedly
+            if (_winKeyHook != null) { _winKeyHook.Dispose(); _winKeyHook = null; }
+            if (_tracker != null) { _tracker.Dispose(); _tracker = null; }
+
+            _tracker = new DockWindowTracker();
+            _overlay = new DockOverlayForm(
+                _cfg,
+                _tracker,
+                onPinApp: app =>
+                {
+                    bool exists = _cfg.PinnedApps.Any(p =>
+                        (!string.IsNullOrWhiteSpace(app.TargetPath) && p.TargetPath.Equals(app.TargetPath, StringComparison.OrdinalIgnoreCase)) ||
+                        (!string.IsNullOrWhiteSpace(app.ProcessName) && p.ProcessName.Equals(app.ProcessName, StringComparison.OrdinalIgnoreCase)));
+                    if (!exists)
+                        _cfg.PinnedApps.Add(app);
+                    EnsurePinnedModuleVisible();
+                    SaveAndApply();
+                },
+                onUnpinApp: target =>
+                {
+                    _cfg.PinnedApps.RemoveAll(p => p.TargetPath.Equals(target, StringComparison.OrdinalIgnoreCase));
+                    SaveAndApply();
+                },
+                onPinStartApp: PinStartApp,
+                onUnpinStartApp: UnpinStartApp,
+                onMoveStartApp: MoveStartApp,
+                onReorderStartApp: ReorderStartApp,
+                onReorderPinnedApp: ReorderPinnedApp,
+                onReorderDockModule: ReorderDockModule,
+                onOpenSettings: () => _host?.OpenDashboard(Id));
+            _overlay.Show();
+            _tracker.SetWindowsTaskbarHidden(_cfg.HideWindowsTaskbar);
+            _winKeyHook = new WinKeyInterceptor(() =>
+            {
+                var ov = _overlay;
+                if (ov != null && !ov.IsDisposed && ov.IsHandleCreated)
+                    try { ov.BeginInvoke(ov.ToggleStartMenuFromWinKey); } catch { }
+            });
+        }
+        finally
+        {
+            _starting = false;
+        }
     }
 
     public void Stop()

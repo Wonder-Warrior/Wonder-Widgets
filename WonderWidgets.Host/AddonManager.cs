@@ -15,6 +15,7 @@ public sealed class AddonManager : IWidgetHost, IDisposable
 {
     private readonly List<IWidgetAddon> _addons = [];
     private readonly Dictionary<string, HashSet<string>> _suspendBySource = new(StringComparer.OrdinalIgnoreCase);
+    private bool _discovering;
     private readonly HostState _state;
     private readonly string _statePath;
     private readonly string _extractCacheDir;
@@ -43,17 +44,25 @@ public sealed class AddonManager : IWidgetHost, IDisposable
     {
         if (!Directory.Exists(AddonsDirectory)) return;
 
-        // 1. Load single-file .wwa packages (Wonder Widgets Addon bundles)
-        foreach (var pkg in Directory.GetFiles(AddonsDirectory, "*.wwa"))
-            LoadPackageFile(pkg);
+        _discovering = true;
+        try
+        {
+            // 1. Load single-file .wwa packages (Wonder Widgets Addon bundles)
+            foreach (var pkg in Directory.GetFiles(AddonsDirectory, "*.wwa"))
+                LoadPackageFile(pkg);
 
-        // 2. Also load loose .dll addons in Addons\
-        foreach (var dll in Directory.GetFiles(AddonsDirectory, "*.dll"))
-            LoadAssemblyFile(dll);
+            // 2. Also load loose .dll addons in Addons\
+            foreach (var dll in Directory.GetFiles(AddonsDirectory, "*.dll"))
+                LoadAssemblyFile(dll);
 
-        ApplySavedOrder();
-        SaveState();
-        Win32.TrimWorkingSet();
+            ApplySavedOrder();
+            SaveState();
+            Win32.TrimWorkingSet();
+        }
+        finally
+        {
+            _discovering = false;
+        }
     }
 
     private void ApplySavedOrder()
@@ -219,9 +228,17 @@ public sealed class AddonManager : IWidgetHost, IDisposable
         if (string.IsNullOrWhiteSpace(sourceKey)) return;
 
         if (addonIdsToSuspend == null || addonIdsToSuspend.Count == 0)
-            _suspendBySource.Remove(sourceKey);
+        {
+            // If this source wasn't even suspending anything (e.g., initial Display-ON broadcast), no-op!
+            if (!_suspendBySource.Remove(sourceKey))
+                return;
+        }
         else
+        {
             _suspendBySource[sourceKey] = new HashSet<string>(addonIdsToSuspend, StringComparer.OrdinalIgnoreCase);
+        }
+
+        if (_discovering) return;
 
         bool changed = false;
         foreach (var addon in _addons)
