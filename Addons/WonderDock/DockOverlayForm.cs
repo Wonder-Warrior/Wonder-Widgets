@@ -876,6 +876,7 @@ internal sealed unsafe class DockOverlayForm : Form
         if (proc.Equals("chrome", StringComparison.OrdinalIgnoreCase)) return "Google Chrome";
         if (proc.Equals("msedge", StringComparison.OrdinalIgnoreCase)) return "Microsoft Edge";
         if (proc.Equals("WindowsTerminal", StringComparison.OrdinalIgnoreCase)) return "Terminal";
+        if (proc.Equals("SystemSettings", StringComparison.OrdinalIgnoreCase)) return "Settings";
         if (!string.IsNullOrWhiteSpace(proc))
             return char.ToUpperInvariant(proc[0]) + proc[1..];
         return title.Length > 24 ? title[..24] + "…" : title;

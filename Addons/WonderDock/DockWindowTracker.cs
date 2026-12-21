@@ -30,8 +30,7 @@ internal sealed class DockWindowTracker : IDisposable
     private static readonly HashSet<string> IgnoredProcesses = new(StringComparer.OrdinalIgnoreCase)
     {
         "TextInputHost", "SearchHost", "StartMenuExperienceHost", "ShellExperienceHost",
-        "LockApp", "ApplicationFrameHost", "SystemSettings", "ScreenClippingHost",
-        "WonderWidgets"
+        "LockApp", "ScreenClippingHost", "WonderWidgets"
     };
 
     public sealed record StartMenuAppEntry(string Name, string ShortcutPath, string ResolvedExe, string ProcessName);
@@ -552,6 +551,7 @@ internal sealed class DockWindowTracker : IDisposable
 
             long ex = GetWindowLongPtr(hwnd, GWL_EXSTYLE).ToInt64();
             if ((ex & WS_EX_TOOLWINDOW) != 0) return true;
+            if ((ex & WS_EX_NOACTIVATE) != 0 && (ex & WS_EX_APPWINDOW) == 0) return true;
             if ((ex & WS_EX_APPWINDOW) == 0 && GetWindow(hwnd, GW_OWNER) != IntPtr.Zero) return true;
 
             bool iconic = IsIconic(hwnd);
@@ -607,11 +607,13 @@ internal sealed class DockWindowTracker : IDisposable
                 if ((rc.Right - rc.Left) < 80 || (rc.Bottom - rc.Top) < 50) return true;
             }
 
-            // Prefer shell:AppsFolder\<AUMID> for MSIX / Store / WindowsApps processes so they always get crisp unplated icons!
-            string groupKey = procName;
+            // Prefer shell:AppsFolder\<AUMID> for MSIX / Store / WindowsApps / SystemApps (e.g. Windows Settings!)
+            string groupKey = procName.Equals("ApplicationFrameHost", StringComparison.OrdinalIgnoreCase)
+                ? $"uwp:{title}"
+                : procName;
             string launchExe = exePath;
             string launchArgs = "";
-            string displayOverride = "";
+            string displayOverride = procName.Equals("ApplicationFrameHost", StringComparison.OrdinalIgnoreCase) ? title : "";
             string iconUri = exePath;
 
             if (BrowserProcesses.Contains(procName))
