@@ -120,6 +120,7 @@ public sealed class WonderDiscordRpcAddon : IWidgetAddon
     private IWidgetHost? _host;
     private string _cfgPath = "";
     private WonderDiscordRpcConfig _cfg = new();
+    private WidgetPresetStore<DiscordRpcProfile>? _presets;
 
     private readonly DiscordIpcClient _ipc = new();
     private System.Windows.Forms.Timer? _timer;
@@ -144,8 +145,40 @@ public sealed class WonderDiscordRpcAddon : IWidgetAddon
     {
         _host = host;
         _cfgPath = Path.Combine(host.ConfigDirectory, "wonder_discordrpc.json");
+        _presets = new WidgetPresetStore<DiscordRpcProfile>(
+            Path.Combine(host.ConfigDirectory, "DiscordRpcPresets"),
+            ".wwr",
+            "Discord RPC Preset",
+            StarterTemplates,
+            p => p.Name,
+            (p, n) => p.Name = n,
+            "Custom Status");
         LoadConfig();
+        // Migrate any legacy SavedProfiles into uniform DiscordRpcPresets files once
+        foreach (var legacy in _cfg.SavedProfiles)
+        {
+            if (!string.IsNullOrWhiteSpace(legacy.Name) &&
+                !File.Exists(Path.Combine(_presets.PresetsDirectory, WidgetPresetStore<DiscordRpcProfile>.SanitizeName(legacy.Name) + ".wwr")))
+            {
+                try { _presets.Save(legacy, legacy.Name); } catch { }
+            }
+        }
         _ipc.StatusChanged += (connected, msg) => _statusUiCallback?.Invoke(connected, msg);
+    }
+
+    private void LoadUniformPreset(string name)
+    {
+        var next = _presets?.Load(name, out _);
+        if (next == null) return;
+        string keepClient = _cfg.Active.ClientId;
+        next.Name = name;
+        if (string.IsNullOrWhiteSpace(next.ClientId)) next.ClientId = keepClient;
+        _cfg.Active = next;
+        _cfg.ActiveProfileName = name;
+        SaveConfig();
+        RequestPreviewImageLoad(_cfg.Active.LargeImage, true);
+        RequestPreviewImageLoad(_cfg.Active.SmallImage, false);
+        SchedulePush(immediate: true);
     }
 
     public void Start()
@@ -458,46 +491,6 @@ public sealed class WonderDiscordRpcAddon : IWidgetAddon
     // =========================================================================
     public Control CreateSettingsView(int contentWidth)
     {
-        List<string> GetAllProfileNames()
-        {
-            var names = new List<string>(StarterTemplates.Keys);
-            foreach (var sp in _cfg.SavedProfiles)
-                if (!names.Contains(sp.Name, StringComparer.OrdinalIgnoreCase))
-                    names.Add(sp.Name);
-            return names;
-        }
-
-        void LoadProfileByName(string name)
-        {
-            string keepClientId = _cfg.Active.ClientId;
-            string keepAppName = _cfg.Active.PreviewAppName;
-            DiscordRpcProfile? found = _cfg.SavedProfiles.FirstOrDefault(x => x.Name.Equals(name, StringComparison.OrdinalIgnoreCase))?.Clone();
-            if (found == null && StarterTemplates.TryGetValue(name, out var factory))
-                found = factory();
-            if (found == null) return;
-
-            if (string.IsNullOrWhiteSpace(found.ClientId)) found.ClientId = keepClientId;
-            if (string.IsNullOrWhiteSpace(found.PreviewAppName) || found.PreviewAppName == "Custom Activity")
-                found.PreviewAppName = keepAppName;
-
-            _cfg.ActiveProfileName = found.Name;
-            _cfg.Active = found;
-            ResetTimerAnchor();
-            SaveConfig();
-            SchedulePush(immediate: true);
-        }
-
-        void SaveCurrentProfileAs(string name)
-        {
-            string clean = name.Trim();
-            if (string.IsNullOrEmpty(clean)) return;
-            _cfg.Active.Name = clean;
-            _cfg.ActiveProfileName = clean;
-            _cfg.SavedProfiles.RemoveAll(x => x.Name.Equals(clean, StringComparison.OrdinalIgnoreCase));
-            _cfg.SavedProfiles.Add(_cfg.Active.Clone());
-            SaveConfig();
-        }
-
         return WidgetSettingsRenderer.Render(() =>
         {
             if (!_cfg.Enabled) { _cfg.Enabled = true; SaveConfig(); SchedulePush(immediate: true); }
@@ -505,10 +498,6 @@ public sealed class WonderDiscordRpcAddon : IWidgetAddon
             var p = _cfg.Active;
             RequestPreviewImageLoad(p.LargeImage, isLarge: true);
             RequestPreviewImageLoad(p.SmallImage, isLarge: false);
-
-            var profileNames = GetAllProfileNames();
-            string selProf = profileNames.Contains(_cfg.ActiveProfileName, StringComparer.OrdinalIgnoreCase)
-                ? _cfg.ActiveProfileName : profileNames[0];
 
             var behavior = new List<SettingItem>
             {
@@ -568,17 +557,17 @@ public sealed class WonderDiscordRpcAddon : IWidgetAddon
                 behavior.Add(new TextItem("Button 2 URL (https://...)", p.Button2Url, v => { p.Button2Url = v.Trim(); SaveConfig(); SchedulePush(); }, Mono: true, Span: SettingSpan.Half));
             }
 
-            return new WidgetSettingsSchema
+            var appearance = new List<SettingItem>();
+            if (_presets != null)
             {
-                Title = Name,
-                Version = Version,
-                Description = "Customize your Discord Rich Presence status with live profile preview.",
-                InitialStatusText = $"STATUS: {_ipc.StatusMessage.ToUpperInvariant()}",
-                BindStatusUpdater = cb => _statusUiCallback = cb == null ? null : (_, msg) => cb($"STATUS: {msg.ToUpperInvariant()}"),
-                OnResetDefaults = ResetDefaults,
+                appearance.AddRange(_presets.BuildSettingItems(
+                    "Discord RPC Preset",
+                    () => _cfg.Active,
+                    LoadUniformPreset,
+                    () => { _cfg.ActiveProfileName = _cfg.Active.Name; SaveConfig(); }));
+            }
 
-                Appearance =
-                [
+            appearance.AddRange([
                     new CustomSlotItem("Live Discord Preview", w =>
                     {
                         var previewPanel = new DoubleBufferedPanel { Size = new Size(w, 136), BackColor = Color.Transparent };
@@ -606,7 +595,18 @@ public sealed class WonderDiscordRpcAddon : IWidgetAddon
                     new TextItem("Large Image Tooltip", p.LargeText, v => { p.LargeText = v; SaveConfig(); SchedulePush(); }, Span: SettingSpan.Half),
                     new TextItem("Small Badge Image", p.SmallImage, v => { p.SmallImage = v.Trim(); RequestPreviewImageLoad(p.SmallImage, false); SaveConfig(); SchedulePush(); }, Span: SettingSpan.Half),
                     new TextItem("Small Badge Tooltip", p.SmallText, v => { p.SmallText = v; SaveConfig(); SchedulePush(); }, Span: SettingSpan.Half)
-                ],
+            ]);
+
+            return new WidgetSettingsSchema
+            {
+                Title = Name,
+                Version = Version,
+                Description = "Customize your Discord Rich Presence status with live profile preview.",
+                InitialStatusText = $"STATUS: {_ipc.StatusMessage.ToUpperInvariant()}",
+                BindStatusUpdater = cb => _statusUiCallback = cb == null ? null : (_, msg) => cb($"STATUS: {msg.ToUpperInvariant()}"),
+                OnResetDefaults = ResetDefaults,
+
+                Appearance = appearance,
 
                 Behavior = behavior,
 
@@ -617,28 +617,7 @@ public sealed class WonderDiscordRpcAddon : IWidgetAddon
                     [
                         new SettingAction("Reconnect", () => { _lastAppliedClientId = ""; _lastReconnectAttemptTick = 0; SchedulePush(immediate: true); }, Primary: true),
                         new SettingAction("Dev Portal", () => { try { Process.Start(new ProcessStartInfo("https://discord.com/developers/applications") { UseShellExecute = true }); } catch { } })
-                    ], Span: SettingSpan.Half),
-                    new DropdownItem("Saved Profile / Template", [.. profileNames], selProf,
-                        name => LoadProfileByName(name),
-                        Span: SettingSpan.Full, RebuildOnChange: true),
-                    new ActionRowItem(null,
-                    [
-                        new SettingAction("Save", () => SaveCurrentProfileAs(string.IsNullOrWhiteSpace(_cfg.ActiveProfileName) ? "Custom Status" : _cfg.ActiveProfileName), Primary: true, RebuildOnClick: true),
-                        new SettingAction("Save As", () =>
-                        {
-                            using var dlg = new RpcProfileNameDialog("Save Status Profile As", _cfg.ActiveProfileName);
-                            if (dlg.ShowDialog() == DialogResult.OK && !string.IsNullOrWhiteSpace(dlg.EnteredName))
-                                SaveCurrentProfileAs(dlg.EnteredName);
-                        }, RebuildOnClick: true),
-                        new SettingAction("Delete", () =>
-                        {
-                            if (_cfg.SavedProfiles.RemoveAll(x => x.Name.Equals(_cfg.ActiveProfileName, StringComparison.OrdinalIgnoreCase)) > 0)
-                            {
-                                SaveConfig();
-                                LoadProfileByName("Custom Status");
-                            }
-                        }, Danger: true, RebuildOnClick: true)
-                    ])
+                    ], Span: SettingSpan.Half)
                 ]
             };
         }, contentWidth);
@@ -800,19 +779,6 @@ public sealed class WonderDiscordRpcAddon : IWidgetAddon
     private static string FormatSpan(TimeSpan ts) =>
         ts.TotalHours >= 1 ? $"{(int)ts.TotalHours:D2}:{ts.Minutes:D2}:{ts.Seconds:D2}" : $"{ts.Minutes:D2}:{ts.Seconds:D2}";
 
-    private static Label MakeFieldLabel(string text, int x, int y) => new()
-    {
-        Text = text,
-        Location = new Point(x, y),
-        AutoSize = true,
-        ForeColor = WonderTheme.TextMuted,
-        BackColor = Color.Transparent,
-        Font = WonderTheme.FontSmall
-    };
-
-    private static Panel MakeDarkTextBox(string initial, int width, Action<string> onChanged) =>
-        new WonderTextBox(initial, width, onChanged, height: 32);
-
     private void LoadConfig()
     {
         try
@@ -846,78 +812,4 @@ public sealed class WonderDiscordRpcAddon : IWidgetAddon
 internal sealed class DoubleBufferedPanel : Panel
 {
     public DoubleBufferedPanel() => DoubleBuffered = true;
-}
-
-internal sealed class RpcProfileNameDialog : Form
-{
-    private readonly TextBox _input;
-    public string EnteredName => _input.Text.Trim();
-
-    public RpcProfileNameDialog(string title, string initial)
-    {
-        FormBorderStyle = FormBorderStyle.None;
-        AutoScaleMode = AutoScaleMode.None;
-        StartPosition = FormStartPosition.CenterParent;
-        Size = new Size(360, 152);
-        BackColor = WonderTheme.BgWindow;
-        ForeColor = WonderTheme.TextMain;
-        DoubleBuffered = true;
-        KeyPreview = true;
-        Text = title;
-
-        Controls.Add(new Label
-        {
-            Text = title,
-            Location = new Point(18, 16),
-            AutoSize = true,
-            ForeColor = WonderTheme.Brand400,
-            BackColor = Color.Transparent,
-            Font = WonderTheme.FontTitle
-        });
-
-        var boxHost = new Panel { Location = new Point(18, 48), Size = new Size(324, 36), BackColor = WonderTheme.BgInput };
-        boxHost.Paint += (_, e) =>
-        {
-            using var p = new Pen(WonderTheme.Border, 1f);
-            e.Graphics.DrawRectangle(p, 0, 0, boxHost.Width - 1, boxHost.Height - 1);
-        };
-        _input = new TextBox
-        {
-            Text = initial,
-            BorderStyle = BorderStyle.None,
-            BackColor = WonderTheme.BgInput,
-            ForeColor = WonderTheme.TextMain,
-            Font = WonderTheme.FontBody,
-            Location = new Point(10, 9),
-            Size = new Size(304, 20)
-        };
-        boxHost.Controls.Add(_input);
-        Controls.Add(boxHost);
-
-        var btnCancel = new WonderButton("Cancel", 104, 32) { Location = new Point(126, 102) };
-        btnCancel.Click += (_, _) => { DialogResult = DialogResult.Cancel; Close(); };
-        var btnOk = new WonderButton("Save", 104, 32, primary: true) { Location = new Point(238, 102) };
-        btnOk.Click += (_, _) => { DialogResult = DialogResult.OK; Close(); };
-        Controls.AddRange([btnCancel, btnOk]);
-    }
-
-    protected override void OnHandleCreated(EventArgs e)
-    {
-        base.OnHandleCreated(e);
-        Win32.EnableRoundedDarkFrame(Handle);
-    }
-
-    protected override void OnShown(EventArgs e)
-    {
-        base.OnShown(e);
-        _input.SelectAll();
-        _input.Focus();
-    }
-
-    protected override void OnKeyDown(KeyEventArgs e)
-    {
-        if (e.KeyCode == Keys.Enter) { DialogResult = DialogResult.OK; Close(); }
-        else if (e.KeyCode == Keys.Escape) { DialogResult = DialogResult.Cancel; Close(); }
-        base.OnKeyDown(e);
-    }
 }

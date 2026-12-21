@@ -1065,6 +1065,48 @@ public sealed class WonderClockAddon : IWidgetAddon
             return row;
         }
 
+        void ExportClockPreset()
+        {
+            using var dlg = new SaveFileDialog { Title = "Export Clock Preset", Filter = "Wonder Clock (*.wwc)|*.wwc", FileName = $"{SanitizePresetName(_cfg.PresetName)}.wwc" };
+            if (dlg.ShowDialog(Form.ActiveForm) == DialogResult.OK)
+                File.WriteAllText(dlg.FileName, JsonSerializer.Serialize(_cfg, new JsonSerializerOptions { WriteIndented = true }));
+        }
+
+        SettingAction[] BuildUniformPresetActions() =>
+        [
+            new SettingAction("Save", () => SaveCurrentPresetAs(string.IsNullOrWhiteSpace(_cfg.PresetName) ? "Custom" : _cfg.PresetName), Primary: true, RebuildOnClick: true),
+            new SettingAction("Save As", () =>
+            {
+                using var dlg = new WonderPresetNameDialog("Save Preset As", _cfg.PresetName);
+                if (dlg.ShowDialog(Form.ActiveForm) == DialogResult.OK && !string.IsNullOrWhiteSpace(dlg.EnteredName))
+                    SaveCurrentPresetAs(dlg.EnteredName);
+            }, RebuildOnClick: true),
+            new SettingAction("Rename", () =>
+            {
+                string oldName = _cfg.PresetName;
+                using var dlg = new WonderPresetNameDialog("Rename Preset", oldName);
+                if (dlg.ShowDialog(Form.ActiveForm) == DialogResult.OK && !string.IsNullOrWhiteSpace(dlg.EnteredName))
+                {
+                    string newName = SanitizePresetName(dlg.EnteredName);
+                    if (!string.IsNullOrWhiteSpace(newName) && !newName.Equals(oldName, StringComparison.OrdinalIgnoreCase))
+                    {
+                        SaveCurrentPresetAs(newName);
+                        DeletePreset(oldName);
+                    }
+                }
+            }, RebuildOnClick: true),
+            new SettingAction("Delete", () =>
+            {
+                string toDelete = _cfg.PresetName;
+                DeletePreset(toDelete);
+                var remaining = GetAllPresetNames();
+                string nextName = remaining.FirstOrDefault(x => !x.Equals(toDelete, StringComparison.OrdinalIgnoreCase)) ?? "Windows Lockscreen";
+                LoadPresetAndRefresh(nextName);
+            }, Danger: true),
+            new SettingAction("Import", () => ImportClockFile(rainmeterFirst: false)),
+            new SettingAction("Export", ExportClockPreset)
+        ];
+
         // Locked read-only appearance mode for imported Rainmeter clocks (only Position / Layer / Scale / Opacity / Lock!)
         if (isRainmeter)
         {
@@ -1080,33 +1122,8 @@ public sealed class WonderClockAddon : IWidgetAddon
                     new DropdownItem("Clock Preset", GetAllPresetNames(), _cfg.PresetName,
                         LoadPresetAndRefresh,
                         Span: SettingSpan.Full),
-                    new ActionRowItem(null,
-                    [
-                        new SettingAction("+ Add Rainmeter Clock", () => ImportClockFile(rainmeterFirst: true), Primary: true),
-                        new SettingAction("Rename", () =>
-                        {
-                            string oldName = _cfg.PresetName;
-                            using var dlg = new PresetNameDialog("Rename Preset", oldName);
-                            if (dlg.ShowDialog() == DialogResult.OK && !string.IsNullOrWhiteSpace(dlg.EnteredName))
-                            {
-                                string newName = SanitizePresetName(dlg.EnteredName);
-                                if (!string.IsNullOrWhiteSpace(newName) && !newName.Equals(oldName, StringComparison.OrdinalIgnoreCase))
-                                {
-                                    SaveCurrentPresetAs(newName);
-                                    DeletePreset(oldName);
-                                }
-                            }
-                        }, RebuildOnClick: true),
-                        new SettingAction("Delete", () =>
-                        {
-                            string toDelete = _cfg.PresetName;
-                            DeletePreset(toDelete);
-                            var remaining = GetAllPresetNames();
-                            string nextName = remaining.FirstOrDefault(x => !x.Equals(toDelete, StringComparison.OrdinalIgnoreCase)) ?? "Windows Lockscreen";
-                            LoadPresetAndRefresh(nextName);
-                        }, Danger: true),
-                        new SettingAction("Import .wwc", () => ImportClockFile(rainmeterFirst: false))
-                    ]),
+                    new ActionRowItem(null, BuildUniformPresetActions()),
+                    new ActionRowItem(null, [new SettingAction("+ Add Rainmeter Clock (.rmskin / .ini)", () => ImportClockFile(rainmeterFirst: true))]),
                     new InfoNoteItem($"Rainmeter clock preset ({_cfg.RainmeterSkin!.SkinName}) — native Rainmeter styling is locked so it stays identical to Rainmeter.", Accent: true),
                     new SliderItem("Scale", 0.50f, 2.20f, _cfg.Scale, "x", 2,
                         v => { _cfg.Scale = v; ApplyLive(save: false); }, _ => SaveConfig(), Span: SettingSpan.Half),
@@ -1152,49 +1169,8 @@ public sealed class WonderClockAddon : IWidgetAddon
             new DropdownItem("Clock Preset", GetAllPresetNames(), _cfg.PresetName,
                 LoadPresetAndRefresh,
                 Span: SettingSpan.Full),
-            new ActionRowItem(null,
-            [
-                new SettingAction("Save", () => SaveCurrentPresetAs(string.IsNullOrWhiteSpace(_cfg.PresetName) ? "Custom" : _cfg.PresetName), Primary: true, RebuildOnClick: true),
-                new SettingAction("Save As", () =>
-                {
-                    using var dlg = new PresetNameDialog("Save Preset As", _cfg.PresetName);
-                    if (dlg.ShowDialog() == DialogResult.OK && !string.IsNullOrWhiteSpace(dlg.EnteredName))
-                        SaveCurrentPresetAs(dlg.EnteredName);
-                }, RebuildOnClick: true),
-                new SettingAction("Rename", () =>
-                {
-                    string oldName = _cfg.PresetName;
-                    using var dlg = new PresetNameDialog("Rename Preset", oldName);
-                    if (dlg.ShowDialog() == DialogResult.OK && !string.IsNullOrWhiteSpace(dlg.EnteredName))
-                    {
-                        string newName = SanitizePresetName(dlg.EnteredName);
-                        if (!string.IsNullOrWhiteSpace(newName) && !newName.Equals(oldName, StringComparison.OrdinalIgnoreCase))
-                        {
-                            SaveCurrentPresetAs(newName);
-                            DeletePreset(oldName);
-                        }
-                    }
-                }, RebuildOnClick: true),
-                new SettingAction("Delete", () =>
-                {
-                    string toDelete = _cfg.PresetName;
-                    DeletePreset(toDelete);
-                    var remaining = GetAllPresetNames();
-                    string nextName = remaining.FirstOrDefault(x => !x.Equals(toDelete, StringComparison.OrdinalIgnoreCase)) ?? "Windows Lockscreen";
-                    LoadPresetAndRefresh(nextName);
-                }, Danger: true)
-            ]),
-            new ActionRowItem(null,
-            [
-                new SettingAction("+ Add Rainmeter Clock", () => ImportClockFile(rainmeterFirst: true)),
-                new SettingAction("Import .wwc", () => ImportClockFile(rainmeterFirst: false)),
-                new SettingAction("Export", () =>
-                {
-                    using var dlg = new SaveFileDialog { Title = "Export Clock", Filter = "Wonder Clock (*.wwc)|*.wwc", FileName = $"{_cfg.PresetName}.wwc" };
-                    if (dlg.ShowDialog() == DialogResult.OK)
-                        File.WriteAllText(dlg.FileName, JsonSerializer.Serialize(_cfg, new JsonSerializerOptions { WriteIndented = true }));
-                })
-            ]),
+            new ActionRowItem(null, BuildUniformPresetActions()),
+            new ActionRowItem(null, [new SettingAction("+ Add Rainmeter Clock (.rmskin / .ini)", () => ImportClockFile(rainmeterFirst: true))]),
             new CustomSlotItem("Visible Lines & Order (Drag to Reorder, × to Hide)", w =>
             {
                 var ml = new WonderModuleList(allLines, activeLines, w);
@@ -1314,79 +1290,5 @@ public sealed class WonderClockAddon : IWidgetAddon
         _rmRenderer?.Dispose();
         _fonts?.Dispose();
         _measureBmp.Dispose();
-    }
-}
-
-internal sealed class PresetNameDialog : Form
-{
-    private readonly TextBox _input;
-    public string EnteredName => _input.Text.Trim();
-
-    public PresetNameDialog(string title, string initial)
-    {
-        FormBorderStyle = FormBorderStyle.None;
-        AutoScaleMode = AutoScaleMode.None;
-        StartPosition = FormStartPosition.CenterParent;
-        Size = new Size(360, 152);
-        BackColor = WonderTheme.BgWindow;
-        ForeColor = WonderTheme.TextMain;
-        DoubleBuffered = true;
-        KeyPreview = true;
-        Text = title;
-
-        Controls.Add(new Label
-        {
-            Text = title,
-            Location = new Point(18, 16),
-            AutoSize = true,
-            ForeColor = WonderTheme.Brand400,
-            BackColor = Color.Transparent,
-            Font = WonderTheme.FontTitle
-        });
-
-        var boxHost = new Panel { Location = new Point(18, 48), Size = new Size(324, 36), BackColor = WonderTheme.BgInput };
-        boxHost.Paint += (_, e) =>
-        {
-            using var p = new Pen(WonderTheme.Border, 1f);
-            e.Graphics.DrawRectangle(p, 0, 0, boxHost.Width - 1, boxHost.Height - 1);
-        };
-        _input = new TextBox
-        {
-            Text = initial,
-            BorderStyle = BorderStyle.None,
-            BackColor = WonderTheme.BgInput,
-            ForeColor = WonderTheme.TextMain,
-            Font = WonderTheme.FontBody,
-            Location = new Point(10, 9),
-            Size = new Size(304, 20)
-        };
-        boxHost.Controls.Add(_input);
-        Controls.Add(boxHost);
-
-        var btnCancel = new WonderButton("Cancel", 96, 32) { Location = new Point(140, 102) };
-        btnCancel.Click += (_, _) => { DialogResult = DialogResult.Cancel; Close(); };
-        var btnOk = new WonderButton("Save", 96, 32, primary: true) { Location = new Point(246, 102) };
-        btnOk.Click += (_, _) => { DialogResult = DialogResult.OK; Close(); };
-        Controls.AddRange([btnCancel, btnOk]);
-    }
-
-    protected override void OnHandleCreated(EventArgs e)
-    {
-        base.OnHandleCreated(e);
-        Win32.EnableRoundedDarkFrame(Handle);
-    }
-
-    protected override void OnShown(EventArgs e)
-    {
-        base.OnShown(e);
-        _input.Focus();
-        _input.SelectAll();
-    }
-
-    protected override void OnKeyDown(KeyEventArgs e)
-    {
-        if (e.KeyCode == Keys.Enter) { DialogResult = DialogResult.OK; Close(); }
-        else if (e.KeyCode == Keys.Escape) { DialogResult = DialogResult.Cancel; Close(); }
-        base.OnKeyDown(e);
     }
 }

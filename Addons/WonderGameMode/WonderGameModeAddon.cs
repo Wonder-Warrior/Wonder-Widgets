@@ -8,6 +8,7 @@ namespace WonderGameModeAddon;
 
 public sealed class WonderGameModeConfig
 {
+    public string PresetName { get; set; } = "Full Protection";
     public bool Enabled { get; set; } = true;
     public bool DetectDirect3DFullscreen { get; set; } = true;
     public bool DetectBorderlessFullscreen { get; set; } = true;
@@ -26,9 +27,17 @@ public sealed class WonderGameModeAddon : IWidgetAddon
     public bool EnabledByDefault => false;
     public bool IsRunning => _timer != null;
 
+    private static readonly Dictionary<string, Func<WonderGameModeConfig>> BuiltInPresets = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ["Full Protection"]      = () => new() { PresetName = "Full Protection", Enabled = true, DetectDirect3DFullscreen = true, DetectBorderlessFullscreen = true, KeepRunningAddonIds = ["wonder-streamdeck"] },
+        ["Exclusive Fullscreen"] = () => new() { PresetName = "Exclusive Fullscreen", Enabled = true, DetectDirect3DFullscreen = true, DetectBorderlessFullscreen = false, KeepRunningAddonIds = ["wonder-streamdeck"] },
+        ["Borderless + Dock"]    = () => new() { PresetName = "Borderless + Dock", Enabled = true, DetectDirect3DFullscreen = true, DetectBorderlessFullscreen = true, KeepRunningAddonIds = ["wonder-streamdeck", "wonder-dock", "wonder-toolbar"] }
+    };
+
     private IWidgetHost? _host;
     private string _cfgPath = "";
     private WonderGameModeConfig _cfg = new();
+    private WidgetPresetStore<WonderGameModeConfig>? _presets;
     private System.Windows.Forms.Timer? _timer;
 
     private bool _isPaused;
@@ -48,7 +57,29 @@ public sealed class WonderGameModeAddon : IWidgetAddon
     {
         _host = host;
         _cfgPath = Path.Combine(host.ConfigDirectory, "wonder_gamemode.json");
+        _presets = new WidgetPresetStore<WonderGameModeConfig>(
+            Path.Combine(host.ConfigDirectory, "GameModePresets"),
+            ".wwg",
+            "Game Mode Preset",
+            BuiltInPresets,
+            c => c.PresetName,
+            (c, n) => c.PresetName = n,
+            "Full Protection");
         LoadConfig();
+    }
+
+    private void LoadPresetByName(string name)
+    {
+        var next = _presets?.Load(name, out _);
+        if (next == null) return;
+        var keepGames = _cfg.GameApps;
+        var keepNon = _cfg.NonGameApps;
+        _cfg = next;
+        _cfg.PresetName = name;
+        _cfg.GameApps = keepGames;
+        _cfg.NonGameApps = keepNon;
+        SaveConfig();
+        EvaluateForegroundApp(forceApply: true);
     }
 
     public void Start()
@@ -250,6 +281,10 @@ public sealed class WonderGameModeAddon : IWidgetAddon
             }
         }
 
+        var appearance = new List<SettingItem>();
+        if (_presets != null)
+            appearance.AddRange(_presets.BuildSettingItems("Game Mode Preset", () => _cfg, LoadPresetByName, SaveConfig));
+
         return new WidgetSettingsSchema
         {
             Title = Name,
@@ -259,6 +294,7 @@ public sealed class WonderGameModeAddon : IWidgetAddon
             BindStatusUpdater = cb => _statusUiCallback = cb == null ? null : (status, _) => cb($"STATUS: {status.ToUpperInvariant()}"),
             OnResetDefaults = ResetDefaults,
 
+            Appearance = appearance,
             Behavior = behavior,
 
             DataSource = _cfg.Enabled ?

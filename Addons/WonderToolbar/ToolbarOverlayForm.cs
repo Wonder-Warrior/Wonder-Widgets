@@ -34,7 +34,13 @@ internal sealed unsafe class ToolbarOverlayForm : Form
     private readonly Screen _screen;
     private readonly bool _isPrimaryHost;
     private readonly Action _onOpenSettings;
+    private readonly Action<string>? _onTogglePinTrayApp;
     private WonderToolbarConfig _cfg;
+
+    private List<TrayAppItem> _pinnedTrayItems = [];
+    private readonly Dictionary<string, Bitmap> _pinnedIconCache = new(StringComparer.OrdinalIgnoreCase);
+    private long _lastPinnedTrayTick;
+    private string _lastPinnedConfigKey = "";
 
     private IntPtr _hdcMem, _hDib, _hOldBmp, _pBits;
     private Bitmap? _surfaceBmp;
@@ -84,13 +90,20 @@ internal sealed unsafe class ToolbarOverlayForm : Form
     private readonly StringFormat _centerFmt = new() { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center, FormatFlags = StringFormatFlags.NoWrap };
     private readonly StringFormat _leftFmt = new() { Alignment = StringAlignment.Near, LineAlignment = StringAlignment.Center, FormatFlags = StringFormatFlags.NoWrap, Trimming = StringTrimming.EllipsisCharacter };
 
-    public ToolbarOverlayForm(WonderToolbarConfig cfg, ToolbarSystemMonitor monitor, Screen screen, bool isPrimaryHost, Action onOpenSettings)
+    public ToolbarOverlayForm(
+        WonderToolbarConfig cfg,
+        ToolbarSystemMonitor monitor,
+        Screen screen,
+        bool isPrimaryHost,
+        Action onOpenSettings,
+        Action<string>? onTogglePinTrayApp = null)
     {
         _cfg = cfg;
         _monitor = monitor;
         _screen = screen;
         _isPrimaryHost = isPrimaryHost;
         _onOpenSettings = onOpenSettings;
+        _onTogglePinTrayApp = onTogglePinTrayApp;
 
         Text = "Wonder Widgets - Fancy Toolbar";
         FormBorderStyle = FormBorderStyle.None;
@@ -126,9 +139,60 @@ internal sealed unsafe class ToolbarOverlayForm : Form
         _revealProgress = _wantVisible ? 1f : 0f;
         _revealVel = 0f;
         _lastFrameTs = Stopwatch.GetTimestamp();
+        _lastPinnedConfigKey = BuildPinnedConfigKey();
         RenderAndCommit(force: true);
+        if ((_cfg.PinnedTrayApps?.Count ?? 0) > 0)
+            RefreshPinnedTrayImmediate();
         StartVsyncLoop();
         _idleTimer.Start();
+    }
+
+    private string BuildPinnedConfigKey() =>
+        _cfg.PinnedTrayApps == null || _cfg.PinnedTrayApps.Count == 0
+            ? ""
+            : string.Join('|', _cfg.PinnedTrayApps);
+
+    private void RefreshPinnedTrayImmediate()
+    {
+        var snap = _cfg.PinnedTrayApps?.ToList() ?? [];
+        if (snap.Count == 0)
+        {
+            _pinnedTrayItems = [];
+            _lastRenderKey = "";
+            RenderAndCommit(force: true);
+            return;
+        }
+        _lastPinnedTrayTick = Environment.TickCount64;
+        ThreadPool.QueueUserWorkItem(_ =>
+        {
+            try
+            {
+                var found = ToolbarTrayReader.EnumeratePinnedTrayApps(snap);
+                if (!IsDisposed && IsHandleCreated)
+                {
+                    BeginInvoke(() =>
+                    {
+                        if (IsDisposed) return;
+                        ApplyPinnedTrayItems(found);
+                    });
+                }
+            }
+            catch { }
+        });
+    }
+
+    private void ApplyPinnedTrayItems(List<TrayAppItem> found)
+    {
+        _pinnedTrayItems = found;
+        foreach (var item in found)
+        {
+            if (!string.IsNullOrWhiteSpace(item.ExePath) && !_pinnedIconCache.ContainsKey(item.ExePath))
+            {
+                var bmp = ToolbarTrayReader.ExtractExeIcon(item.ExePath, 24);
+                if (bmp != null) _pinnedIconCache[item.ExePath] = bmp;
+            }
+        }
+        if (!_animWake.IsSet) RenderAndCommit(force: false);
     }
 
     public void UpdateConfig(WonderToolbarConfig cfg)
@@ -138,6 +202,12 @@ internal sealed unsafe class ToolbarOverlayForm : Form
         _lastRenderKey = "";
         RebuildSurfaceBounds();
         if (_cfg.HideMode == "Never") _wantVisible = true;
+        string pinKey = BuildPinnedConfigKey();
+        if (pinKey != _lastPinnedConfigKey)
+        {
+            _lastPinnedConfigKey = pinKey;
+            RefreshPinnedTrayImmediate();
+        }
         RenderAndCommit(force: true);
         WakeAnimator();
     }
@@ -269,16 +339,19 @@ internal sealed unsafe class ToolbarOverlayForm : Form
         bool fullPoll = !barHidden && _isPrimaryHost && now - _lastTelemetryTick >= 2500;
         bool fastPoll = !barHidden && _isPrimaryHost && !fullPoll && now - _lastFastPollTick >= 1500;
         bool wsPoll = !barHidden && now - _lastFastPollTick >= 1500 && _cfg.HasModule("workspaces");
+        bool pinnedPoll = !barHidden && (_cfg.PinnedTrayApps?.Count ?? 0) > 0 && now - _lastPinnedTrayTick >= 4000;
         bool overlapPoll = _cfg.HideMode == "OnOverlap" && now - _lastOverlapTick >= 1000;
-        if (!fullPoll && !fastPoll && !wsPoll && !overlapPoll) return;
+        if (!fullPoll && !fastPoll && !wsPoll && !pinnedPoll && !overlapPoll) return;
         if (Interlocked.CompareExchange(ref _pollBusy, 1, 0) != 0) return;
 
         if (fullPoll) _lastTelemetryTick = now;
         if (fastPoll || wsPoll) _lastFastPollTick = now;
+        if (pinnedPoll) _lastPinnedTrayTick = now;
         if (overlapPoll) _lastOverlapTick = now;
 
         IntPtr selfHwnd = IsHandleCreated ? Handle : IntPtr.Zero;
         Rectangle band = overlapPoll ? GetOverlapBand() : Rectangle.Empty;
+        List<string>? pinnedSnap = pinnedPoll ? _cfg.PinnedTrayApps?.ToList() : null;
 
         ThreadPool.QueueUserWorkItem(_ =>
         {
@@ -295,6 +368,7 @@ internal sealed unsafe class ToolbarOverlayForm : Form
                 }
 
                 VirtualDesktopState? ws = wsPoll ? ToolbarNativeControls.GetVirtualDesktops() : null;
+                List<TrayAppItem>? pinnedFound = pinnedSnap != null ? ToolbarTrayReader.EnumeratePinnedTrayApps(pinnedSnap) : null;
                 if (overlapPoll)
                     _overlappedByWindow = _monitor.IsAnyWindowOverlappingEdge(selfHwnd, band);
 
@@ -304,7 +378,8 @@ internal sealed unsafe class ToolbarOverlayForm : Form
                     {
                         if (IsDisposed) return;
                         if (ws != null) _workspaces = ws;
-                        if (!_animWake.IsSet) RenderAndCommit(force: false);
+                        if (pinnedFound != null) ApplyPinnedTrayItems(pinnedFound);
+                        else if (!_animWake.IsSet) RenderAndCommit(force: false);
                     });
                 }
             }
@@ -461,7 +536,10 @@ internal sealed unsafe class ToolbarOverlayForm : Form
           .Append("|M").Append(s.MediaPlaying ? '1' : '0').Append(s.MediaTitle)
           .Append("|W").Append(s.NetConnected ? '1' : '0').Append(s.IsWifi ? 'w' : 'e')
           .Append("|V").Append(s.VolumePct).Append(s.IsMuted ? 'm' : 'u')
-          .Append("|B").Append(s.HasBattery ? s.BatteryPct : -1).Append(s.IsCharging ? '+' : '-');
+          .Append("|B").Append(s.HasBattery ? s.BatteryPct : -1).Append(s.IsCharging ? '+' : '-')
+          .Append("|P").Append(_pinnedTrayItems.Count);
+        for (int i = 0; i < _pinnedTrayItems.Count; i++)
+            sb.Append(',').Append(_pinnedTrayItems[i].ProcessName);
         return sb.ToString();
     }
 
@@ -913,6 +991,56 @@ internal sealed unsafe class ToolbarOverlayForm : Form
                         OnLeftClick = () => ToggleFlyout(ToolbarFlyoutKind.SystemTray, "tray"),
                         Draw = (gfx, r, _) => DrawTrayGlyph(gfx, MathF.Round(r.X + r.Width * 0.5f), MathF.Round(r.Y + r.Height * 0.5f), _cfg.Position == "Top", text)
                     });
+                    for (int pi = 0; pi < _pinnedTrayItems.Count; pi++)
+                    {
+                        var pApp = _pinnedTrayItems[pi];
+                        string pKey = !string.IsNullOrWhiteSpace(pApp.ProcessName) ? pApp.ProcessName : pApp.Name;
+                        Bitmap? pIcon = !string.IsNullOrWhiteSpace(pApp.ExePath) && _pinnedIconCache.TryGetValue(pApp.ExePath, out var cachedIco)
+                            ? cachedIco : null;
+                        list.Add(new ZoneItem
+                        {
+                            Id = $"tray-pin:{pKey}",
+                            TooltipTitle = pApp.Name,
+                            TooltipSub = "Click: Open  •  Right-click: Menu",
+                            Width = 24f,
+                            OnLeftClick = () => ToolbarTrayReader.ActivateItem(pApp, rightClick: false, Cursor.Position, _onOpenSettings),
+                            OnRightClick = () =>
+                            {
+                                _tooltipPopup?.HideTooltip();
+                                _popupOpen = true;
+                                ToolbarTrayReader.ActivateItem(
+                                    pApp,
+                                    rightClick: true,
+                                    Cursor.Position,
+                                    _onOpenSettings,
+                                    onTogglePin: () => _onTogglePinTrayApp?.Invoke(pKey),
+                                    isPinned: true,
+                                    onMenuClosed: () =>
+                                    {
+                                        _popupOpen = false;
+                                        _lastContextMenuClosedTick = Environment.TickCount64;
+                                        WakeAnimator();
+                                    });
+                            },
+                            Draw = (gfx, r, _) =>
+                            {
+                                var ir = new RectangleF(MathF.Round(r.X + (r.Width - 16f) * 0.5f), MathF.Round(r.Y + (r.Height - 16f) * 0.5f), 16f, 16f);
+                                if (pIcon != null)
+                                {
+                                    gfx.DrawImage(pIcon, ir);
+                                }
+                                else
+                                {
+                                    using var br = new SolidBrush(Color.FromArgb(44, accent));
+                                    using var rp = WonderTheme.RoundRect(ir, 3f);
+                                    gfx.FillPath(br, rp);
+                                    using var tb = new SolidBrush(text);
+                                    string ch = string.IsNullOrEmpty(pApp.Name) ? "•" : pApp.Name[..1].ToUpperInvariant();
+                                    gfx.DrawString(ch, _smallFont, tb, ir, _centerFmt);
+                                }
+                            }
+                        });
+                    }
                     break;
 
                 case "network":
@@ -1488,7 +1616,8 @@ internal sealed unsafe class ToolbarOverlayForm : Form
                 RenderAndCommit(force: true);
                 WakeAnimator();
             },
-            onOpenSettings: _onOpenSettings);
+            onOpenSettings: _onOpenSettings,
+            onTogglePinTrayApp: _onTogglePinTrayApp);
         _activeFlyout.Show();
         RenderAndCommit(force: true);
     }
@@ -1581,6 +1710,8 @@ internal sealed unsafe class ToolbarOverlayForm : Form
             _powerModal?.Dispose();
             _textFont?.Dispose(); _semiFont?.Dispose(); _smallFont?.Dispose();
             _centerFmt.Dispose(); _leftFmt.Dispose();
+            foreach (var bmp in _pinnedIconCache.Values) { try { bmp.Dispose(); } catch { } }
+            _pinnedIconCache.Clear();
             DisposeSurface();
         }
         base.Dispose(disposing);

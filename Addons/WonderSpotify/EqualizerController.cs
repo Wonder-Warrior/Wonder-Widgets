@@ -918,16 +918,30 @@ internal sealed class EqualizerController : IDisposable
         }
 
         appearance.AddRange([
-            new DropdownItem("Visualizer Preset", GetAllPresetNames(), _cfg.PresetName,
+            new DropdownItem("Equalizer Preset", GetAllPresetNames(), _cfg.PresetName,
                 name => { if (!isModuleEnabled) setModuleEnabled?.Invoke(true); LoadPresetByName(name); }, Span: SettingSpan.Full, RebuildOnChange: true),
             new ActionRowItem(null,
             [
                 new SettingAction("Save", () => SaveCurrentPresetAs(string.IsNullOrWhiteSpace(_cfg.PresetName) ? "Custom" : _cfg.PresetName), Primary: true, RebuildOnClick: true),
                 new SettingAction("Save As", () =>
                 {
-                    using var dlg = new EqNameDialog("Save Preset As", _cfg.PresetName);
-                    if (dlg.ShowDialog() == DialogResult.OK && !string.IsNullOrWhiteSpace(dlg.EnteredName))
+                    using var dlg = new WonderPresetNameDialog("Save Preset As", _cfg.PresetName);
+                    if (dlg.ShowDialog(Form.ActiveForm) == DialogResult.OK && !string.IsNullOrWhiteSpace(dlg.EnteredName))
                         SaveCurrentPresetAs(dlg.EnteredName);
+                }, RebuildOnClick: true),
+                new SettingAction("Rename", () =>
+                {
+                    string oldName = _cfg.PresetName;
+                    using var dlg = new WonderPresetNameDialog("Rename Preset", oldName);
+                    if (dlg.ShowDialog(Form.ActiveForm) == DialogResult.OK && !string.IsNullOrWhiteSpace(dlg.EnteredName))
+                    {
+                        string newName = SanitizeName(dlg.EnteredName);
+                        if (!string.IsNullOrWhiteSpace(newName) && !newName.Equals(oldName, StringComparison.OrdinalIgnoreCase))
+                        {
+                            SaveCurrentPresetAs(newName);
+                            DeletePreset(oldName);
+                        }
+                    }
                 }, RebuildOnClick: true),
                 new SettingAction("Delete", () =>
                 {
@@ -938,8 +952,8 @@ internal sealed class EqualizerController : IDisposable
                 }, Danger: true, RebuildOnClick: true),
                 new SettingAction("Import", () =>
                 {
-                    using var dlg = new OpenFileDialog { Title = "Import Spectrum Preset", Filter = "Spectrum Preset (*.wwe)|*.wwe" };
-                    if (dlg.ShowDialog() == DialogResult.OK)
+                    using var dlg = new OpenFileDialog { Title = "Import Equalizer Preset", Filter = "Equalizer Preset (*.wwe)|*.wwe|All JSON (*.wwe;*.json)|*.wwe;*.json" };
+                    if (dlg.ShowDialog(Form.ActiveForm) == DialogResult.OK)
                     {
                         try
                         {
@@ -958,8 +972,8 @@ internal sealed class EqualizerController : IDisposable
                 }, RebuildOnClick: true),
                 new SettingAction("Export", () =>
                 {
-                    using var dlg = new SaveFileDialog { Title = "Export Spectrum Preset", Filter = "Spectrum Preset (*.wwe)|*.wwe", FileName = $"{_cfg.PresetName}.wwe" };
-                    if (dlg.ShowDialog() == DialogResult.OK)
+                    using var dlg = new SaveFileDialog { Title = "Export Equalizer Preset", Filter = "Equalizer Preset (*.wwe)|*.wwe", FileName = $"{_cfg.PresetName}.wwe" };
+                    if (dlg.ShowDialog(Form.ActiveForm) == DialogResult.OK)
                         File.WriteAllText(dlg.FileName, JsonSerializer.Serialize(_cfg, new JsonSerializerOptions { WriteIndented = true }));
                 })
             ]),
@@ -1222,80 +1236,6 @@ internal sealed class AppRulePickerDialog : Form
     {
         base.OnShown(e);
         _input.Focus();
-    }
-
-    protected override void OnKeyDown(KeyEventArgs e)
-    {
-        if (e.KeyCode == Keys.Enter) { DialogResult = DialogResult.OK; Close(); }
-        else if (e.KeyCode == Keys.Escape) { DialogResult = DialogResult.Cancel; Close(); }
-        base.OnKeyDown(e);
-    }
-}
-
-internal sealed class EqNameDialog : Form
-{
-    private readonly TextBox _input;
-    public string EnteredName => _input.Text.Trim();
-
-    public EqNameDialog(string title, string initial)
-    {
-        FormBorderStyle = FormBorderStyle.None;
-        AutoScaleMode = AutoScaleMode.None;
-        StartPosition = FormStartPosition.CenterParent;
-        Size = new Size(360, 152);
-        BackColor = WonderTheme.BgWindow;
-        ForeColor = WonderTheme.TextMain;
-        DoubleBuffered = true;
-        KeyPreview = true;
-        Text = title;
-
-        Controls.Add(new Label
-        {
-            Text = title,
-            Location = new Point(18, 16),
-            AutoSize = true,
-            ForeColor = WonderTheme.Brand400,
-            BackColor = Color.Transparent,
-            Font = WonderTheme.FontTitle
-        });
-
-        var boxHost = new Panel { Location = new Point(18, 48), Size = new Size(324, 36), BackColor = WonderTheme.BgInput };
-        boxHost.Paint += (_, e) =>
-        {
-            using var p = new Pen(WonderTheme.Border, 1f);
-            e.Graphics.DrawRectangle(p, 0, 0, boxHost.Width - 1, boxHost.Height - 1);
-        };
-        _input = new TextBox
-        {
-            Text = initial,
-            BorderStyle = BorderStyle.None,
-            BackColor = WonderTheme.BgInput,
-            ForeColor = WonderTheme.TextMain,
-            Font = WonderTheme.FontBody,
-            Location = new Point(10, 9),
-            Size = new Size(304, 20)
-        };
-        boxHost.Controls.Add(_input);
-        Controls.Add(boxHost);
-
-        var btnCancel = new WonderButton("Cancel", 96, 32) { Location = new Point(140, 102) };
-        btnCancel.Click += (_, _) => { DialogResult = DialogResult.Cancel; Close(); };
-        var btnOk = new WonderButton("Save", 96, 32, primary: true) { Location = new Point(246, 102) };
-        btnOk.Click += (_, _) => { DialogResult = DialogResult.OK; Close(); };
-        Controls.AddRange([btnCancel, btnOk]);
-    }
-
-    protected override void OnHandleCreated(EventArgs e)
-    {
-        base.OnHandleCreated(e);
-        Win32.EnableRoundedDarkFrame(Handle);
-    }
-
-    protected override void OnShown(EventArgs e)
-    {
-        base.OnShown(e);
-        _input.Focus();
-        _input.SelectAll();
     }
 
     protected override void OnKeyDown(KeyEventArgs e)

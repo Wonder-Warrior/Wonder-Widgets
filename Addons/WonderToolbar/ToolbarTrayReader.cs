@@ -76,6 +76,117 @@ internal static class ToolbarTrayReader
         "TaskListThumbnailWnd", "SysShadow", "Tooltips_class32", "DummyDWMListenerWindow"
     };
 
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, string> _prettyNameCache = new(StringComparer.OrdinalIgnoreCase);
+
+    public static List<TrayAppItem> EnumeratePinnedTrayApps(IReadOnlyList<string>? pinnedProcs)
+    {
+        var result = new List<TrayAppItem>();
+        if (pinnedProcs == null || pinnedProcs.Count == 0) return result;
+
+        // Read Win11 tooltip labels once from registry only if needed for display names (fast dict lookup)
+        Dictionary<string, string>? tipsByProc = null;
+
+        foreach (string rawProc in pinnedProcs)
+        {
+            string proc = (rawProc ?? "").Trim();
+            if (string.IsNullOrEmpty(proc)) continue;
+
+            uint bestPid = 0;
+            string bestExe = "";
+            foreach (var p in Process.GetProcessesByName(proc))
+            {
+                try
+                {
+                    uint pid = (uint)p.Id;
+                    bool hasWin = p.MainWindowHandle != IntPtr.Zero;
+                    if (bestPid == 0)
+                    {
+                        bestPid = pid;
+                        bestExe = QueryProcessPath(pid);
+                    }
+                    else if (hasWin)
+                    {
+                        bestPid = pid;
+                        if (string.IsNullOrEmpty(bestExe)) bestExe = QueryProcessPath(pid);
+                    }
+                }
+                catch { }
+                finally { p.Dispose(); }
+            }
+
+            if (bestPid == 0) continue;
+
+            string displayName = "";
+            if (!string.IsNullOrEmpty(bestExe) && _prettyNameCache.TryGetValue(bestExe, out var cachedName))
+            {
+                displayName = cachedName;
+            }
+            else
+            {
+                tipsByProc ??= LoadNotifyIconTooltips();
+                if (tipsByProc.TryGetValue(proc, out var tip) && !string.IsNullOrWhiteSpace(tip))
+                    displayName = tip;
+                else
+                    displayName = FormatPrettyAppName(proc, bestExe);
+
+                if (!string.IsNullOrEmpty(bestExe))
+                    _prettyNameCache[bestExe] = displayName;
+            }
+
+            result.Add(new TrayAppItem
+            {
+                Name = displayName,
+                Subtitle = proc,
+                ProcessName = proc,
+                ExePath = bestExe,
+                ProcessId = bestPid,
+                IsLiveWin32Tray = false,
+                Icon = null
+            });
+        }
+        return result;
+    }
+
+    private static Dictionary<string, string> LoadNotifyIconTooltips()
+    {
+        var map = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        try
+        {
+            using var root = Registry.CurrentUser.OpenSubKey(@"Control Panel\NotifyIconSettings");
+            if (root == null) return map;
+            foreach (string subName in root.GetSubKeyNames())
+            {
+                try
+                {
+                    using var sk = root.OpenSubKey(subName);
+                    if (sk == null) continue;
+                    string rawExe = (sk.GetValue("ExecutablePath") as string ?? "").Trim();
+                    if (string.IsNullOrWhiteSpace(rawExe)) continue;
+                    string procName = Path.GetFileNameWithoutExtension(ResolveKnownFolderPath(rawExe));
+                    string tip = (sk.GetValue("InitialTooltip") as string ?? "").Trim().Split('\n', '\r')[0].Trim();
+                    if (!string.IsNullOrWhiteSpace(procName) && !string.IsNullOrWhiteSpace(tip) && !map.ContainsKey(procName))
+                        map[procName] = tip;
+                }
+                catch { }
+            }
+        }
+        catch { }
+        return map;
+    }
+
+    public static Bitmap? ExtractExeIcon(string path, int size = 24)
+    {
+        if (string.IsNullOrWhiteSpace(path) || !File.Exists(path)) return null;
+        try
+        {
+            using var ico = Icon.ExtractAssociatedIcon(path);
+            if (ico == null) return null;
+            using var raw = ico.ToBitmap();
+            return new Bitmap(raw, size, size);
+        }
+        catch { return null; }
+    }
+
     public static List<TrayAppItem> EnumerateTrayApps()
     {
         var items = new List<TrayAppItem>();
@@ -123,7 +234,14 @@ internal static class ToolbarTrayReader
         return false;
     }
 
-    public static void ActivateItem(TrayAppItem item, bool rightClick, Point screenPt, Action? onOpenOwnDashboard = null)
+    public static void ActivateItem(
+        TrayAppItem item,
+        bool rightClick,
+        Point screenPt,
+        Action? onOpenOwnDashboard = null,
+        Action? onTogglePin = null,
+        bool isPinned = false,
+        Action? onMenuClosed = null)
     {
         try
         {
@@ -132,16 +250,20 @@ internal static class ToolbarTrayReader
             {
                 if (rightClick)
                 {
-                    WonderContextMenu.ShowMenu(
-                    [
+                    var entries = new List<WonderMenuEntry>
+                    {
                         new("Wonder Widgets", IsHeader: true),
                         new("", IsSeparator: true),
-                        new("Open Dashboard", () => onOpenOwnDashboard?.Invoke()),
-                    ], screenPt);
+                        new("Open Dashboard", () => onOpenOwnDashboard?.Invoke())
+                    };
+                    if (onTogglePin != null)
+                        entries.Add(new(isPinned ? "Unpin from Toolbar" : "Pin beside Tray", onTogglePin));
+                    WonderContextMenu.ShowMenu(entries, screenPt, onClosed: onMenuClosed);
                 }
                 else
                 {
                     onOpenOwnDashboard?.Invoke();
+                    onMenuClosed?.Invoke();
                 }
                 return;
             }
@@ -162,6 +284,7 @@ internal static class ToolbarTrayReader
                     PostMessage(item.TrayHwnd, item.CallbackMessage, (IntPtr)item.TrayUid, (IntPtr)WM_LBUTTONUP);
                     PostMessage(item.TrayHwnd, item.CallbackMessage, (IntPtr)item.TrayUid, (IntPtr)NIN_SELECT);
                 }
+                onMenuClosed?.Invoke();
                 return;
             }
 
@@ -169,30 +292,99 @@ internal static class ToolbarTrayReader
             // Right-click opens a sleek tray context menu (NEVER restarts the app!)
             if (rightClick)
             {
-                ShowTrayAppContextMenu(item, screenPt);
+                ShowTrayAppContextMenu(item, screenPt, onTogglePin, isPinned, onMenuClosed);
                 return;
             }
 
             // Left-click: restore / focus the app's EXISTING window across ALL its PIDs (NEVER restarts!)
             if (TryFocusOrRestoreExistingWindow(item))
+            {
+                onMenuClosed?.Invoke();
                 return;
+            }
+
+            // Fallback: check if a live Win32 tray button exists for this process
+            if (TryForwardLiveWin32TrayClick(item.ProcessName, rightClick: false))
+            {
+                onMenuClosed?.Invoke();
+                return;
+            }
 
             // Known companion tray helpers that intentionally have no window of their own
             if (item.ProcessName.Equals("nvcontainer", StringComparison.OrdinalIgnoreCase))
             {
                 TryShellOpen("shell:AppsFolder\\com.nvidia.nvapp");
+                onMenuClosed?.Invoke();
                 return;
             }
             if (item.ProcessName.Equals("xboxpctray", StringComparison.OrdinalIgnoreCase))
             {
                 TryShellOpen("xbox:");
+                onMenuClosed?.Invoke();
                 return;
+            }
+            onMenuClosed?.Invoke();
+        }
+        catch { onMenuClosed?.Invoke(); }
+    }
+
+    private static bool TryForwardLiveWin32TrayClick(string procName, bool rightClick)
+    {
+        if (string.IsNullOrWhiteSpace(procName)) return false;
+        var live = new List<TrayAppItem>();
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        try
+        {
+            IntPtr shellTray = FindWindow("Shell_TrayWnd", null);
+            if (shellTray != IntPtr.Zero)
+            {
+                IntPtr trayNotify = FindWindowEx(shellTray, IntPtr.Zero, "TrayNotifyWnd", null);
+                if (trayNotify != IntPtr.Zero)
+                {
+                    IntPtr sysPager = FindWindowEx(trayNotify, IntPtr.Zero, "SysPager", null);
+                    IntPtr tb = FindWindowEx(sysPager != IntPtr.Zero ? sysPager : trayNotify, IntPtr.Zero, "ToolbarWindow32", null);
+                    if (tb != IntPtr.Zero) ReadToolbarButtons(tb, live, seen);
+                }
+            }
+            IntPtr overflow = FindWindow("NotifyIconOverflowWindow", null);
+            if (overflow != IntPtr.Zero)
+            {
+                IntPtr tb = FindWindowEx(overflow, IntPtr.Zero, "ToolbarWindow32", null);
+                if (tb != IntPtr.Zero) ReadToolbarButtons(tb, live, seen);
+            }
+            var match = live.FirstOrDefault(x => x.ProcessName.Equals(procName, StringComparison.OrdinalIgnoreCase));
+            if (match != null && match.TrayHwnd != IntPtr.Zero && IsWindow(match.TrayHwnd))
+            {
+                AllowSetForegroundWindow(match.ProcessId != 0 ? match.ProcessId : 0xFFFFFFFF);
+                if (rightClick)
+                {
+                    PostMessage(match.TrayHwnd, match.CallbackMessage, (IntPtr)match.TrayUid, (IntPtr)WM_RBUTTONDOWN);
+                    PostMessage(match.TrayHwnd, match.CallbackMessage, (IntPtr)match.TrayUid, (IntPtr)WM_RBUTTONUP);
+                    PostMessage(match.TrayHwnd, match.CallbackMessage, (IntPtr)match.TrayUid, (IntPtr)WM_CONTEXTMENU);
+                }
+                else
+                {
+                    PostMessage(match.TrayHwnd, match.CallbackMessage, (IntPtr)match.TrayUid, (IntPtr)WM_LBUTTONDOWN);
+                    PostMessage(match.TrayHwnd, match.CallbackMessage, (IntPtr)match.TrayUid, (IntPtr)WM_LBUTTONUP);
+                    PostMessage(match.TrayHwnd, match.CallbackMessage, (IntPtr)match.TrayUid, (IntPtr)NIN_SELECT);
+                }
+                return true;
             }
         }
         catch { }
+        finally
+        {
+            foreach (var it in live) it.Dispose();
+        }
+        return false;
     }
 
-    private static void ShowTrayAppContextMenu(TrayAppItem item, Point screenPt)
+    private static void ShowTrayAppContextMenu(
+        TrayAppItem item,
+        Point screenPt,
+        Action? onTogglePin = null,
+        bool isPinned = false,
+        Action? onMenuClosed = null)
     {
         var wins = FindAppWindows(item);
         bool hasVisible = wins.Any(w => w.Visible);
@@ -212,6 +404,9 @@ internal static class ToolbarTrayReader
             }));
         }
 
+        if (onTogglePin != null)
+            entries.Add(new(isPinned ? "Unpin from Toolbar" : "Pin beside Tray", onTogglePin));
+
         if (!string.IsNullOrWhiteSpace(item.ExePath) && File.Exists(item.ExePath))
         {
             entries.Add(new("Open File Location", () =>
@@ -224,7 +419,7 @@ internal static class ToolbarTrayReader
         entries.Add(new("", IsSeparator: true));
         entries.Add(new("Quit App", () => QuitAppGracefully(item), IsDanger: true));
 
-        WonderContextMenu.ShowMenu(entries, screenPt);
+        WonderContextMenu.ShowMenu(entries, screenPt, onClosed: onMenuClosed);
     }
 
     private sealed record AppWinInfo(IntPtr Hwnd, bool Visible, string Title, bool HasCaption);

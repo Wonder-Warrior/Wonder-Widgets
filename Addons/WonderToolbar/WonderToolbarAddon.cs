@@ -30,23 +30,41 @@ public sealed class WonderToolbarAddon : IWidgetAddon
     private IWidgetHost? _host;
     private string _cfgPath = "";
     private WonderToolbarConfig _cfg = ToolbarPresets.All["Wonder Emerald"]();
+    private WidgetPresetStore<WonderToolbarConfig>? _presets;
     private ToolbarSystemMonitor? _monitor;
     private readonly List<ToolbarOverlayForm> _overlays = [];
     private bool _taskbarHiddenByUs;
+    private bool _starting;
 
     public void Initialize(IWidgetHost host)
     {
         _host = host;
         _cfgPath = Path.Combine(host.ConfigDirectory, "wonder_toolbar.json");
+        _presets = new WidgetPresetStore<WonderToolbarConfig>(
+            Path.Combine(host.ConfigDirectory, "ToolbarPresets"),
+            ".wwt",
+            "Toolbar Preset",
+            ToolbarPresets.All,
+            c => c.PresetName,
+            (c, n) => c.PresetName = n,
+            "Wonder Emerald");
         LoadConfig();
     }
 
     public void Start()
     {
-        if (IsRunning) return;
-        _monitor = new ToolbarSystemMonitor();
-        SetWindowsTaskbarHidden(_cfg.HideWindowsTaskbar);
-        SpawnMonitorBars();
+        if (IsRunning || _starting) return;
+        _starting = true;
+        try
+        {
+            _monitor = new ToolbarSystemMonitor();
+            SpawnMonitorBars();
+            SetWindowsTaskbarHidden(_cfg.HideWindowsTaskbar);
+        }
+        finally
+        {
+            _starting = false;
+        }
     }
 
     private void SpawnMonitorBars()
@@ -56,10 +74,23 @@ public sealed class WonderToolbarAddon : IWidgetAddon
         var screens = _cfg.ShowOnAllMonitors ? Screen.AllScreens : [Screen.PrimaryScreen!];
         for (int i = 0; i < screens.Length; i++)
         {
-            var ov = new ToolbarOverlayForm(_cfg, _monitor, screens[i], isPrimaryHost: i == 0, onOpenSettings: () => _host?.OpenDashboard(Id));
+            var ov = new ToolbarOverlayForm(
+                _cfg, _monitor, screens[i], isPrimaryHost: i == 0,
+                onOpenSettings: () => _host?.OpenDashboard(Id),
+                onTogglePinTrayApp: TogglePinTrayApp);
             _overlays.Add(ov);
             ov.Show();
         }
+    }
+
+    private void TogglePinTrayApp(string procName)
+    {
+        if (string.IsNullOrWhiteSpace(procName)) return;
+        _cfg.PinnedTrayApps ??= [];
+        int idx = _cfg.PinnedTrayApps.FindIndex(x => x.Equals(procName, StringComparison.OrdinalIgnoreCase));
+        if (idx >= 0) _cfg.PinnedTrayApps.RemoveAt(idx);
+        else _cfg.PinnedTrayApps.Add(procName);
+        SaveAndApply();
     }
 
     private void CloseOverlaysOnly()
@@ -116,31 +147,31 @@ public sealed class WonderToolbarAddon : IWidgetAddon
         return WidgetSettingsRenderer.Render(BuildSettingsSchema, contentWidth);
     }
 
+    private void LoadPresetByName(string name)
+    {
+        var next = _presets?.Load(name, out _);
+        if (next == null) return;
+        bool hideTb = _cfg.HideWindowsTaskbar;
+        bool pauseGm = _cfg.PauseInGameMode;
+        var pinnedTray = _cfg.PinnedTrayApps ?? [];
+        _cfg = next;
+        _cfg.PresetName = name;
+        _cfg.HideWindowsTaskbar = hideTb;
+        _cfg.PauseInGameMode = pauseGm;
+        _cfg.PinnedTrayApps = pinnedTray;
+        SaveAndApply(respawnMonitors: true);
+    }
+
     private WidgetSettingsSchema BuildSettingsSchema()
     {
-        var presetNames = ToolbarPresets.All.Keys.ToArray();
-        string curPre = presetNames.Contains(_cfg.PresetName, StringComparer.OrdinalIgnoreCase) ? _cfg.PresetName : presetNames[0];
         string curFont = ToolbarFonts.Options.Contains(_cfg.FontFamily, StringComparer.OrdinalIgnoreCase) ? _cfg.FontFamily : ToolbarFonts.Options[0];
         string curFmt = DateFormatOptions.Contains(_cfg.DateFormat) ? _cfg.DateFormat : DateFormatOptions[0];
 
-        return new WidgetSettingsSchema
-        {
-            Title = Name,
-            Version = Version,
-            Description = Description,
-            OnResetDefaults = ResetDefaults,
+        var appearance = new List<SettingItem>();
+        if (_presets != null)
+            appearance.AddRange(_presets.BuildSettingItems("Toolbar Preset", () => _cfg, LoadPresetByName, SaveConfig));
 
-            Appearance =
-            [
-                new DropdownItem("Visual Preset", presetNames, curPre,
-                    name =>
-                    {
-                        if (ToolbarPresets.All.TryGetValue(name, out var factory))
-                        {
-                            _cfg = factory();
-                            SaveAndApply(respawnMonitors: true);
-                        }
-                    }, Span: SettingSpan.Full, RebuildOnChange: true),
+        appearance.AddRange([
                 new SegmentedItem("Bar Layout Style", ["Full Bar", "Floating Bar", "Floating Pills"], _cfg.BarStyle,
                     v => { _cfg.BarStyle = v; SaveAndApply(); }, Span: SettingSpan.Half),
                 new SegmentedItem("Workspaces Style", ["Numbered", "Dotted", "Named"], _cfg.WorkspaceStyle,
@@ -176,7 +207,16 @@ public sealed class WonderToolbarAddon : IWidgetAddon
                 new ColorItem("Accent", _cfg.AccentColor, h => { _cfg.AccentColor = h; SaveAndApply(); }, Span: SettingSpan.Third),
                 new ColorItem("Text", _cfg.TextColor, h => { _cfg.TextColor = h; SaveAndApply(); }, Span: SettingSpan.Half),
                 new ColorItem("Muted / Icons", _cfg.MutedColor, h => { _cfg.MutedColor = h; SaveAndApply(); }, Span: SettingSpan.Half)
-            ],
+        ]);
+
+        return new WidgetSettingsSchema
+        {
+            Title = Name,
+            Version = Version,
+            Description = Description,
+            OnResetDefaults = ResetDefaults,
+
+            Appearance = appearance,
 
             Behavior =
             [

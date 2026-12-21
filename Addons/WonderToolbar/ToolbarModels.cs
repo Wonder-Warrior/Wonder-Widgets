@@ -89,6 +89,9 @@ public sealed class WonderToolbarConfig
     public List<string> CenterModules { get; set; } = ["media"];
     public List<string> RightModules { get; set; } = ["tray", "keyboard", "network", "battery", "bluetooth", "volume", "quick-settings", "clock", "power", "notifications"];
 
+    // Tray apps pinned directly beside the System Tray icon on the bar (stored by ProcessName)
+    public List<string> PinnedTrayApps { get; set; } = [];
+
     public bool HasModule(string id) =>
         LeftModules.Contains(id, StringComparer.OrdinalIgnoreCase) ||
         CenterModules.Contains(id, StringComparer.OrdinalIgnoreCase) ||

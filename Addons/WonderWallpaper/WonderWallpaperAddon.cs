@@ -8,6 +8,7 @@ namespace WonderWallpaperAddon;
 
 public sealed class WonderWallpaperConfig
 {
+    public string PresetName { get; set; } = "60 FPS Balanced";
     public string VideoPath { get; set; } = "";
     public List<string> SavedVideos { get; set; } = [];
     public string Resolution { get; set; } = "Native";
@@ -35,9 +36,18 @@ public sealed class WonderWallpaperAddon : IWidgetAddon
     public bool IsRunning => _form != null && !_form.IsDisposed;
     public bool PauseInGameMode => _cfg.PauseInGameMode;
 
+    private static readonly Dictionary<string, Func<WonderWallpaperConfig>> BuiltInPresets = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ["60 FPS Balanced"] = () => new() { PresetName = "60 FPS Balanced", Resolution = "Native", FrameRate = "60 FPS", Speed = 1.0f, Brightness = 100, Contrast = 100, Saturation = 100, PauseWhenCovered = true },
+        ["Native Smooth"]   = () => new() { PresetName = "Native Smooth", Resolution = "Native", FrameRate = "Native", Speed = 1.0f, Brightness = 100, Contrast = 100, Saturation = 100, PauseWhenCovered = true },
+        ["Battery Saver"]   = () => new() { PresetName = "Battery Saver", Resolution = "720p", FrameRate = "30 FPS", Speed = 1.0f, Brightness = 95, Contrast = 100, Saturation = 100, PauseWhenCovered = true },
+        ["Cinema Vivid"]    = () => new() { PresetName = "Cinema Vivid", Resolution = "1080p", FrameRate = "30 FPS", Speed = 0.8f, Brightness = 95, Contrast = 115, Saturation = 125, PauseWhenCovered = true }
+    };
+
     private IWidgetHost? _host;
     private string _cfgPath = "";
     private WonderWallpaperConfig _cfg = new();
+    private WidgetPresetStore<WonderWallpaperConfig>? _presets;
     private WallpaperForm? _form;
     private string _statusText = "Stopped";
     private Action<string>? _statusUiCallback;
@@ -46,6 +56,14 @@ public sealed class WonderWallpaperAddon : IWidgetAddon
     {
         _host = host;
         _cfgPath = Path.Combine(host.ConfigDirectory, "wonder_wallpaper.json");
+        _presets = new WidgetPresetStore<WonderWallpaperConfig>(
+            Path.Combine(host.ConfigDirectory, "WallpaperPresets"),
+            ".www",
+            "Wallpaper Preset",
+            BuiltInPresets,
+            c => c.PresetName,
+            (c, n) => c.PresetName = n,
+            "60 FPS Balanced");
         LoadConfig();
     }
 
@@ -97,6 +115,23 @@ public sealed class WonderWallpaperAddon : IWidgetAddon
         return WidgetSettingsRenderer.Render(BuildSettingsSchema, contentWidth);
     }
 
+    private void LoadPresetByName(string name)
+    {
+        var next = _presets?.Load(name, out _);
+        if (next == null) return;
+        string keepVideo = _cfg.VideoPath;
+        var keepVideos = _cfg.SavedVideos;
+        bool keepHome = _cfg.SyncWindowsWallpaper;
+        bool keepLock = _cfg.SyncLockScreen;
+        _cfg = next;
+        _cfg.PresetName = name;
+        _cfg.VideoPath = keepVideo;
+        _cfg.SavedVideos = keepVideos;
+        _cfg.SyncWindowsWallpaper = keepHome;
+        _cfg.SyncLockScreen = keepLock;
+        SaveAndApply(forceSyncHome: _cfg.SyncWindowsWallpaper, forceSyncLock: _cfg.SyncLockScreen);
+    }
+
     private WidgetSettingsSchema BuildSettingsSchema()
     {
         if (!string.IsNullOrWhiteSpace(_cfg.VideoPath) && File.Exists(_cfg.VideoPath) &&
@@ -121,17 +156,11 @@ public sealed class WonderWallpaperAddon : IWidgetAddon
             _              => "Off"
         };
 
-        return new WidgetSettingsSchema
-        {
-            Title = Name,
-            Version = Version,
-            Description = Description,
-            InitialStatusText = $"STATUS: {_statusText.ToUpperInvariant()}",
-            BindStatusUpdater = cb => _statusUiCallback = cb == null ? null : text => cb($"STATUS: {text.ToUpperInvariant()}"),
-            OnResetDefaults = ResetDefaults,
+        var appearance = new List<SettingItem>();
+        if (_presets != null)
+            appearance.AddRange(_presets.BuildSettingItems("Wallpaper Preset", () => _cfg, LoadPresetByName, SaveConfig));
 
-            Appearance =
-            [
+        appearance.AddRange([
                 new SegmentedItem("Resolution", ["Native", "1080p", "720p", "540p"], _cfg.Resolution,
                     v => { _cfg.Resolution = v; SaveAndApply(forceSyncHome: _cfg.SyncWindowsWallpaper, forceSyncLock: _cfg.SyncLockScreen); },
                     Span: SettingSpan.Half),
@@ -154,7 +183,18 @@ public sealed class WonderWallpaperAddon : IWidgetAddon
                     v => _cfg.Saturation = (int)v,
                     v => { _cfg.Saturation = (int)v; SaveAndApply(forceSyncHome: _cfg.SyncWindowsWallpaper, forceSyncLock: _cfg.SyncLockScreen); },
                     Span: SettingSpan.Third)
-            ],
+        ]);
+
+        return new WidgetSettingsSchema
+        {
+            Title = Name,
+            Version = Version,
+            Description = Description,
+            InitialStatusText = $"STATUS: {_statusText.ToUpperInvariant()}",
+            BindStatusUpdater = cb => _statusUiCallback = cb == null ? null : text => cb($"STATUS: {text.ToUpperInvariant()}"),
+            OnResetDefaults = ResetDefaults,
+
+            Appearance = appearance,
 
             Behavior =
             [

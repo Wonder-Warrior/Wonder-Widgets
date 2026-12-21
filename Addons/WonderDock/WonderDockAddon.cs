@@ -19,6 +19,7 @@ public sealed class WonderDockAddon : IWidgetAddon
     private IWidgetHost? _host;
     private string _cfgPath = "";
     private WonderDockConfig _cfg = DockPresets.All["Wonder Emerald"]();
+    private WidgetPresetStore<WonderDockConfig>? _presets;
     private DockWindowTracker? _tracker;
     private DockOverlayForm? _overlay;
     private WinKeyInterceptor? _winKeyHook;
@@ -28,6 +29,14 @@ public sealed class WonderDockAddon : IWidgetAddon
     {
         _host = host;
         _cfgPath = Path.Combine(host.ConfigDirectory, "wonder_dock.json");
+        _presets = new WidgetPresetStore<WonderDockConfig>(
+            Path.Combine(host.ConfigDirectory, "DockPresets"),
+            ".wwd",
+            "Dock Preset",
+            DockPresets.All,
+            c => c.PresetName,
+            (c, n) => c.PresetName = n,
+            "Seelen UI");
         LoadConfig();
         if (!_cfg.ImportedTaskbarPins && _cfg.PinnedApps.Count == 0)
         {
@@ -246,42 +255,45 @@ public sealed class WonderDockAddon : IWidgetAddon
         return WidgetSettingsRenderer.Render(BuildSettingsSchema, contentWidth);
     }
 
+    private void LoadPresetByName(string name)
+    {
+        var next = _presets?.Load(name, out _);
+        if (next == null) return;
+        var pins = _cfg.PinnedApps;
+        var startPins = _cfg.StartMenuPinnedApps;
+        bool hasCustomStart = _cfg.HasCustomStartPins;
+        bool hideTb = _cfg.HideWindowsTaskbar;
+        bool hidePinned = _cfg.HidePinnedModule;
+        bool pauseGm = _cfg.PauseInGameMode;
+        string smAlign = _cfg.StartMenuAlignment;
+        int smGap = _cfg.StartMenuEdgeGap;
+        int smOffX = _cfg.StartMenuOffsetX;
+        int smOffY = _cfg.StartMenuOffsetY;
+        _cfg = next;
+        _cfg.PresetName = name;
+        _cfg.PinnedApps = pins;
+        _cfg.StartMenuPinnedApps = startPins;
+        _cfg.HasCustomStartPins = hasCustomStart;
+        _cfg.ImportedTaskbarPins = true;
+        _cfg.HideWindowsTaskbar = hideTb;
+        _cfg.HidePinnedModule = hidePinned;
+        _cfg.PauseInGameMode = pauseGm;
+        _cfg.StartMenuAlignment = smAlign;
+        _cfg.StartMenuEdgeGap = smGap;
+        _cfg.StartMenuOffsetX = smOffX;
+        _cfg.StartMenuOffsetY = smOffY;
+        SaveAndApply();
+    }
+
     private WidgetSettingsSchema BuildSettingsSchema()
     {
-        var presetNames = DockPresets.All.Keys.ToArray();
-        string curPre = presetNames.Contains(_cfg.PresetName, StringComparer.OrdinalIgnoreCase) ? _cfg.PresetName : presetNames[0];
         string startMode = _cfg.UseCustomStartMenu ? "Custom" : "Windows";
 
-        var appearance = new List<SettingItem>
-        {
-            new DropdownItem("Visual Preset", presetNames, curPre,
-                name =>
-                {
-                    if (DockPresets.All.TryGetValue(name, out var factory))
-                    {
-                        var pins = _cfg.PinnedApps;
-                        var startPins = _cfg.StartMenuPinnedApps;
-                        bool hasCustomStart = _cfg.HasCustomStartPins;
-                        bool hideTb = _cfg.HideWindowsTaskbar;
-                        bool pauseGm = _cfg.PauseInGameMode;
-                        string smAlign = _cfg.StartMenuAlignment;
-                        int smGap = _cfg.StartMenuEdgeGap;
-                        int smOffX = _cfg.StartMenuOffsetX;
-                        int smOffY = _cfg.StartMenuOffsetY;
-                        _cfg = factory();
-                        _cfg.PinnedApps = pins;
-                        _cfg.StartMenuPinnedApps = startPins;
-                        _cfg.HasCustomStartPins = hasCustomStart;
-                        _cfg.ImportedTaskbarPins = true;
-                        _cfg.HideWindowsTaskbar = hideTb;
-                        _cfg.PauseInGameMode = pauseGm;
-                        _cfg.StartMenuAlignment = smAlign;
-                        _cfg.StartMenuEdgeGap = smGap;
-                        _cfg.StartMenuOffsetX = smOffX;
-                        _cfg.StartMenuOffsetY = smOffY;
-                        SaveAndApply();
-                    }
-                }, Span: SettingSpan.Full, RebuildOnChange: true),
+        var appearance = new List<SettingItem>();
+        if (_presets != null)
+            appearance.AddRange(_presets.BuildSettingItems("Dock Preset", () => _cfg, LoadPresetByName, SaveConfig));
+
+        appearance.AddRange([
             new SegmentedItem("Dock Mode", ["Floating Pill", "Full Width"], _cfg.DockMode,
                 v => { _cfg.DockMode = v; SaveAndApply(); }, Span: SettingSpan.Half),
             new SegmentedItem("Hover Effect", ["Static", "Magnify"], _cfg.EnableMagnification ? "Magnify" : "Static",
@@ -290,7 +302,7 @@ public sealed class WonderDockAddon : IWidgetAddon
                 v => { _cfg.IconSize = (int)v; _overlay?.UpdateConfig(_cfg); }, _ => SaveAndApply(), Span: SettingSpan.Half),
             new SliderItem("Bg Opacity", 0, 250, _cfg.BgOpacity, "", 0,
                 v => { _cfg.BgOpacity = (int)v; _overlay?.UpdateConfig(_cfg); }, _ => SaveAndApply(), Span: SettingSpan.Half)
-        };
+        ]);
 
         if (_cfg.EnableMagnification)
         {

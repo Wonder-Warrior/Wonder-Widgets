@@ -135,6 +135,7 @@ public sealed class WonderStreamDeckAddon : IWidgetAddon
     private IWidgetHost? _host;
     private string _cfgPath = "";
     private StreamDeckConfig _cfg = new();
+    private WidgetPresetStore<StreamDeckConfig>? _presets;
 
     private GlobalKeyHook? _hook;
     private SeelenFlyoutOverlay? _flyout;
@@ -148,7 +149,60 @@ public sealed class WonderStreamDeckAddon : IWidgetAddon
     {
         _host = host;
         _cfgPath = Path.Combine(host.ConfigDirectory, "wonder_streamdeck.json");
+        var builtIns = new Dictionary<string, Func<StreamDeckConfig>>(StringComparer.OrdinalIgnoreCase);
+        foreach (string pName in SeelenFlyoutOverlay.Presets)
+        {
+            string cap = pName;
+            builtIns[cap] = () =>
+            {
+                var c = new StreamDeckConfig();
+                SeelenFlyoutOverlay.ApplyPresetToConfig(c, cap);
+                return c;
+            };
+        }
+        _presets = new WidgetPresetStore<StreamDeckConfig>(
+            Path.Combine(host.ConfigDirectory, "StreamDeckPresets"),
+            ".wwsd",
+            "Stream Deck Preset",
+            builtIns,
+            c => c.FlyoutPreset,
+            (c, n) => c.FlyoutPreset = n,
+            "Wonder Neon");
         LoadConfig();
+    }
+
+    private void LoadPresetByName(string name)
+    {
+        if (_presets == null) return;
+        var next = _presets.Load(name, out bool isBuiltIn);
+        if (next == null) return;
+        if (isBuiltIn)
+        {
+            SeelenFlyoutOverlay.ApplyPresetToConfig(_cfg, name);
+        }
+        else
+        {
+            // Preserve user's credentials, bindings, and volume mode while applying visual flyout preset
+            _cfg.FlyoutPreset = name;
+            _cfg.ShowFlyouts = next.ShowFlyouts;
+            _cfg.FlyoutType = next.FlyoutType;
+            _cfg.FlyoutPlacement = next.FlyoutPlacement;
+            _cfg.FlyoutTheme = next.FlyoutTheme;
+            _cfg.FlyoutFontSize = next.FlyoutFontSize;
+            _cfg.FlyoutIconSize = next.FlyoutIconSize;
+            _cfg.FlyoutCornerRadius = next.FlyoutCornerRadius;
+            _cfg.FlyoutOpacityPct = next.FlyoutOpacityPct;
+            _cfg.FlyoutMargin = next.FlyoutMargin;
+            _cfg.FlyoutScale = next.FlyoutScale;
+            _cfg.FlyoutDurationSec = next.FlyoutDurationSec;
+            _cfg.FlyoutBgColor = next.FlyoutBgColor;
+            _cfg.FlyoutFgColor = next.FlyoutFgColor;
+            _cfg.FlyoutAccentColor = next.FlyoutAccentColor;
+            _cfg.FlyoutBorderColor = next.FlyoutBorderColor;
+        }
+        SyncFlyoutOptions();
+        SaveConfig();
+        _flyout?.ShowVolume(75, false, $"{name} Preset");
     }
 
     public void Start()
@@ -449,13 +503,13 @@ public sealed class WonderStreamDeckAddon : IWidgetAddon
             string statusLine = $"HOOK: {(IsRunning ? "ACTIVE" : "PAUSED")}  /  NUMLOCK: {(nlOn ? "ON" : "OFF")}  /  DISPLAY: {(inv ? "180°" : "NORMAL")}{lastKey}";
 
             var appearance = new List<SettingItem>();
+            if (_presets != null)
+                appearance.AddRange(_presets.BuildSettingItems("Stream Deck Preset", () => _cfg, LoadPresetByName, SaveConfig));
+
             if (_cfg.ShowFlyouts)
             {
                 string normalizedTheme = _cfg.FlyoutTheme == "Seelen Auto" ? "Auto (Windows)" : _cfg.FlyoutTheme;
                 appearance.AddRange([
-                    new DropdownItem("Notification Preset", SeelenFlyoutOverlay.Presets, _cfg.FlyoutPreset,
-                        v => { SeelenFlyoutOverlay.ApplyPresetToConfig(_cfg, v); SyncFlyoutOptions(); SaveConfig(); _flyout?.ShowVolume(75, false, $"{v} Preset"); },
-                        Span: SettingSpan.Half, RebuildOnChange: true),
                     new DropdownItem("Notification Style", SeelenFlyoutOverlay.FlyoutTypes, _cfg.FlyoutType,
                         v => { _cfg.FlyoutType = v; SyncFlyoutOptions(); SaveConfig(); _flyout?.ShowVolume(75, false, $"Style: {v}"); },
                         Span: SettingSpan.Half),
@@ -464,7 +518,7 @@ public sealed class WonderStreamDeckAddon : IWidgetAddon
                         Span: SettingSpan.Half),
                     new SegmentedItem("Theme", ["Auto (Windows)", "Custom"], normalizedTheme,
                         v => { _cfg.FlyoutTheme = v; SyncFlyoutOptions(); SaveConfig(); _flyout?.ShowVolume(75, false, "Spotify"); },
-                        Span: SettingSpan.Half, RebuildOnChange: true),
+                        Span: SettingSpan.Full, RebuildOnChange: true),
                     new ActionRowItem(null,
                     [
                         new SettingAction("Test Volume Flyout", () => _flyout?.ShowVolume(75, false, "Spotify"), Primary: true),

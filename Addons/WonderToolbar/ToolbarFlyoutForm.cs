@@ -85,6 +85,7 @@ internal sealed unsafe class ToolbarFlyoutForm : Form
     private readonly Action _onClosed;
     private readonly Action _onStateChanged;
     private readonly Action? _onOpenSettings;
+    private readonly Action<string>? _onTogglePinTrayApp;
 
     private ToolbarFlyoutKind _kind;
     private ToolbarFlyoutKind? _backKind;
@@ -191,7 +192,8 @@ internal sealed unsafe class ToolbarFlyoutForm : Form
         Action onOpenPowerModal,
         Action onStateChanged,
         Action onClosed,
-        Action? onOpenSettings = null)
+        Action? onOpenSettings = null,
+        Action<string>? onTogglePinTrayApp = null)
     {
         _cfg = cfg;
         _monitor = monitor;
@@ -203,6 +205,7 @@ internal sealed unsafe class ToolbarFlyoutForm : Form
         _onStateChanged = onStateChanged;
         _onClosed = onClosed;
         _onOpenSettings = onOpenSettings;
+        _onTogglePinTrayApp = onTogglePinTrayApp;
 
         string ff = cfg.FontFamily;
         _titleFont     = ToolbarFonts.Create(ff, 13f, semibold: true);
@@ -2333,8 +2336,8 @@ internal sealed unsafe class ToolbarFlyoutForm : Form
         }
         else
         {
-            const float rowH = 38f;
-            const float gap = 4f;
+            const float rowH = 32f;
+            const float gap = 3f;
             float contentH = _trayApps.Count * (rowH + gap);
             _maxScrollY = MathF.Max(0f, contentH - listR.Height);
             _scrollY = Math.Clamp(_scrollY, 0f, _maxScrollY);
@@ -2342,25 +2345,33 @@ internal sealed unsafe class ToolbarFlyoutForm : Form
             var oldClip = g.Clip;
             g.SetClip(listR);
 
+            float rowW = _maxScrollY > 0.5f ? (listR.Width - 8f) : listR.Width;
             float ry = listR.Y - _scrollY;
             for (int i = 0; i < _trayApps.Count; i++)
             {
                 var app = _trayApps[i];
-                var rr = new RectangleF(listR.X, ry, listR.Width, rowH);
+                var rr = new RectangleF(listR.X, ry, rowW, rowH);
                 if (rr.Bottom >= listR.Y && rr.Top <= listR.Bottom)
                 {
                     string hid = $"tray-app-{i}";
-                    bool hov = _hoveredId == hid;
-                    FillRound(g, rr, 6f, hov ? pal.Hover : pal.BgDark);
-                    if (hov)
+                    string pinId = $"tray-pin-{i}";
+                    string pinKey = !string.IsNullOrWhiteSpace(app.ProcessName) ? app.ProcessName : app.Name;
+                    bool isPinned = !string.IsNullOrWhiteSpace(pinKey) &&
+                        (_cfg.PinnedTrayApps?.Any(p => p.Equals(pinKey, StringComparison.OrdinalIgnoreCase)) ?? false);
+                    bool rowHov = _hoveredId == hid;
+                    bool pinHov = _hoveredId == pinId;
+                    bool anyHov = rowHov || pinHov;
+
+                    FillRound(g, rr, 5f, anyHov ? pal.Hover : pal.BgDark);
+                    if (anyHov)
                     {
-                        using var bp = WonderTheme.RoundRect(rr, 6f);
-                        using var pen = new Pen(Color.FromArgb((int)(90 * ease), pal.Accent), 1f);
+                        using var bp = WonderTheme.RoundRect(rr, 5f);
+                        using var pen = new Pen(Color.FromArgb((int)(85 * ease), pal.Accent), 1f);
                         g.DrawPath(pen, bp);
                     }
 
-                    // App icon (20x20)
-                    var iconR = new RectangleF(rr.X + 9f, rr.Y + (rowH - 20f) * 0.5f, 20f, 20f);
+                    // App icon (18x18)
+                    var iconR = new RectangleF(rr.X + 8f, rr.Y + (rowH - 18f) * 0.5f, 18f, 18f);
                     if (app.Icon != null)
                     {
                         g.DrawImage(app.Icon, iconR);
@@ -2373,43 +2384,103 @@ internal sealed unsafe class ToolbarFlyoutForm : Form
                         g.DrawString(ch, _subBoldFont, ib, iconR, _centerFmt);
                     }
 
-                    // App Name + Subtitle
-                    float tx = iconR.Right + 10f;
-                    float tw = rr.Right - tx - 10f;
-                    using (var tb = new SolidBrush(hov ? pal.Accent : pal.Fg))
-                        g.DrawString(app.Name, _semiFont, tb, new RectangleF(tx, rr.Y + 4f, tw, 17f), _leftFmt);
-                    using (var sb = new SolidBrush(pal.FgSec))
-                        g.DrawString(app.Subtitle, _subFont, sb, new RectangleF(tx, rr.Y + 20f, tw, 14f), _leftFmt);
+                    // App Name ONLY (clean single-line, vertically centered)
+                    var pinR = new RectangleF(rr.Right - 26f, rr.Y + (rowH - 22f) * 0.5f, 22f, 22f);
+                    float tx = iconR.Right + 9f;
+                    float tw = MathF.Max(20f, pinR.X - tx - 6f);
+                    using (var tb = new SolidBrush(rowHov ? pal.Accent : pal.Fg))
+                        g.DrawString(app.Name, _semiFont, tb, new RectangleF(tx, rr.Y, tw, rowH), _leftFmt);
+
+                    // Compact pin icon button on the right
+                    if (pinHov) FillRound(g, pinR, 4f, pal.Pressed);
+                    else if (isPinned) FillRound(g, pinR, 4f, pal.Selected);
+
+                    Color pinCol = isPinned ? pal.Accent : (pinHov ? pal.Fg : pal.FgMuted);
+                    DrawTrayPinGlyph(g, pinR, isPinned, pinCol);
 
                     var captured = app;
-                    _hits.Add(new HitBox
+                    string capturedPinKey = pinKey;
+                    bool capturedPinned = isPinned;
+
+                    var pinHit = RectangleF.Intersect(pinR, listR);
+                    if (pinHit.Height > 4f && !string.IsNullOrWhiteSpace(capturedPinKey))
                     {
-                        Id = hid,
-                        Bounds = RectangleF.Intersect(rr, listR),
-                        OnClick = () =>
+                        _hits.Add(new HitBox
                         {
-                            var pt = Cursor.Position;
-                            Close();
-                            ToolbarTrayReader.ActivateItem(captured, rightClick: false, pt, _onOpenSettings);
-                        },
-                        OnRightClick = () =>
+                            Id = pinId,
+                            Bounds = pinHit,
+                            OnClick = () =>
+                            {
+                                _onTogglePinTrayApp?.Invoke(capturedPinKey);
+                                RenderAndCommit();
+                            }
+                        });
+                    }
+
+                    var rowHit = RectangleF.Intersect(new RectangleF(rr.X, rr.Y, MathF.Max(10f, pinR.X - rr.X - 2f), rr.Height), listR);
+                    if (rowHit.Height > 4f)
+                    {
+                        _hits.Add(new HitBox
                         {
-                            var pt = Cursor.Position;
-                            Close();
-                            ToolbarTrayReader.ActivateItem(captured, rightClick: true, pt, _onOpenSettings);
-                        }
-                    });
+                            Id = hid,
+                            Bounds = rowHit,
+                            OnClick = () =>
+                            {
+                                var pt = Cursor.Position;
+                                Close();
+                                ToolbarTrayReader.ActivateItem(captured, rightClick: false, pt, _onOpenSettings);
+                            },
+                            OnRightClick = () =>
+                            {
+                                var pt = Cursor.Position;
+                                Close();
+                                ToolbarTrayReader.ActivateItem(captured, rightClick: true, pt, _onOpenSettings,
+                                    onTogglePin: () => _onTogglePinTrayApp?.Invoke(capturedPinKey),
+                                    isPinned: capturedPinned);
+                            }
+                        });
+                    }
                 }
                 ry += rowH + gap;
             }
 
+            DrawScrollbar(g, listR, contentH, pal);
             g.Clip = oldClip;
         }
 
         // Footer hint
         var footR = new RectangleF(x, panelR.Bottom - 24f, w, 16f);
         using var fb = new SolidBrush(pal.FgMuted);
-        g.DrawString("Left-click: Open / Focus   ·   Right-click: Tray Menu", _subFont, fb, footR, _centerFmt);
+        g.DrawString("Click: Open  ·  Right-click: Menu  ·  Pin: Show on bar", _subFont, fb, footR, _centerFmt);
+    }
+
+    private static void DrawTrayPinGlyph(Graphics g, RectangleF r, bool filled, Color col)
+    {
+        float cx = r.X + r.Width * 0.5f;
+        float cy = r.Y + r.Height * 0.5f;
+        var st = g.Save();
+        g.TranslateTransform(cx, cy);
+        g.RotateTransform(45f);
+
+        using var pen = new Pen(col, 1.3f) { StartCap = LineCap.Round, EndCap = LineCap.Round, LineJoin = LineJoin.Round };
+        // Pin head + body + needle (tilted 45deg)
+        var headPts = new[]
+        {
+            new PointF(-2.5f, -5.0f),
+            new PointF( 2.5f, -5.0f),
+            new PointF( 1.8f, -1.0f),
+            new PointF( 3.6f,  0.8f),
+            new PointF(-3.6f,  0.8f),
+            new PointF(-1.8f, -1.0f)
+        };
+        if (filled)
+        {
+            using var br = new SolidBrush(col);
+            g.FillPolygon(br, headPts);
+        }
+        g.DrawPolygon(pen, headPts);
+        g.DrawLine(pen, 0f, 0.8f, 0f, 5.2f);
+        g.Restore(st);
     }
 
     private static void TryStart(string file, string args)

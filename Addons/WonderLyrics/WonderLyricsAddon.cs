@@ -258,8 +258,8 @@ public sealed class WonderLyricsAddon : IWidgetAddon
     private IWidgetHost? _host;
     private string _cfgPath = "";
     private string _customPresetsDir = "";
+    private WidgetPresetStore<WonderLyricsConfig>? _presets;
     private WonderLyricsConfig _cfg = new();
-    private readonly Dictionary<string, WonderLyricsConfig> _customPresets = new(StringComparer.OrdinalIgnoreCase);
 
     // Shared custom fonts from Config\Fonts\ (same folder Clock downloads Google Fonts into!)
     private readonly PrivateFontCollection _pfc = new();
@@ -301,7 +301,6 @@ public sealed class WonderLyricsAddon : IWidgetAddon
     private Label? _songOffsetLbl;
     private WonderSlider? _songOffsetSlider;
     private string _shownOffsetTrackKey = "";
-    private string _presetNameDraft = "";
 
     private (string Text, Color Color) FormatActiveSource(TrackLyrics lyrics, bool hasSession)
     {
@@ -338,10 +337,14 @@ public sealed class WonderLyricsAddon : IWidgetAddon
         _host = host;
         _cfgPath = Path.Combine(host.ConfigDirectory, "wonder_lyrics.json");
         _customPresetsDir = Path.Combine(host.ConfigDirectory, "LyricsPresets");
-        try { Directory.CreateDirectory(_customPresetsDir); } catch { }
+        _presets = new WidgetPresetStore<WonderLyricsConfig>(
+            _customPresetsDir, ".wwl", "Lyrics Preset",
+            BuiltInPresets,
+            c => c.PresetName,
+            (c, n) => c.PresetName = n,
+            "Floating Lyrics");
         _provider = new LyricsProvider(host.ConfigDirectory);
         LoadSharedCustomFonts(Path.Combine(host.ConfigDirectory, "Fonts"));
-        LoadCustomPresets();
         LoadConfig();
     }
 
@@ -354,22 +357,6 @@ public sealed class WonderLyricsAddon : IWidgetAddon
         }
         foreach (var fam in _pfc.Families)
             _customFonts[fam.Name] = fam;
-    }
-
-    private void LoadCustomPresets()
-    {
-        _customPresets.Clear();
-        if (!Directory.Exists(_customPresetsDir)) return;
-        foreach (var f in Directory.GetFiles(_customPresetsDir, "*.wwl"))
-        {
-            try
-            {
-                var p = JsonSerializer.Deserialize<WonderLyricsConfig>(File.ReadAllText(f));
-                if (p != null && !string.IsNullOrWhiteSpace(p.PresetName))
-                    _customPresets[p.PresetName] = p;
-            }
-            catch { }
-        }
     }
 
     public void Start()
@@ -1456,12 +1443,10 @@ public sealed class WonderLyricsAddon : IWidgetAddon
 
         void ApplyPreset(string presetName)
         {
-            WonderLyricsConfig? next = null;
-            if (BuiltInPresets.TryGetValue(presetName, out var factory))
-                next = factory();
-            else if (_customPresets.TryGetValue(presetName, out var custom))
-                next = custom.Clone();
+            if (_presets == null) return;
+            var next = _presets.Load(presetName, out _);
             if (next == null) return;
+            if (next.DisplayMode == "Words in the Sky") next.DisplayMode = "Floating Lyrics";
 
             var keepLayer = _cfg.LayerMode;
             var keepLock = _cfg.LockPosition;
@@ -1476,6 +1461,7 @@ public sealed class WonderLyricsAddon : IWidgetAddon
             var keepModel = _cfg.GeminiModel;
 
             _cfg = next;
+            _cfg.PresetName = presetName;
             _cfg.LayerMode = keepLayer;
             _cfg.LockPosition = keepLock;
             _cfg.PauseInGameMode = keepPauseGame;
@@ -1487,7 +1473,6 @@ public sealed class WonderLyricsAddon : IWidgetAddon
             _cfg.FocusEffect = keepFx;
             _cfg.GeminiApiKey = keepKey;
             _cfg.GeminiModel = keepModel;
-            _presetNameDraft = _customPresets.ContainsKey(_cfg.PresetName) ? _cfg.PresetName : "My Lyrics Preset";
             _skyEngine.InvalidateLayout();
             SaveConfig();
             RepositionAndRedraw();
@@ -1500,82 +1485,22 @@ public sealed class WonderLyricsAddon : IWidgetAddon
             _songOffsetLbl = null;
             _songOffsetSlider = null;
 
-            var allPresetNames = new List<string>(BuiltInPresets.Keys);
-            foreach (var k in _customPresets.Keys.OrderBy(x => x))
-                if (!allPresetNames.Contains(k, StringComparer.OrdinalIgnoreCase))
-                    allPresetNames.Add(k);
-            string curPreset = allPresetNames.Contains(_cfg.PresetName, StringComparer.OrdinalIgnoreCase)
-                ? _cfg.PresetName
-                : allPresetNames[0];
-            bool isCustomSelected = _customPresets.ContainsKey(_cfg.PresetName);
-            if (string.IsNullOrWhiteSpace(_presetNameDraft))
-                _presetNameDraft = isCustomSelected ? _cfg.PresetName : "My Lyrics Preset";
-
-            var presetActions = new List<SettingAction>
+            var appearance = new List<SettingItem>();
+            if (_presets != null)
             {
-                new("+ Save Preset", () =>
-                {
-                    string clean = string.IsNullOrWhiteSpace(_presetNameDraft) ? "Custom Preset" : _presetNameDraft.Trim();
-                    var clone = _cfg.Clone();
-                    clone.PresetName = clean;
-                    SaveCustomPreset(clone);
-                    _cfg.PresetName = clean;
-                    SaveConfig();
-                }, Primary: true, RebuildOnClick: true)
-            };
-            if (isCustomSelected)
-            {
-                presetActions.Add(new SettingAction("Delete", () =>
-                {
-                    DeleteCustomPreset(_cfg.PresetName);
-                    _cfg.PresetName = BuiltInPresets.Keys.First();
-                    _presetNameDraft = "My Lyrics Preset";
-                    SaveConfig();
-                }, Danger: true, RebuildOnClick: true));
+                appearance.AddRange(_presets.BuildSettingItems(
+                    "Lyrics Preset",
+                    () => _cfg,
+                    ApplyPreset,
+                    SaveConfig));
             }
-            presetActions.Add(new SettingAction("Import", () =>
+            appearance.Add(new SegmentedItem("Display Style", ["Floating Lyrics", "Classic Scroll"], _cfg.DisplayMode, v =>
             {
-                using var dlg = new OpenFileDialog { Title = "Import Lyrics Preset", Filter = "Wonder Lyrics Preset (*.wwl)|*.wwl|JSON (*.json)|*.json" };
-                if (dlg.ShowDialog(rootHost?.FindForm()) == DialogResult.OK)
-                {
-                    try
-                    {
-                        var imp = JsonSerializer.Deserialize<WonderLyricsConfig>(File.ReadAllText(dlg.FileName));
-                        if (imp != null)
-                        {
-                            if (imp.DisplayMode == "Words in the Sky") imp.DisplayMode = "Floating Lyrics";
-                            if (string.IsNullOrWhiteSpace(imp.PresetName))
-                                imp.PresetName = Path.GetFileNameWithoutExtension(dlg.FileName);
-                            SaveCustomPreset(imp);
-                            ApplyPreset(imp.PresetName);
-                        }
-                    }
-                    catch { }
-                }
-            }, RebuildOnClick: true));
-            presetActions.Add(new SettingAction("Export", () =>
-            {
-                using var dlg = new SaveFileDialog { Title = "Export Lyrics Preset", Filter = "Wonder Lyrics Preset (*.wwl)|*.wwl", FileName = $"{SanitizeFileName(_cfg.PresetName)}.wwl" };
-                if (dlg.ShowDialog(rootHost?.FindForm()) == DialogResult.OK)
-                {
-                    try { File.WriteAllText(dlg.FileName, JsonSerializer.Serialize(_cfg, new JsonSerializerOptions { WriteIndented = true })); }
-                    catch { }
-                }
-            }));
-
-            var appearance = new List<SettingItem>
-            {
-                new DropdownItem("Preset", [.. allPresetNames], curPreset, ApplyPreset, SettingSpan.Half, RebuildOnChange: true),
-                new TextItem("Save As Name", _presetNameDraft, v => _presetNameDraft = v, Span: SettingSpan.Half),
-                new ActionRowItem(null, presetActions, SettingSpan.Full),
-                new SegmentedItem("Display Style", ["Floating Lyrics", "Classic Scroll"], _cfg.DisplayMode, v =>
-                {
-                    _cfg.DisplayMode = v;
-                    _skyEngine.InvalidateLayout();
-                    SaveConfig();
-                    RepositionAndRedraw();
-                }, SettingSpan.Full, RebuildOnChange: true)
-            };
+                _cfg.DisplayMode = v;
+                _skyEngine.InvalidateLayout();
+                SaveConfig();
+                RepositionAndRedraw();
+            }, SettingSpan.Full, RebuildOnChange: true));
 
             if (_cfg.DisplayMode == "Floating Lyrics")
             {
@@ -1983,35 +1908,6 @@ public sealed class WonderLyricsAddon : IWidgetAddon
             _songOffsetSlider = null;
         };
         return scroll;
-    }
-
-    private void SaveCustomPreset(WonderLyricsConfig preset)
-    {
-        _customPresets[preset.PresetName] = preset.Clone();
-        try
-        {
-            string path = Path.Combine(_customPresetsDir, SanitizeFileName(preset.PresetName) + ".wwl");
-            File.WriteAllText(path, JsonSerializer.Serialize(preset, new JsonSerializerOptions { WriteIndented = true }));
-        }
-        catch { }
-    }
-
-    private void DeleteCustomPreset(string name)
-    {
-        _customPresets.Remove(name);
-        try
-        {
-            string path = Path.Combine(_customPresetsDir, SanitizeFileName(name) + ".wwl");
-            if (File.Exists(path)) File.Delete(path);
-        }
-        catch { }
-    }
-
-    private static string SanitizeFileName(string name)
-    {
-        foreach (char c in Path.GetInvalidFileNameChars())
-            name = name.Replace(c, '_');
-        return string.IsNullOrWhiteSpace(name) ? "preset" : name.Trim();
     }
 
     private void LoadConfig()
