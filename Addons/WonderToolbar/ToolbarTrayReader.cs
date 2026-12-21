@@ -348,6 +348,41 @@ internal static class ToolbarTrayReader
         var items = new List<TrayAppItem>();
         var seenProcs = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
+        // 0. Native Shell_TrayWnd WM_COPYDATA live icons (exact Windows / Seelen UI protocol!)
+        try
+        {
+            foreach (var live in NativeTrayHost.GetLiveIcons())
+            {
+                if (IgnoredProcs.Contains(live.ProcessName)) continue;
+                string key = !string.IsNullOrWhiteSpace(live.ProcessName) ? live.ProcessName : $"{live.Hwnd}_{live.Uid}";
+                if (!seenProcs.Add(key)) continue;
+
+                string title = !string.IsNullOrWhiteSpace(live.Tooltip)
+                    ? live.Tooltip
+                    : FormatPrettyAppName(live.ProcessName, live.ExePath);
+                string iconSrc = ResolveIconSource(live.ProcessId, live.ExePath);
+                Bitmap? bmp = ExtractBitmapFromHIcon(live.HIcon)
+                           ?? ExtractExeIcon(iconSrc, 24)
+                           ?? ExtractExeIcon(live.ExePath, 24);
+
+                items.Add(new TrayAppItem
+                {
+                    Name = title,
+                    Subtitle = !string.IsNullOrWhiteSpace(live.ProcessName) ? live.ProcessName : "System Tray",
+                    ProcessName = live.ProcessName,
+                    ExePath = live.ExePath,
+                    IconUri = iconSrc,
+                    ProcessId = live.ProcessId,
+                    TrayHwnd = live.Hwnd,
+                    TrayUid = live.Uid,
+                    CallbackMessage = live.CallbackMessage,
+                    IsLiveWin32Tray = true,
+                    Icon = bmp
+                });
+            }
+        }
+        catch { }
+
         // 1. Live Win32 ToolbarWindow32 buttons (if available)
         try
         {
@@ -424,10 +459,16 @@ internal static class ToolbarTrayReader
                 return;
             }
 
-            // Right-click opens a sleek tray context menu (NEVER restarts the app!)
+            // Right-click: dispatch exact native Windows tray callback if captured by NativeTrayHost (shows the app's real native tray menu!),
+            // otherwise show WonderWidgets' sleek tray context menu.
             if (rightClick)
             {
-                if (item.IsLiveWin32Tray && item.TrayHwnd != IntPtr.Zero && IsWindow(item.TrayHwnd))
+                if (NativeTrayHost.TryFindByProcess(item.ProcessName, out var nativeRight) && nativeRight != null &&
+                    NativeTrayHost.SendClick(nativeRight, rightClick: true, screenPt))
+                {
+                    onMenuClosed?.Invoke();
+                }
+                else if (item.IsLiveWin32Tray && item.TrayHwnd != IntPtr.Zero && IsWindow(item.TrayHwnd))
                 {
                     AllowSetForegroundWindow(item.ProcessId != 0 ? item.ProcessId : 0xFFFFFFFF);
                     PostMessage(item.TrayHwnd, item.CallbackMessage, (IntPtr)item.TrayUid, (IntPtr)WM_RBUTTONDOWN);
@@ -444,12 +485,12 @@ internal static class ToolbarTrayReader
 
             // Left-click: run off-thread so WonderWidgets UI never stalls waiting on another app's message loop!
             onMenuClosed?.Invoke();
-            ActivateTrayAppAsync(item);
+            ActivateTrayAppAsync(item, screenPt);
         }
         catch { onMenuClosed?.Invoke(); }
     }
 
-    private static void ActivateTrayAppAsync(TrayAppItem item)
+    private static void ActivateTrayAppAsync(TrayAppItem item, Point screenPt = default)
     {
         // Snapshot immutable fields so caller disposing TrayAppItem (e.g. flyout closing) stays 100% safe!
         string procName = item.ProcessName;
@@ -460,11 +501,18 @@ internal static class ToolbarTrayReader
         IntPtr trayHwnd = item.TrayHwnd;
         uint trayUid = item.TrayUid;
         uint cbMsg = item.CallbackMessage;
+        Point pt = screenPt.IsEmpty ? Cursor.Position : screenPt;
 
         ThreadPool.QueueUserWorkItem(_ =>
         {
             try
             {
+                // 0. Native Windows / Seelen UI tray callback dispatch (100% identical to clicking Windows 11 tray!)
+                if (NativeTrayHost.TryFindByProcess(procName, out var nativeIcon) && nativeIcon != null &&
+                    NativeTrayHost.SendClick(nativeIcon, rightClick: false, pt))
+                {
+                    return;
+                }
                 ActivateTrayAppCore(procName, exePath, iconUri, pid, isLive, trayHwnd, trayUid, cbMsg);
             }
             catch { }

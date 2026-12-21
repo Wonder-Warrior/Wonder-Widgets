@@ -58,6 +58,7 @@ public sealed class WonderToolbarAddon : IWidgetAddon
         try
         {
             _monitor = new ToolbarSystemMonitor();
+            NativeTrayHost.Start();
             SpawnMonitorBars();
             SetWindowsTaskbarHidden(_cfg.HideWindowsTaskbar);
         }
@@ -105,6 +106,7 @@ public sealed class WonderToolbarAddon : IWidgetAddon
 
     public void Stop()
     {
+        NativeTrayHost.Stop();
         SetWindowsTaskbarHidden(false);
         ToolbarNativeControls.RestoreNightWarmth();
         ToolbarNativeControls.ClearTransientCaches();

@@ -74,9 +74,21 @@ public static class TaskbarController
         }
     }
 
+    private static IntPtr FindExplorerShellTray()
+    {
+        uint selfPid = (uint)Environment.ProcessId;
+        IntPtr cur = IntPtr.Zero;
+        while ((cur = FindWindowEx(IntPtr.Zero, cur, "Shell_TrayWnd", null)) != IntPtr.Zero)
+        {
+            GetWindowThreadProcessId(cur, out uint pid);
+            if (pid != 0 && pid != selfPid) return cur;
+        }
+        return IntPtr.Zero;
+    }
+
     private static void Apply(bool hide, bool synchronousShellIpc)
     {
-        IntPtr tray = FindWindow("Shell_TrayWnd", null);
+        IntPtr tray = FindExplorerShellTray();
         _primaryTray = tray;
 
         if (hide)
@@ -127,7 +139,7 @@ public static class TaskbarController
     {
         try
         {
-            IntPtr tray = FindWindow("Shell_TrayWnd", null);
+            IntPtr tray = FindExplorerShellTray();
             if (hide)
             {
                 if (tray != IntPtr.Zero)
@@ -164,7 +176,7 @@ public static class TaskbarController
 
     private static void HideAllTrayWindowsAsync()
     {
-        IntPtr tray = FindWindow("Shell_TrayWnd", null);
+        IntPtr tray = FindExplorerShellTray();
         _primaryTray = tray;
         if (tray != IntPtr.Zero)
             SuppressTrayWindow(tray);
@@ -176,7 +188,7 @@ public static class TaskbarController
 
     private static void ShowAllTrayWindowsAsync()
     {
-        IntPtr tray = FindWindow("Shell_TrayWnd", null);
+        IntPtr tray = FindExplorerShellTray();
         if (tray != IntPtr.Zero)
         {
             EnableWindow(tray, true);
@@ -259,7 +271,7 @@ public static class TaskbarController
             if (!_hidden || SuppressRestoreDuringSuspend) return;
             try
             {
-                IntPtr tray = FindWindow("Shell_TrayWnd", null);
+                IntPtr tray = FindExplorerShellTray();
                 bool needShellSync = false;
                 if (tray != IntPtr.Zero)
                 {
