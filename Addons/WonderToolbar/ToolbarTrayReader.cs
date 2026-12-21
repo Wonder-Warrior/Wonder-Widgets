@@ -46,6 +46,7 @@ internal static class ToolbarTrayReader
 
     private const uint WM_LBUTTONDOWN = 0x0201;
     private const uint WM_LBUTTONUP = 0x0202;
+    private const uint WM_LBUTTONDBLCLK = 0x0203;
     private const uint WM_RBUTTONDOWN = 0x0204;
     private const uint WM_RBUTTONUP = 0x0205;
     private const uint WM_CONTEXTMENU = 0x007B;
@@ -74,7 +75,9 @@ internal static class ToolbarTrayReader
     private static readonly HashSet<string> IgnoredWindowClasses = new(StringComparer.OrdinalIgnoreCase)
     {
         "IME", "MSCTFIME UI", "GDI+ Hook Window Class", "CicMarshalWndClass",
-        "TaskListThumbnailWnd", "SysShadow", "Tooltips_class32", "DummyDWMListenerWindow"
+        "TaskListThumbnailWnd", "SysShadow", "Tooltips_class32", "DummyDWMListenerWindow",
+        "Base_PowerMessageWindow", "crashpad_SessionEndWatcher", "OleDdeWndClass",
+        "DiscordDesktopOverlayInputTrap", "CiceroUIWndFrame", "Electron_NotifyIconHostWindow"
     };
 
     private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, string> _prettyNameCache = new(StringComparer.OrdinalIgnoreCase);
@@ -420,64 +423,153 @@ internal static class ToolbarTrayReader
                 return;
             }
 
-            // Live Win32 ToolbarWindow32 tray icon: forward exact native Win32 notify messages
-            if (item.IsLiveWin32Tray && item.TrayHwnd != IntPtr.Zero && IsWindow(item.TrayHwnd))
-            {
-                AllowSetForegroundWindow(item.ProcessId != 0 ? item.ProcessId : 0xFFFFFFFF);
-                if (rightClick)
-                {
-                    PostMessage(item.TrayHwnd, item.CallbackMessage, (IntPtr)item.TrayUid, (IntPtr)WM_RBUTTONDOWN);
-                    PostMessage(item.TrayHwnd, item.CallbackMessage, (IntPtr)item.TrayUid, (IntPtr)WM_RBUTTONUP);
-                    PostMessage(item.TrayHwnd, item.CallbackMessage, (IntPtr)item.TrayUid, (IntPtr)WM_CONTEXTMENU);
-                }
-                else
-                {
-                    PostMessage(item.TrayHwnd, item.CallbackMessage, (IntPtr)item.TrayUid, (IntPtr)WM_LBUTTONDOWN);
-                    PostMessage(item.TrayHwnd, item.CallbackMessage, (IntPtr)item.TrayUid, (IntPtr)WM_LBUTTONUP);
-                    PostMessage(item.TrayHwnd, item.CallbackMessage, (IntPtr)item.TrayUid, (IntPtr)NIN_SELECT);
-                }
-                onMenuClosed?.Invoke();
-                return;
-            }
-
-            // Windows 11 XAML Tray App:
             // Right-click opens a sleek tray context menu (NEVER restarts the app!)
             if (rightClick)
             {
-                ShowTrayAppContextMenu(item, screenPt, onTogglePin, isPinned, onMenuClosed);
+                if (item.IsLiveWin32Tray && item.TrayHwnd != IntPtr.Zero && IsWindow(item.TrayHwnd))
+                {
+                    AllowSetForegroundWindow(item.ProcessId != 0 ? item.ProcessId : 0xFFFFFFFF);
+                    PostMessage(item.TrayHwnd, item.CallbackMessage, (IntPtr)item.TrayUid, (IntPtr)WM_RBUTTONDOWN);
+                    PostMessage(item.TrayHwnd, item.CallbackMessage, (IntPtr)item.TrayUid, (IntPtr)WM_RBUTTONUP);
+                    PostMessage(item.TrayHwnd, item.CallbackMessage, (IntPtr)item.TrayUid, (IntPtr)WM_CONTEXTMENU);
+                    onMenuClosed?.Invoke();
+                }
+                else
+                {
+                    ShowTrayAppContextMenu(item, screenPt, onTogglePin, isPinned, onMenuClosed);
+                }
                 return;
             }
 
-            // Left-click: restore / focus the app's EXISTING window across ALL its PIDs (NEVER restarts!)
-            if (TryFocusOrRestoreExistingWindow(item))
-            {
-                onMenuClosed?.Invoke();
-                return;
-            }
-
-            // Fallback: check if a live Win32 tray button exists for this process
-            if (TryForwardLiveWin32TrayClick(item.ProcessName, rightClick: false))
-            {
-                onMenuClosed?.Invoke();
-                return;
-            }
-
-            // Known companion tray helpers that intentionally have no window of their own
-            if (item.ProcessName.Equals("nvcontainer", StringComparison.OrdinalIgnoreCase))
-            {
-                TryShellOpen("shell:AppsFolder\\com.nvidia.nvapp");
-                onMenuClosed?.Invoke();
-                return;
-            }
-            if (item.ProcessName.Equals("xboxpctray", StringComparison.OrdinalIgnoreCase))
-            {
-                TryShellOpen("xbox:");
-                onMenuClosed?.Invoke();
-                return;
-            }
+            // Left-click: run off-thread so WonderWidgets UI never stalls waiting on another app's message loop!
             onMenuClosed?.Invoke();
+            ActivateTrayAppAsync(item);
         }
         catch { onMenuClosed?.Invoke(); }
+    }
+
+    private static void ActivateTrayAppAsync(TrayAppItem item)
+    {
+        // Snapshot immutable fields so caller disposing TrayAppItem (e.g. flyout closing) stays 100% safe!
+        string procName = item.ProcessName;
+        string exePath = item.ExePath;
+        string iconUri = item.IconUri;
+        uint pid = item.ProcessId;
+        bool isLive = item.IsLiveWin32Tray;
+        IntPtr trayHwnd = item.TrayHwnd;
+        uint trayUid = item.TrayUid;
+        uint cbMsg = item.CallbackMessage;
+
+        ThreadPool.QueueUserWorkItem(_ =>
+        {
+            try
+            {
+                ActivateTrayAppCore(procName, exePath, iconUri, pid, isLive, trayHwnd, trayUid, cbMsg);
+            }
+            catch { }
+        });
+    }
+
+    private static void ActivateTrayAppCore(
+        string procName, string exePath, string iconUri, uint pid,
+        bool isLive, IntPtr trayHwnd, uint trayUid, uint cbMsg)
+    {
+        var pids = CollectMatchingPids(pid, procName);
+        var wins = FindAppWindows(pids, out bool hasElectronTrayHost);
+
+        // 1. If the app ALREADY has a visible window (on screen or minimized to taskbar), focus/restore it safely!
+        var visibleWin = wins.FirstOrDefault(w => w.Visible);
+        if (visibleWin != null)
+        {
+            FocusWindowNonBlocking(visibleWin.Hwnd, wasHidden: false);
+            return;
+        }
+
+        // 2. App is HIDDEN to System Tray:
+        //    2a. Forward exact native Win32 ToolbarWindow32 tray click if available
+        if (isLive && trayHwnd != IntPtr.Zero && IsWindow(trayHwnd))
+        {
+            AllowSetForegroundWindow(pid != 0 ? pid : 0xFFFFFFFF);
+            PostMessage(trayHwnd, cbMsg, (IntPtr)trayUid, (IntPtr)WM_LBUTTONDOWN);
+            PostMessage(trayHwnd, cbMsg, (IntPtr)trayUid, (IntPtr)WM_LBUTTONUP);
+            PostMessage(trayHwnd, cbMsg, (IntPtr)trayUid, (IntPtr)NIN_SELECT);
+            PostMessage(trayHwnd, cbMsg, (IntPtr)trayUid, (IntPtr)WM_LBUTTONDBLCLK);
+            return;
+        }
+        if (TryForwardLiveWin32TrayClick(procName, rightClick: false))
+            return;
+
+        //    2b. MSIX / Store App (e.g. Spotify, WhatsApp, Xbox): NEVER call raw ShowWindow(SW_SHOW) on a hidden
+        //        CEF/UWP window (which leaves Spotify's renderer suspended & hung!). Activate via Windows' official
+        //        IApplicationActivationManager so the running instance restores cleanly with zero hang & zero restart!
+        string aumid = ResolveRunningAumid(iconUri, pids);
+        if (!string.IsNullOrWhiteSpace(aumid))
+        {
+            if (Win32.TryActivateStoreApp(aumid))
+                return;
+        }
+
+        //    2c. Known companion tray helpers without a main window of their own
+        if (procName.Equals("nvcontainer", StringComparison.OrdinalIgnoreCase) ||
+            procName.Equals("NVDisplay.Container", StringComparison.OrdinalIgnoreCase))
+        {
+            Win32.TryActivateStoreApp("com.nvidia.nvapp");
+            return;
+        }
+        if (procName.Equals("xboxpctray", StringComparison.OrdinalIgnoreCase))
+        {
+            TryShellOpen("xbox:");
+            return;
+        }
+
+        //    2d. Hidden Electron / Chromium / CEF single-instance desktop app (e.g. Discord, classic Spotify, Slack):
+        //        Re-invoking its executable triggers Chromium's built-in second-instance IPC -> app calls its own
+        //        mainWindow.show() cleanly (resuming GPU compositor with zero hang and zero restart!).
+        bool isHiddenChromium = hasElectronTrayHost ||
+            (wins.Count > 0 && wins[0].ClassName.StartsWith("Chrome_WidgetWin_", StringComparison.OrdinalIgnoreCase));
+        if (isHiddenChromium && !string.IsNullOrWhiteSpace(exePath) && File.Exists(exePath) &&
+            !exePath.Contains(@"\WindowsApps\", StringComparison.OrdinalIgnoreCase))
+        {
+            try
+            {
+                AllowSetForegroundWindow(0xFFFFFFFF);
+                Process.Start(new ProcessStartInfo(exePath) { UseShellExecute = true });
+                return;
+            }
+            catch { }
+        }
+
+        //    2e. Classic Win32 / WPF / .NET tray app hidden to tray (e.g. Playnite): non-blocking async restore!
+        if (wins.Count > 0)
+            FocusWindowNonBlocking(wins[0].Hwnd, wasHidden: true);
+    }
+
+    private static string ResolveRunningAumid(string iconUri, HashSet<uint> pids)
+    {
+        const string prefix = "shell:AppsFolder\\";
+        if (!string.IsNullOrWhiteSpace(iconUri) && iconUri.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
+            return iconUri[prefix.Length..].Trim();
+        foreach (uint p in pids)
+        {
+            string a = QueryProcessAumid(p);
+            if (!string.IsNullOrWhiteSpace(a)) return a;
+        }
+        return "";
+    }
+
+    private static void FocusWindowNonBlocking(IntPtr hwnd, bool wasHidden)
+    {
+        if (hwnd == IntPtr.Zero || !IsWindow(hwnd)) return;
+        AllowSetForegroundWindow(0xFFFFFFFF);
+        if (IsIconic(hwnd))
+            ShowWindowAsync(hwnd, SW_RESTORE);
+        else if (wasHidden)
+            ShowWindowAsync(hwnd, SW_SHOW);
+
+        BringWindowToTop(hwnd);
+        SetForegroundWindow(hwnd);
+        if (GetForegroundWindow() != hwnd)
+            SwitchToThisWindow(hwnd, true);
     }
 
     private static bool TryForwardLiveWin32TrayClick(string procName, bool rightClick)
@@ -544,7 +636,7 @@ internal static class ToolbarTrayReader
         {
             new(item.Name, IsHeader: true),
             new("", IsSeparator: true),
-            new(hasVisible ? "Focus Window" : "Open / Restore", () => TryFocusOrRestoreExistingWindow(item))
+            new(hasVisible ? "Focus Window" : "Open / Restore", () => ActivateTrayAppAsync(item))
         };
 
         if (hasVisible)
@@ -552,7 +644,7 @@ internal static class ToolbarTrayReader
             entries.Add(new("Minimize", () =>
             {
                 foreach (var w in wins.Where(x => x.Visible))
-                    ShowWindow(w.Hwnd, SW_MINIMIZE);
+                    ShowWindowAsync(w.Hwnd, SW_MINIMIZE);
             }));
         }
 
@@ -574,16 +666,19 @@ internal static class ToolbarTrayReader
         WonderContextMenu.ShowMenu(entries, screenPt, onClosed: onMenuClosed);
     }
 
-    private sealed record AppWinInfo(IntPtr Hwnd, bool Visible, string Title, bool HasCaption);
+    private sealed record AppWinInfo(IntPtr Hwnd, bool Visible, string Title, bool HasCaption, string ClassName);
 
-    private static HashSet<uint> CollectMatchingPids(TrayAppItem item)
+    private static HashSet<uint> CollectMatchingPids(TrayAppItem item) =>
+        CollectMatchingPids(item.ProcessId, item.ProcessName);
+
+    private static HashSet<uint> CollectMatchingPids(uint processId, string processName)
     {
         var pids = new HashSet<uint>();
-        if (item.ProcessId != 0) pids.Add(item.ProcessId);
+        if (processId != 0) pids.Add(processId);
 
-        if (!string.IsNullOrWhiteSpace(item.ProcessName))
+        if (!string.IsNullOrWhiteSpace(processName))
         {
-            foreach (var p in Process.GetProcessesByName(item.ProcessName))
+            foreach (var p in Process.GetProcessesByName(processName))
             {
                 try { pids.Add((uint)p.Id); }
                 catch { }
@@ -593,39 +688,55 @@ internal static class ToolbarTrayReader
         return pids;
     }
 
-    private static List<AppWinInfo> FindAppWindows(TrayAppItem item)
+    private static List<AppWinInfo> FindAppWindows(TrayAppItem item) =>
+        FindAppWindows(CollectMatchingPids(item), out _);
+
+    private static List<AppWinInfo> FindAppWindows(HashSet<uint> pids, out bool hasElectronTrayHost)
     {
-        var pids = CollectMatchingPids(item);
+        hasElectronTrayHost = false;
         var found = new List<AppWinInfo>();
         if (pids.Count == 0) return found;
 
+        bool sawElectronHost = false;
         EnumWindows((hwnd, _) =>
         {
             GetWindowThreadProcessId(hwnd, out uint pid);
             if (!pids.Contains(pid)) return true;
-            if (GetWindow(hwnd, GW_OWNER) != IntPtr.Zero) return true;
 
             string cls = GetClassNameStr(hwnd);
+            if (cls.Equals("Electron_NotifyIconHostWindow", StringComparison.OrdinalIgnoreCase))
+            {
+                sawElectronHost = true;
+                return true;
+            }
+            if (GetWindow(hwnd, GW_OWNER) != IntPtr.Zero) return true;
+
+            string title = GetWindowTextStr(hwnd);
             if (IgnoredWindowClasses.Contains(cls) ||
-                cls.StartsWith("WindowsForms10.Window.0.", StringComparison.OrdinalIgnoreCase) && GetWindowTextLengthW(hwnd) == 0 ||
+                cls.StartsWith("WPFTaskbarIcon_", StringComparison.OrdinalIgnoreCase) ||
+                (cls.Equals("Chrome_WidgetWin_0", StringComparison.OrdinalIgnoreCase) && string.IsNullOrWhiteSpace(title)) ||
+                (cls.StartsWith("WindowsForms10.Window.0.", StringComparison.OrdinalIgnoreCase) && string.IsNullOrWhiteSpace(title)) ||
                 cls.Contains("BroadcastEventWindow", StringComparison.OrdinalIgnoreCase) ||
-                cls.Contains("GDI+ Window", StringComparison.OrdinalIgnoreCase))
+                cls.Contains("GDI+ Window", StringComparison.OrdinalIgnoreCase) ||
+                title.Equals("SystemResourceNotifyWindow", StringComparison.OrdinalIgnoreCase) ||
+                title.Equals("MediaContextNotificationWindow", StringComparison.OrdinalIgnoreCase))
                 return true;
 
             long style = GetWindowLongPtr(hwnd, GWL_STYLE).ToInt64();
             long exStyle = GetWindowLongPtr(hwnd, GWL_EXSTYLE).ToInt64();
             bool vis = IsWindowVisible(hwnd);
-            string title = GetWindowTextStr(hwnd);
             bool hasCaption = (style & (WS_CAPTION | WS_SYSMENU)) != 0;
             bool isTool = (exStyle & WS_EX_TOOLWINDOW) != 0;
 
             if (vis && !isTool)
-                found.Add(new AppWinInfo(hwnd, true, title, hasCaption));
+                found.Add(new AppWinInfo(hwnd, true, title, hasCaption, cls));
             else if (!vis && !isTool && (hasCaption || !string.IsNullOrWhiteSpace(title)))
-                found.Add(new AppWinInfo(hwnd, false, title, hasCaption));
+                found.Add(new AppWinInfo(hwnd, false, title, hasCaption, cls));
 
             return true;
         }, IntPtr.Zero);
+
+        hasElectronTrayHost = sawElectronHost;
 
         // Sort: visible with title first, then visible, then hidden with title+caption, then hidden with caption
         found.Sort((a, b) =>
@@ -637,23 +748,6 @@ internal static class ToolbarTrayReader
             return Score(b).CompareTo(Score(a));
         });
         return found;
-    }
-
-    private static bool TryFocusOrRestoreExistingWindow(TrayAppItem item)
-    {
-        var wins = FindAppWindows(item);
-        if (wins.Count == 0) return false;
-
-        var target = wins[0];
-        if (!target.Visible)
-            ShowWindow(target.Hwnd, SW_SHOW);
-        if (IsIconic(target.Hwnd) || !target.Visible)
-            ShowWindow(target.Hwnd, SW_RESTORE);
-
-        AllowSetForegroundWindow(0xFFFFFFFF);
-        BringWindowToTop(target.Hwnd);
-        SetForegroundWindow(target.Hwnd);
-        return true;
     }
 
     private static void QuitAppGracefully(TrayAppItem item)
@@ -987,10 +1081,12 @@ internal static class ToolbarTrayReader
     [DllImport("user32.dll")] private static extern bool IsWindow(IntPtr hWnd);
     [DllImport("user32.dll")] private static extern bool IsWindowVisible(IntPtr hWnd);
     [DllImport("user32.dll")] private static extern bool IsIconic(IntPtr hWnd);
-    [DllImport("user32.dll")] private static extern bool ShowWindow(IntPtr hWnd, int cmd);
+    [DllImport("user32.dll")] private static extern bool ShowWindowAsync(IntPtr hWnd, int cmd);
     [DllImport("user32.dll")] private static extern bool AllowSetForegroundWindow(uint dwProcessId);
     [DllImport("user32.dll")] private static extern bool BringWindowToTop(IntPtr hWnd);
     [DllImport("user32.dll")] private static extern bool SetForegroundWindow(IntPtr hWnd);
+    [DllImport("user32.dll")] private static extern IntPtr GetForegroundWindow();
+    [DllImport("user32.dll")] private static extern void SwitchToThisWindow(IntPtr hWnd, bool fAltTab);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern int GetClassNameW(IntPtr hWnd, StringBuilder lpClassName, int nMaxCount);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern int GetWindowTextW(IntPtr hWnd, StringBuilder lpString, int nMaxCount);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern int GetWindowTextLengthW(IntPtr hWnd);

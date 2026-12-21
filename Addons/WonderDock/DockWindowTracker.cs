@@ -1254,7 +1254,7 @@ internal sealed class DockWindowTracker : IDisposable
 
         if (item.Windows.Count == 0)
         {
-            LaunchApp(item.LaunchPath, item.LaunchArgs);
+            LaunchApp(item.LaunchPath, item.LaunchArgs, item.IconPath, item.ProcessName);
             return;
         }
 
@@ -1284,22 +1284,188 @@ internal sealed class DockWindowTracker : IDisposable
         ActivateWindow(item.Windows[nextIdx]);
     }
 
-    public static void LaunchApp(string targetPath, string args = "")
+    public static void LaunchApp(string targetPath, string args = "", string? fallbackIconOrShellUri = null, string? processName = null)
     {
-        if (string.IsNullOrWhiteSpace(targetPath)) return;
+        if (string.IsNullOrWhiteSpace(targetPath) && string.IsNullOrWhiteSpace(fallbackIconOrShellUri)) return;
+        string capturedTarget = targetPath ?? "";
+        string capturedArgs = args ?? "";
+        string capturedFallback = fallbackIconOrShellUri ?? "";
+        string capturedProc = processName ?? "";
+
+        ThreadPool.QueueUserWorkItem(_ => LaunchAppCore(capturedTarget, capturedArgs, capturedFallback, capturedProc));
+    }
+
+    private static void LaunchAppCore(string targetPath, string args, string fallbackIconOrShellUri, string processName)
+    {
         try
         {
             string raw = Environment.ExpandEnvironmentVariables(targetPath.Trim());
+
+            if (raw.StartsWith("shell:AppsFolder\\", StringComparison.OrdinalIgnoreCase))
+            {
+                WonderWidgets.SDK.Win32.TryActivateStoreApp(raw, args);
+                return;
+            }
             if (raw.StartsWith("shell:", StringComparison.OrdinalIgnoreCase))
             {
                 Process.Start(new ProcessStartInfo("explorer.exe", raw) { UseShellExecute = false });
                 return;
             }
+
+            // Windows blocks direct Process.Start on executables inside C:\Program Files\WindowsApps\...
+            // Activate via the MSIX package's real AUMID (shell:AppsFolder\<AUMID>) instead!
+            if (raw.Contains(@"\WindowsApps\", StringComparison.OrdinalIgnoreCase))
+            {
+                string aumid = ResolveStoreAumid(raw, fallbackIconOrShellUri, processName);
+                if (!string.IsNullOrWhiteSpace(aumid) && WonderWidgets.SDK.Win32.TryActivateStoreApp(aumid, args))
+                    return;
+            }
+
+            // Auto-heal stale versioned Electron/Squirrel paths (e.g. Discord\app-1.0.9270\Discord.exe after auto-update)
+            if (!string.IsNullOrWhiteSpace(raw) && !File.Exists(raw) &&
+                TryResolveUpdatedElectronExe(raw, out string healedExe))
+            {
+                raw = healedExe;
+            }
+
+            if (string.IsNullOrWhiteSpace(raw))
+            {
+                if (fallbackIconOrShellUri.StartsWith("shell:AppsFolder\\", StringComparison.OrdinalIgnoreCase))
+                    WonderWidgets.SDK.Win32.TryActivateStoreApp(fallbackIconOrShellUri, args);
+                return;
+            }
+
             var psi = new ProcessStartInfo(raw) { UseShellExecute = true };
             if (!string.IsNullOrWhiteSpace(args)) psi.Arguments = args;
             Process.Start(psi);
         }
+        catch
+        {
+            // Fallback: if direct shell execute failed (e.g. WindowsApps permission error), try AUMID activation
+            string aumid = ResolveStoreAumid(targetPath, fallbackIconOrShellUri, processName);
+            if (!string.IsNullOrWhiteSpace(aumid))
+                WonderWidgets.SDK.Win32.TryActivateStoreApp(aumid, args);
+        }
+    }
+
+    /// <summary>
+    /// Auto-heals pinned apps whose TargetPath points directly into C:\Program Files\WindowsApps\...
+    /// (unlaunchable via Process.Start) or a stale versioned Electron app-* folder.
+    /// </summary>
+    public static bool TryHealPinnedApp(DockPinnedApp pin)
+    {
+        bool changed = false;
+        if (!string.IsNullOrWhiteSpace(pin.TargetPath) &&
+            pin.TargetPath.Contains(@"\WindowsApps\", StringComparison.OrdinalIgnoreCase))
+        {
+            string aumid = ResolveStoreAumid(pin.TargetPath, pin.IconPath, pin.ProcessName);
+            if (!string.IsNullOrWhiteSpace(aumid))
+            {
+                string shellUri = aumid.StartsWith("shell:AppsFolder\\", StringComparison.OrdinalIgnoreCase)
+                    ? aumid
+                    : $"shell:AppsFolder\\{aumid}";
+                pin.TargetPath = shellUri;
+                if (string.IsNullOrWhiteSpace(pin.IconPath) || pin.IconPath.Contains(@"\WindowsApps\", StringComparison.OrdinalIgnoreCase))
+                    pin.IconPath = shellUri;
+                changed = true;
+            }
+        }
+        else if (!string.IsNullOrWhiteSpace(pin.TargetPath) &&
+                 !pin.TargetPath.StartsWith("shell:", StringComparison.OrdinalIgnoreCase) &&
+                 !File.Exists(pin.TargetPath) &&
+                 TryResolveUpdatedElectronExe(pin.TargetPath, out string healed))
+        {
+            if (string.Equals(pin.IconPath, pin.TargetPath, StringComparison.OrdinalIgnoreCase))
+                pin.IconPath = healed;
+            pin.TargetPath = healed;
+            changed = true;
+        }
+        return changed;
+    }
+
+    private static bool TryResolveUpdatedElectronExe(string stalePath, out string updatedPath)
+    {
+        updatedPath = "";
+        try
+        {
+            string? dir = Path.GetDirectoryName(stalePath);
+            string exeName = Path.GetFileName(stalePath);
+            if (string.IsNullOrWhiteSpace(dir) || string.IsNullOrWhiteSpace(exeName)) return false;
+            string folderName = Path.GetFileName(dir);
+            if (!folderName.StartsWith("app-", StringComparison.OrdinalIgnoreCase)) return false;
+            string? parent = Path.GetDirectoryName(dir);
+            if (string.IsNullOrWhiteSpace(parent) || !Directory.Exists(parent)) return false;
+
+            var newest = Directory.EnumerateDirectories(parent, "app-*")
+                .OrderByDescending(d => d, StringComparer.OrdinalIgnoreCase)
+                .Select(d => Path.Combine(d, exeName))
+                .FirstOrDefault(File.Exists);
+            if (!string.IsNullOrWhiteSpace(newest))
+            {
+                updatedPath = newest;
+                return true;
+            }
+        }
         catch { }
+        return false;
+    }
+
+    private static string ResolveStoreAumid(string windowsAppsPath, string? fallbackIconOrShellUri, string? processName)
+    {
+        const string prefix = "shell:AppsFolder\\";
+        if (!string.IsNullOrWhiteSpace(fallbackIconOrShellUri) &&
+            fallbackIconOrShellUri.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
+            return fallbackIconOrShellUri[prefix.Length..].Trim();
+
+        // 1. Check live running process AUMID (fastest, 0.1ms)
+        if (!string.IsNullOrWhiteSpace(processName))
+        {
+            foreach (var p in Process.GetProcessesByName(processName))
+            {
+                try
+                {
+                    IntPtr h = OpenProcess(0x1000 /* PROCESS_QUERY_LIMITED_INFORMATION */, false, (uint)p.Id);
+                    if (h != IntPtr.Zero)
+                    {
+                        try
+                        {
+                            uint len = 256;
+                            var sb = new StringBuilder(256);
+                            if (GetApplicationUserModelId(h, ref len, sb) == 0 && len > 1)
+                                return sb.ToString();
+                        }
+                        finally { CloseHandle(h); }
+                    }
+                }
+                catch { }
+                finally { p.Dispose(); }
+            }
+        }
+
+        // 2. Parse PackageFamilyName from WindowsApps\<PkgName>_<Ver>_<Arch>_<Res>_<PubId>\... and match shell:AppsFolder
+        try
+        {
+            int idx = windowsAppsPath.IndexOf(@"\WindowsApps\", StringComparison.OrdinalIgnoreCase);
+            if (idx >= 0)
+            {
+                string tail = windowsAppsPath[(idx + @"\WindowsApps\".Length)..];
+                int slash = tail.IndexOf('\\');
+                string pkgFull = slash > 0 ? tail[..slash] : tail;
+                int firstUs = pkgFull.IndexOf('_');
+                int lastDblUs = pkgFull.LastIndexOf("__", StringComparison.Ordinal);
+                if (firstUs > 0 && lastDblUs > firstUs)
+                {
+                    string family = pkgFull[..firstUs] + "_" + pkgFull[(lastDblUs + 2)..];
+                    foreach (var (_, parsingPath) in EnumerateShellAppsFolder())
+                    {
+                        if (parsingPath.StartsWith(family + "!", StringComparison.OrdinalIgnoreCase))
+                            return parsingPath;
+                    }
+                }
+            }
+        }
+        catch { }
+        return "";
     }
 
     public static void CloseWindow(IntPtr hwnd)

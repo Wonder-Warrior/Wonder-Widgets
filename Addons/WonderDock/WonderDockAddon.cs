@@ -851,6 +851,12 @@ public sealed class WonderDockAddon : IWidgetAddon
                 _cfg = JsonSerializer.Deserialize<WonderDockConfig>(File.ReadAllText(_cfgPath)) ?? DockPresets.All["Seelen UI"]();
             _cfg.PinnedApps ??= [];
             _cfg.StartMenuPinnedApps ??= [];
+            bool healedPins = false;
+            foreach (var pin in _cfg.PinnedApps)
+                if (DockWindowTracker.TryHealPinnedApp(pin)) healedPins = true;
+            foreach (var pin in _cfg.StartMenuPinnedApps)
+                if (DockWindowTracker.TryHealPinnedApp(pin)) healedPins = true;
+            if (healedPins) SaveConfig();
             if (_cfg.DockModules == null || _cfg.DockModules.Count == 0)
             {
                 _cfg.DockModules = ["start", "search", "taskview", "divider", "pinned", "running", "divider", "player", "recycle-bin", "show-desktop"];

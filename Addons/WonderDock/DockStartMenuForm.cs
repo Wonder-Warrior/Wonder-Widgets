@@ -1161,7 +1161,7 @@ internal sealed unsafe class DockStartMenuForm : Form
     private void LaunchAndClose(DisplayApp app)
     {
         Close();
-        DockWindowTracker.LaunchApp(app.TargetPath, app.Arguments);
+        DockWindowTracker.LaunchApp(app.TargetPath, app.Arguments, app.IconPath, app.ProcessName);
     }
 
     private void ShowAppContextMenu(DisplayApp app, Point pt, bool inPinnedGrid = false)

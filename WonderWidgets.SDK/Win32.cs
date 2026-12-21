@@ -320,4 +320,63 @@ public static class Win32
         }
         catch { }
     }
+
+    [DllImport("user32.dll")]
+    private static extern bool AllowSetForegroundWindow(uint dwProcessId);
+
+    [ComImport, Guid("45BA127D-10A8-46EA-8AB7-56EA9078943C")]
+    private class ApplicationActivationManagerCom { }
+
+    [ComImport, InterfaceType(ComInterfaceType.InterfaceIsIUnknown), Guid("2E941141-7F97-4756-BA1D-9DECDE894A3D")]
+    private interface IApplicationActivationManager
+    {
+        [PreserveSig]
+        int ActivateApplication(
+            [MarshalAs(UnmanagedType.LPWStr)] string appUserModelId,
+            [MarshalAs(UnmanagedType.LPWStr)] string? arguments,
+            uint options,
+            out uint processId);
+    }
+
+    /// <summary>
+    /// Properly launches or wakes a Microsoft Store / MSIX packaged app (e.g. Spotify, WhatsApp, Xbox)
+    /// via Windows' native IApplicationActivationManager (with explorer shell:AppsFolder fallback).
+    /// Unlike direct Process.Start on WindowsApps EXEs (which fails with Access Denied) or raw
+    /// ShowWindow on hidden CEF windows (which hangs Spotify), this triggers the app's official
+    /// single-instance activation handler cleanly.
+    /// </summary>
+    public static bool TryActivateStoreApp(string aumidOrShellUri, string? arguments = null)
+    {
+        if (string.IsNullOrWhiteSpace(aumidOrShellUri)) return false;
+        string aumid = aumidOrShellUri.Trim();
+        const string prefix = "shell:AppsFolder\\";
+        if (aumid.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
+            aumid = aumid[prefix.Length..].Trim();
+        if (string.IsNullOrWhiteSpace(aumid)) return false;
+
+        try { AllowSetForegroundWindow(0xFFFFFFFF); } catch { }
+
+        IApplicationActivationManager? mgr = null;
+        try
+        {
+            mgr = (IApplicationActivationManager)new ApplicationActivationManagerCom();
+            int hr = mgr.ActivateApplication(aumid, string.IsNullOrEmpty(arguments) ? null : arguments, 0 /* AO_NONE */, out _);
+            if (hr == 0) return true;
+        }
+        catch { }
+        finally
+        {
+            if (mgr != null) try { Marshal.ReleaseComObject(mgr); } catch { }
+        }
+
+        try
+        {
+            System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("explorer.exe", $"{prefix}{aumid}")
+            {
+                UseShellExecute = false
+            });
+            return true;
+        }
+        catch { return false; }
+    }
 }

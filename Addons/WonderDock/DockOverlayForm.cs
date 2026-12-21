@@ -772,7 +772,9 @@ internal sealed unsafe class DockOverlayForm : Form
                         var item = ReuseOrCreate(key, DockEntryKind.RunningApp);
                         item.DisplayName = FormatFriendlyName(proc, wins[0].Title);
                         item.ProcessName = proc;
-                        item.LaunchPath = wins[0].ExePath;
+                        bool isStoreApp = !string.IsNullOrWhiteSpace(wins[0].IconUri) &&
+                                          wins[0].IconUri.StartsWith("shell:AppsFolder\\", StringComparison.OrdinalIgnoreCase);
+                        item.LaunchPath = isStoreApp ? wins[0].IconUri : wins[0].ExePath;
                         item.LaunchArgs = "";
                         item.IconPath = !string.IsNullOrWhiteSpace(wins[0].IconUri) ? wins[0].IconUri : wins[0].ExePath;
                         item.IsPinned = false;
@@ -2272,7 +2274,7 @@ internal sealed unsafe class DockOverlayForm : Form
             if (hit.Kind != DockEntryKind.StartButton && !string.IsNullOrWhiteSpace(hit.LaunchPath))
             {
                 hit.BouncePhase = 1f;
-                DockWindowTracker.LaunchApp(hit.LaunchPath, hit.LaunchArgs);
+                DockWindowTracker.LaunchApp(hit.LaunchPath, hit.LaunchArgs, hit.IconPath, hit.ProcessName);
                 WakeAnimator();
             }
         }
@@ -2418,7 +2420,7 @@ internal sealed unsafe class DockOverlayForm : Form
 
             entries.Add(new WonderMenuEntry(item.IsRunning ? "Focus / Switch" : "Open", () => _tracker.HandleItemClick(item)));
             if (!string.IsNullOrWhiteSpace(item.LaunchPath))
-                entries.Add(new WonderMenuEntry("New Window", () => DockWindowTracker.LaunchApp(item.LaunchPath, item.LaunchArgs)));
+                entries.Add(new WonderMenuEntry("New Window", () => DockWindowTracker.LaunchApp(item.LaunchPath, item.LaunchArgs, item.IconPath, item.ProcessName)));
 
             if (item.IsPinned)
             {
