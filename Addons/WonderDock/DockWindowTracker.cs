@@ -464,8 +464,11 @@ internal sealed class DockWindowTracker : IDisposable
                 string cand = Environment.ExpandEnvironmentVariables((comma > 0 ? iconRes[..comma] : iconRes).Trim().Trim('"'));
                 if (File.Exists(cand)) iconPath = cand;
             }
+            var (foundIcon, fullAppId) = FindChromiumWebAppIcon(appId, launchArgs);
             if (string.IsNullOrWhiteSpace(iconPath))
-                iconPath = FindChromiumWebAppIcon(appId, launchArgs);
+                iconPath = foundIcon;
+            if (!string.IsNullOrWhiteSpace(fullAppId))
+                appId = fullAppId;
 
             return new PwaWindowMeta(appId, display, launchExe, launchArgs, iconPath);
         }
@@ -476,12 +479,12 @@ internal sealed class DockWindowTracker : IDisposable
         }
     }
 
-    private static string FindChromiumWebAppIcon(string appId, string launchArgs)
+    private static (string IconPath, string FullAppId) FindChromiumWebAppIcon(string appId, string launchArgs)
     {
         try
         {
             string localApp = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
-            if (string.IsNullOrWhiteSpace(localApp)) return "";
+            if (string.IsNullOrWhiteSpace(localApp)) return ("", "");
 
             string profile = "Default";
             int pIdx = launchArgs.IndexOf("--profile-directory=", StringComparison.OrdinalIgnoreCase);
@@ -507,30 +510,70 @@ internal sealed class DockWindowTracker : IDisposable
                 Path.Combine(localApp, @"BraveSoftware\Brave-Browser\User Data")
             ];
 
-            string crxFolder = $"_crx_{appId}";
+            bool MatchCrxDir(string dirName, out string matchedId)
+            {
+                matchedId = "";
+                if (!dirName.StartsWith("_crx_", StringComparison.OrdinalIgnoreCase)) return false;
+                string id = dirName[5..];
+                if (id.Equals(appId, StringComparison.OrdinalIgnoreCase))
+                {
+                    matchedId = id;
+                    return true;
+                }
+                // Chrome abbreviates 32-char CRX AppIds in AUMIDs to 26 chars (first 10 + last 16)
+                if (appId.Length >= 20 && id.Length > appId.Length &&
+                    id.StartsWith(appId[..10], StringComparison.OrdinalIgnoreCase) &&
+                    id.EndsWith(appId[^10..], StringComparison.OrdinalIgnoreCase))
+                {
+                    matchedId = id;
+                    return true;
+                }
+                return false;
+            }
+
+            string? TryProfileWebApps(string profPath, out string resolvedId)
+            {
+                resolvedId = "";
+                string webApps = Path.Combine(profPath, "Web Applications");
+                if (!Directory.Exists(webApps)) return null;
+
+                string exactDir = Path.Combine(webApps, $"_crx_{appId}");
+                if (Directory.Exists(exactDir))
+                {
+                    var ico = Directory.EnumerateFiles(exactDir, "*.ico").FirstOrDefault();
+                    if (!string.IsNullOrEmpty(ico)) { resolvedId = appId; return ico; }
+                }
+
+                foreach (string dir in Directory.EnumerateDirectories(webApps, "_crx_*"))
+                {
+                    string dirName = Path.GetFileName(dir);
+                    if (MatchCrxDir(dirName, out string fullId))
+                    {
+                        var ico = Directory.EnumerateFiles(dir, "*.ico").FirstOrDefault();
+                        if (!string.IsNullOrEmpty(ico)) { resolvedId = fullId; return ico; }
+                    }
+                }
+                return null;
+            }
+
             foreach (string root in userDataRoots)
             {
                 if (!Directory.Exists(root)) continue;
-                string directDir = Path.Combine(root, profile, "Web Applications", crxFolder);
-                if (Directory.Exists(directDir))
+                string directProf = Path.Combine(root, profile);
+                if (Directory.Exists(directProf))
                 {
-                    var ico = Directory.EnumerateFiles(directDir, "*.ico").FirstOrDefault();
-                    if (!string.IsNullOrEmpty(ico)) return ico;
+                    var hit = TryProfileWebApps(directProf, out string fullId);
+                    if (!string.IsNullOrEmpty(hit)) return (hit, fullId);
                 }
-                // Check other profiles if not in Default/specified profile
                 foreach (string profDir in Directory.EnumerateDirectories(root, "Profile *"))
                 {
-                    string altDir = Path.Combine(profDir, "Web Applications", crxFolder);
-                    if (Directory.Exists(altDir))
-                    {
-                        var ico = Directory.EnumerateFiles(altDir, "*.ico").FirstOrDefault();
-                        if (!string.IsNullOrEmpty(ico)) return ico;
-                    }
+                    var hit = TryProfileWebApps(profDir, out string fullId);
+                    if (!string.IsNullOrEmpty(hit)) return (hit, fullId);
                 }
             }
         }
         catch { }
-        return "";
+        return ("", "");
     }
 
     private static void SplitCommandLine(string cmd, out string exe, out string args)
@@ -908,9 +951,14 @@ internal sealed class DockWindowTracker : IDisposable
         {
             if (iconFile.EndsWith(".ico", StringComparison.OrdinalIgnoreCase))
             {
+                // Decode the highest-resolution frame (e.g. 256x256 lossless PNG) directly from the ICO
+                // so multi-size .ico files (like Chrome PWAs starting at 8x8) NEVER upscale a blurry tiny frame!
+                var hiRes = DecodeLargestIcoFrame(iconFile, targetSize);
+                if (hiRes != null) return hiRes;
+
                 try
                 {
-                    using var ico = new Icon(iconFile, new Size(128, 128));
+                    using var ico = new Icon(iconFile, new Size(256, 256));
                     using var raw = ico.ToBitmap();
                     return ResizeToIconBitmap(raw, targetSize);
                 }
@@ -949,6 +997,78 @@ internal sealed class DockWindowTracker : IDisposable
         }
         catch { }
         return null;
+    }
+
+    private static Bitmap? DecodeLargestIcoFrame(string icoPath, int targetSize)
+    {
+        try
+        {
+            byte[] bytes = File.ReadAllBytes(icoPath);
+            if (bytes.Length < 22 || BitConverter.ToUInt16(bytes, 0) != 0 || BitConverter.ToUInt16(bytes, 2) != 1)
+                return null;
+            int count = BitConverter.ToUInt16(bytes, 4);
+            if (count <= 0 || bytes.Length < 6 + count * 16) return null;
+
+            int bestArea = -1;
+            int bestSize = 0;
+            int bestOffset = 0;
+            int bestW = 0, bestH = 0;
+
+            for (int i = 0; i < count; i++)
+            {
+                int off = 6 + i * 16;
+                int w = bytes[off] == 0 ? 256 : bytes[off];
+                int h = bytes[off + 1] == 0 ? 256 : bytes[off + 1];
+                int bpp = BitConverter.ToUInt16(bytes, off + 6);
+                int dataSize = (int)BitConverter.ToUInt32(bytes, off + 8);
+                int dataOff = (int)BitConverter.ToUInt32(bytes, off + 12);
+                if (dataOff <= 0 || dataSize <= 8 || dataOff + dataSize > bytes.Length) continue;
+
+                int score = w * h * 100 + bpp;
+                if (score > bestArea)
+                {
+                    bestArea = score;
+                    bestSize = dataSize;
+                    bestOffset = dataOff;
+                    bestW = w;
+                    bestH = h;
+                }
+            }
+
+            if (bestOffset <= 0) return null;
+
+            // PNG-compressed ICO frame (256x256 lossless ARGB)
+            if (bestSize >= 8 && bytes[bestOffset] == 0x89 && bytes[bestOffset + 1] == 0x50 &&
+                bytes[bestOffset + 2] == 0x4E && bytes[bestOffset + 3] == 0x47)
+            {
+                using var ms = new MemoryStream(bytes, bestOffset, bestSize, writable: false);
+                using var raw = new Bitmap(ms);
+                return ResizeToIconBitmap(raw, targetSize);
+            }
+
+            // Uncompressed DIB ICO frame -> wrap in Icon(ms, w, h)
+            using var singleIco = new MemoryStream(22 + bestSize);
+            using (var bw = new BinaryWriter(singleIco, System.Text.Encoding.UTF8, leaveOpen: true))
+            {
+                bw.Write((ushort)0);
+                bw.Write((ushort)1);
+                bw.Write((ushort)1);
+                bw.Write((byte)(bestW >= 256 ? 0 : bestW));
+                bw.Write((byte)(bestH >= 256 ? 0 : bestH));
+                bw.Write((byte)0);
+                bw.Write((byte)0);
+                bw.Write((ushort)1);
+                bw.Write((ushort)32);
+                bw.Write((uint)bestSize);
+                bw.Write((uint)22);
+                bw.Write(bytes, bestOffset, bestSize);
+            }
+            singleIco.Position = 0;
+            using var ico = new Icon(singleIco, new Size(bestW, bestH));
+            using var bmpRaw = ico.ToBitmap();
+            return ResizeToIconBitmap(bmpRaw, targetSize);
+        }
+        catch { return null; }
     }
 
     public void InvalidateIconCache()

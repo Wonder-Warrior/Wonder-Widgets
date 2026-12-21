@@ -1762,7 +1762,7 @@ internal sealed unsafe class DockOverlayForm : Form
             }
             else
             {
-                var bmp = _tracker.GetOrExtractIcon(item.Key, item.IconPath, item.PrimaryHwnd, item.DisplayName);
+                var bmp = _tracker.GetOrExtractIcon($"{item.Key}|{item.IconPath}", item.IconPath, item.PrimaryHwnd, item.DisplayName);
                 if (iconAttr == null)
                 {
                     // Fast SIMD Format32bppPArgb -> Format32bppPArgb sub-pixel blit (3x faster than ImageAttributes!)
