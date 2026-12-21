@@ -461,9 +461,11 @@ internal sealed class DockWindowTracker : IDisposable
             if (!string.IsNullOrWhiteSpace(iconRes))
             {
                 int comma = iconRes.LastIndexOf(',');
-                string cand = (comma > 0 ? iconRes[..comma] : iconRes).Trim().Trim('"');
+                string cand = Environment.ExpandEnvironmentVariables((comma > 0 ? iconRes[..comma] : iconRes).Trim().Trim('"'));
                 if (File.Exists(cand)) iconPath = cand;
             }
+            if (string.IsNullOrWhiteSpace(iconPath))
+                iconPath = FindChromiumWebAppIcon(appId, launchArgs);
 
             return new PwaWindowMeta(appId, display, launchExe, launchArgs, iconPath);
         }
@@ -472,6 +474,63 @@ internal sealed class DockWindowTracker : IDisposable
         {
             if (store != null) try { Marshal.ReleaseComObject(store); } catch { }
         }
+    }
+
+    private static string FindChromiumWebAppIcon(string appId, string launchArgs)
+    {
+        try
+        {
+            string localApp = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+            if (string.IsNullOrWhiteSpace(localApp)) return "";
+
+            string profile = "Default";
+            int pIdx = launchArgs.IndexOf("--profile-directory=", StringComparison.OrdinalIgnoreCase);
+            if (pIdx >= 0)
+            {
+                string tail = launchArgs[(pIdx + "--profile-directory=".Length)..].TrimStart();
+                if (tail.StartsWith('"'))
+                {
+                    int endQ = tail.IndexOf('"', 1);
+                    if (endQ > 1) profile = tail[1..endQ];
+                }
+                else
+                {
+                    int sp = tail.IndexOf(' ');
+                    profile = sp > 0 ? tail[..sp] : tail;
+                }
+            }
+
+            string[] userDataRoots =
+            [
+                Path.Combine(localApp, @"Google\Chrome\User Data"),
+                Path.Combine(localApp, @"Microsoft\Edge\User Data"),
+                Path.Combine(localApp, @"BraveSoftware\Brave-Browser\User Data")
+            ];
+
+            string crxFolder = $"_crx_{appId}";
+            foreach (string root in userDataRoots)
+            {
+                if (!Directory.Exists(root)) continue;
+                string directDir = Path.Combine(root, profile, "Web Applications", crxFolder);
+                if (Directory.Exists(directDir))
+                {
+                    var ico = Directory.EnumerateFiles(directDir, "*.ico").FirstOrDefault();
+                    if (!string.IsNullOrEmpty(ico)) return ico;
+                }
+                // Check other profiles if not in Default/specified profile
+                foreach (string profDir in Directory.EnumerateDirectories(root, "Profile *"))
+                {
+                    string altDir = Path.Combine(profDir, "Web Applications", crxFolder);
+                    if (Directory.Exists(altDir))
+                    {
+                        var ico = Directory.EnumerateFiles(altDir, "*.ico").FirstOrDefault();
+                        if (!string.IsNullOrEmpty(ico)) return ico;
+                    }
+                }
+            }
+        }
+        catch { }
+        return "";
     }
 
     private static void SplitCommandLine(string cmd, out string exe, out string args)
