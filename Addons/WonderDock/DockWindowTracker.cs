@@ -338,9 +338,176 @@ internal sealed class DockWindowTracker : IDisposable
         return ("", 0);
     }
 
-    public sealed record RunningWindowInfo(IntPtr Hwnd, uint Pid, string ProcessName, string ExePath, string IconUri, string Title, bool IsFocused, bool IsMinimized);
+    public sealed record RunningWindowInfo(
+        IntPtr Hwnd, uint Pid, string ProcessName, string GroupKey,
+        string ExePath, string LaunchArgs, string IconUri,
+        string Title, string DisplayOverride, bool IsFocused, bool IsMinimized);
 
     private readonly Dictionary<uint, string> _pidAumidCache = new();
+    private readonly Dictionary<IntPtr, PwaWindowMeta?> _hwndPwaCache = new();
+    private readonly Dictionary<string, string> _pinGroupKeyCache = new(StringComparer.OrdinalIgnoreCase);
+
+    private sealed record PwaWindowMeta(string AppId, string DisplayName, string LaunchExe, string LaunchArgs, string IconPath);
+
+    private static readonly HashSet<string> BrowserProcesses = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "chrome", "msedge", "brave", "opera", "vivaldi", "arc", "chromium", "thorium",
+        "chrome_proxy", "msedge_proxy", "brave_proxy"
+    };
+
+    /// <summary>
+    /// Computes the stable grouping key for a pinned app so pinned Chromium PWAs (e.g. YouTube.lnk
+    /// with --app-id=...) match ONLY their own PWA windows and never collide with the main browser.
+    /// </summary>
+    public string GetPinGroupKey(DockPinnedApp pin)
+    {
+        if (!string.IsNullOrWhiteSpace(pin.ProcessName) &&
+            pin.ProcessName.StartsWith("pwa:", StringComparison.OrdinalIgnoreCase))
+            return pin.ProcessName;
+
+        string cacheKey = $"{pin.TargetPath}|{pin.Arguments}|{pin.ProcessName}";
+        if (_pinGroupKeyCache.TryGetValue(cacheKey, out var cached))
+            return cached;
+
+        string? appId = ExtractAppIdFromArgs(pin.Arguments);
+        if (string.IsNullOrEmpty(appId) && !string.IsNullOrWhiteSpace(pin.TargetPath) &&
+            pin.TargetPath.EndsWith(".lnk", StringComparison.OrdinalIgnoreCase) && File.Exists(pin.TargetPath))
+        {
+            string lnkArgs = ResolveShortcutArguments(pin.TargetPath);
+            appId = ExtractAppIdFromArgs(lnkArgs);
+        }
+
+        string key = !string.IsNullOrEmpty(appId) ? $"pwa:{appId}" : (pin.ProcessName ?? "");
+        _pinGroupKeyCache[cacheKey] = key;
+        return key;
+    }
+
+    private static string ResolveShortcutArguments(string lnkPath)
+    {
+        if (!File.Exists(lnkPath)) return "";
+        IShellLinkW? link = null;
+        try
+        {
+            link = (IShellLinkW)new ShellLinkCom();
+            if (link is IPersistFile pf)
+            {
+                pf.Load(lnkPath, 0);
+                var sb = new StringBuilder(520);
+                link.GetArguments(sb, sb.Capacity);
+                return sb.ToString().Trim();
+            }
+        }
+        catch { }
+        finally
+        {
+            if (link != null) try { Marshal.ReleaseComObject(link); } catch { }
+        }
+        return "";
+    }
+
+    private static string? ExtractAppIdFromArgs(string? args)
+    {
+        if (string.IsNullOrWhiteSpace(args)) return null;
+        int idx = args.IndexOf("--app-id=", StringComparison.OrdinalIgnoreCase);
+        if (idx < 0) return null;
+        string tail = args[(idx + "--app-id=".Length)..].TrimStart();
+        if (tail.Length == 0) return null;
+        if (tail[0] == '"')
+        {
+            int endQ = tail.IndexOf('"', 1);
+            return endQ > 1 ? tail[1..endQ].Trim() : tail[1..].Trim();
+        }
+        int sp = tail.IndexOf(' ');
+        return (sp > 0 ? tail[..sp] : tail).Trim();
+    }
+
+    private PwaWindowMeta? QueryPwaWindowMetaCached(IntPtr hwnd)
+    {
+        if (_hwndPwaCache.TryGetValue(hwnd, out var cached))
+            return cached;
+
+        PwaWindowMeta? meta = QueryPwaWindowMeta(hwnd);
+        _hwndPwaCache[hwnd] = meta;
+        return meta;
+    }
+
+    private static PwaWindowMeta? QueryPwaWindowMeta(IntPtr hwnd)
+    {
+        IPropertyStore? store = null;
+        try
+        {
+            Guid iidPropStore = new("886D8EEB-8CF2-4446-8D02-CDBA1DBDCF99");
+            if (SHGetPropertyStoreForWindow(hwnd, in iidPropStore, out store) != 0 || store == null)
+                return null;
+
+            string aumid = GetStoreString(store, PKEY_AppUserModel_ID);
+            if (string.IsNullOrWhiteSpace(aumid)) return null;
+
+            int crxIdx = aumid.IndexOf("._crx_", StringComparison.OrdinalIgnoreCase);
+            if (crxIdx < 0) return null;
+
+            string appId = aumid[(crxIdx + "._crx_".Length)..].Trim();
+            if (string.IsNullOrWhiteSpace(appId)) return null;
+
+            string display = GetStoreString(store, PKEY_AppUserModel_RelaunchDisplayNameResource);
+            string relaunchCmd = GetStoreString(store, PKEY_AppUserModel_RelaunchCommand);
+            string iconRes = GetStoreString(store, PKEY_AppUserModel_RelaunchIconResource);
+
+            string launchExe = "";
+            string launchArgs = "";
+            if (!string.IsNullOrWhiteSpace(relaunchCmd))
+                SplitCommandLine(relaunchCmd, out launchExe, out launchArgs);
+
+            string iconPath = "";
+            if (!string.IsNullOrWhiteSpace(iconRes))
+            {
+                int comma = iconRes.LastIndexOf(',');
+                string cand = (comma > 0 ? iconRes[..comma] : iconRes).Trim().Trim('"');
+                if (File.Exists(cand)) iconPath = cand;
+            }
+
+            return new PwaWindowMeta(appId, display, launchExe, launchArgs, iconPath);
+        }
+        catch { return null; }
+        finally
+        {
+            if (store != null) try { Marshal.ReleaseComObject(store); } catch { }
+        }
+    }
+
+    private static void SplitCommandLine(string cmd, out string exe, out string args)
+    {
+        cmd = cmd.Trim();
+        if (cmd.StartsWith('"'))
+        {
+            int endQ = cmd.IndexOf('"', 1);
+            if (endQ > 1)
+            {
+                exe = cmd[1..endQ].Trim();
+                args = cmd[(endQ + 1)..].Trim();
+                return;
+            }
+        }
+        int sp = cmd.IndexOf(' ');
+        if (sp > 0) { exe = cmd[..sp].Trim(); args = cmd[(sp + 1)..].Trim(); }
+        else { exe = cmd; args = ""; }
+    }
+
+    private static string GetStoreString(IPropertyStore store, PROPERTYKEY key)
+    {
+        var pv = new PROPVARIANT();
+        try
+        {
+            if (store.GetValue(in key, out pv) == 0 && pv.vt == 31 /* VT_LPWSTR */ && pv.ptr != IntPtr.Zero)
+                return Marshal.PtrToStringUni(pv.ptr) ?? "";
+        }
+        catch { }
+        finally
+        {
+            PropVariantClear(ref pv);
+        }
+        return "";
+    }
 
     private string QueryProcessAumidCached(uint pid)
     {
@@ -441,8 +608,29 @@ internal sealed class DockWindowTracker : IDisposable
             }
 
             // Prefer shell:AppsFolder\<AUMID> for MSIX / Store / WindowsApps processes so they always get crisp unplated icons!
+            string groupKey = procName;
+            string launchExe = exePath;
+            string launchArgs = "";
+            string displayOverride = "";
             string iconUri = exePath;
-            if (string.IsNullOrEmpty(exePath) ||
+
+            if (BrowserProcesses.Contains(procName))
+            {
+                var pwa = QueryPwaWindowMetaCached(hwnd);
+                if (pwa != null)
+                {
+                    groupKey = $"pwa:{pwa.AppId}";
+                    if (!string.IsNullOrWhiteSpace(pwa.DisplayName)) displayOverride = pwa.DisplayName;
+                    if (!string.IsNullOrWhiteSpace(pwa.LaunchExe))
+                    {
+                        launchExe = pwa.LaunchExe;
+                        launchArgs = pwa.LaunchArgs;
+                    }
+                    // Prefer the PWA's own .ico; if unavailable, pass empty so ExtractWindowIcon pulls the live PWA window icon (never Chrome's!)
+                    iconUri = !string.IsNullOrWhiteSpace(pwa.IconPath) ? pwa.IconPath : "";
+                }
+            }
+            else if (string.IsNullOrEmpty(exePath) ||
                 exePath.Contains(@"\WindowsApps\", StringComparison.OrdinalIgnoreCase) ||
                 exePath.Contains(@"\SystemApps\", StringComparison.OrdinalIgnoreCase))
             {
@@ -452,9 +640,17 @@ internal sealed class DockWindowTracker : IDisposable
             }
 
             seenPids.Add(pid);
-            list.Add(new RunningWindowInfo(hwnd, pid, procName, exePath, iconUri, title, hwnd == fg, iconic));
+            list.Add(new RunningWindowInfo(hwnd, pid, procName, groupKey, launchExe, launchArgs, iconUri, title, displayOverride, hwnd == fg, iconic));
             return true;
         }, IntPtr.Zero);
+
+        // Prune dead PIDs & closed HWNDs from caches periodically
+        if (_hwndPwaCache.Count > 48)
+        {
+            var aliveHwnds = new HashSet<IntPtr>(list.Select(w => w.Hwnd));
+            foreach (var h in _hwndPwaCache.Keys.Where(h => !aliveHwnds.Contains(h)).ToList())
+                _hwndPwaCache.Remove(h);
+        }
 
         // Prune dead PIDs from caches periodically
         if (_pidPathCache.Count > 64)
@@ -1834,6 +2030,40 @@ internal sealed class DockWindowTracker : IDisposable
         public long i64NumItems;
     }
 
+    private static readonly Guid FMTID_AppUserModel = new("9F4C2855-9F79-4B39-A8D0-E1D42DE1D5F3");
+    private static readonly PROPERTYKEY PKEY_AppUserModel_RelaunchCommand = new(FMTID_AppUserModel, 2);
+    private static readonly PROPERTYKEY PKEY_AppUserModel_RelaunchIconResource = new(FMTID_AppUserModel, 3);
+    private static readonly PROPERTYKEY PKEY_AppUserModel_RelaunchDisplayNameResource = new(FMTID_AppUserModel, 4);
+    private static readonly PROPERTYKEY PKEY_AppUserModel_ID = new(FMTID_AppUserModel, 5);
+
+    [StructLayout(LayoutKind.Sequential, Pack = 4)]
+    private struct PROPERTYKEY
+    {
+        public Guid fmtid;
+        public uint pid;
+        public PROPERTYKEY(Guid fmtid, uint pid) { this.fmtid = fmtid; this.pid = pid; }
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct PROPVARIANT
+    {
+        public ushort vt, wReserved1, wReserved2, wReserved3;
+        public IntPtr ptr;
+        public IntPtr ptr2;
+    }
+
+    [ComImport, InterfaceType(ComInterfaceType.InterfaceIsIUnknown), Guid("886D8EEB-8CF2-4446-8D02-CDBA1DBDCF99")]
+    private interface IPropertyStore
+    {
+        [PreserveSig] int GetCount(out uint cProps);
+        [PreserveSig] int GetAt(uint iProp, out PROPERTYKEY pkey);
+        [PreserveSig] int GetValue(in PROPERTYKEY key, out PROPVARIANT pv);
+        [PreserveSig] int SetValue(in PROPERTYKEY key, in PROPVARIANT pv);
+        [PreserveSig] int Commit();
+    }
+
+    [DllImport("shell32.dll")] private static extern int SHGetPropertyStoreForWindow(IntPtr hwnd, in Guid riid, [MarshalAs(UnmanagedType.Interface)] out IPropertyStore? ppv);
+    [DllImport("ole32.dll")] private static extern int PropVariantClear(ref PROPVARIANT pvar);
     [DllImport("shell32.dll", CharSet = CharSet.Unicode)] private static extern int SHQueryRecycleBinW(string? pszRootPath, ref SHQUERYRBINFO pSHQueryRBInfo);
     [DllImport("shell32.dll", CharSet = CharSet.Unicode)] private static extern int SHEmptyRecycleBinW(IntPtr hwnd, string? pszRootPath, uint dwFlags);
     [DllImport("gdi32.dll", EntryPoint = "GetObjectW")] private static extern int GetObjectBitmap(IntPtr hObj, int cbBuffer, out BITMAP_STRUCT lpvObject);

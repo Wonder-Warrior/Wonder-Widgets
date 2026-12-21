@@ -599,7 +599,7 @@ internal sealed unsafe class DockOverlayForm : Form
                 {
                     var sigSb = new StringBuilder(wins.Count * 24);
                     for (int i = 0; i < wins.Count; i++)
-                        sigSb.Append(wins[i].Hwnd).Append(':').Append(wins[i].ProcessName).Append(wins[i].IsFocused ? 'F' : 'n').Append(';');
+                        sigSb.Append(wins[i].Hwnd).Append(':').Append(wins[i].GroupKey).Append(wins[i].IsFocused ? 'F' : 'n').Append(';');
                     string sig = sigSb.ToString();
                     if (sig != _lastWinSnapSig)
                     {
@@ -641,19 +641,20 @@ internal sealed unsafe class DockOverlayForm : Form
 
     private void ApplyWindowSnapshot(List<DockWindowTracker.RunningWindowInfo> running)
     {
-        var byProc = new Dictionary<string, List<DockWindowTracker.RunningWindowInfo>>(StringComparer.OrdinalIgnoreCase);
+        var byGroup = new Dictionary<string, List<DockWindowTracker.RunningWindowInfo>>(StringComparer.OrdinalIgnoreCase);
         foreach (var w in running)
         {
-            if (!byProc.TryGetValue(w.ProcessName, out var grp))
+            string gk = string.IsNullOrWhiteSpace(w.GroupKey) ? w.ProcessName : w.GroupKey;
+            if (!byGroup.TryGetValue(gk, out var grp))
             {
                 grp = [];
-                byProc[w.ProcessName] = grp;
+                byGroup[gk] = grp;
             }
             grp.Add(w);
         }
 
         var nextItems = new List<DockItemModel>();
-        var consumedProcs = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var consumedGroups = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         float baseSz = Math.Clamp(_cfg.IconSize, 28, 68);
 
         DockItemModel ReuseOrCreate(string key, DockEntryKind kind)
@@ -676,8 +677,11 @@ internal sealed unsafe class DockOverlayForm : Form
         if (modules.Contains("pinned", StringComparer.OrdinalIgnoreCase))
         {
             foreach (var pin in _cfg.PinnedApps)
-                if (!string.IsNullOrWhiteSpace(pin.ProcessName) && byProc.ContainsKey(pin.ProcessName))
-                    consumedProcs.Add(pin.ProcessName);
+            {
+                string pgk = _tracker.GetPinGroupKey(pin);
+                if (!string.IsNullOrWhiteSpace(pgk) && byGroup.ContainsKey(pgk))
+                    consumedGroups.Add(pgk);
+            }
         }
 
         int sepIdx = 0;
@@ -738,7 +742,8 @@ internal sealed unsafe class DockOverlayForm : Form
                         item.ModuleIndex = modIdx;
                         item.PinnedIndex = pinIdx;
 
-                        if (!string.IsNullOrWhiteSpace(pin.ProcessName) && byProc.TryGetValue(pin.ProcessName, out var matched))
+                        string pinGroupKey = _tracker.GetPinGroupKey(pin);
+                        if (!string.IsNullOrWhiteSpace(pinGroupKey) && byGroup.TryGetValue(pinGroupKey, out var matched))
                         {
                             item.IsRunning = true;
                             item.IsFocused = matched.Any(x => x.IsFocused);
@@ -762,25 +767,27 @@ internal sealed unsafe class DockOverlayForm : Form
                 }
                 case "running":
                 {
-                    _runningOrder.RemoveAll(p => !byProc.ContainsKey(p) || consumedProcs.Contains(p));
-                    foreach (var proc in byProc.Keys)
+                    _runningOrder.RemoveAll(g => !byGroup.ContainsKey(g) || consumedGroups.Contains(g));
+                    foreach (var gk in byGroup.Keys)
                     {
-                        if (!consumedProcs.Contains(proc) && !_runningOrder.Contains(proc, StringComparer.OrdinalIgnoreCase))
-                            _runningOrder.Add(proc);
+                        if (!consumedGroups.Contains(gk) && !_runningOrder.Contains(gk, StringComparer.OrdinalIgnoreCase))
+                            _runningOrder.Add(gk);
                     }
 
-                    foreach (var proc in _runningOrder)
+                    foreach (var gk in _runningOrder)
                     {
-                        if (!byProc.TryGetValue(proc, out var wins) || wins.Count == 0) continue;
-                        string key = $"run:{proc}";
+                        if (!byGroup.TryGetValue(gk, out var wins) || wins.Count == 0) continue;
+                        string key = $"run:{gk}";
                         var item = ReuseOrCreate(key, DockEntryKind.RunningApp);
-                        item.DisplayName = FormatFriendlyName(proc, wins[0].Title);
-                        item.ProcessName = proc;
+                        item.DisplayName = !string.IsNullOrWhiteSpace(wins[0].DisplayOverride)
+                            ? wins[0].DisplayOverride
+                            : FormatFriendlyName(wins[0].ProcessName, wins[0].Title);
+                        item.ProcessName = gk;
                         bool isStoreApp = !string.IsNullOrWhiteSpace(wins[0].IconUri) &&
                                           wins[0].IconUri.StartsWith("shell:AppsFolder\\", StringComparison.OrdinalIgnoreCase);
                         item.LaunchPath = isStoreApp ? wins[0].IconUri : wins[0].ExePath;
-                        item.LaunchArgs = "";
-                        item.IconPath = !string.IsNullOrWhiteSpace(wins[0].IconUri) ? wins[0].IconUri : wins[0].ExePath;
+                        item.LaunchArgs = wins[0].LaunchArgs;
+                        item.IconPath = wins[0].IconUri;
                         item.IsPinned = false;
                         item.IsRunning = true;
                         item.IsFocused = wins.Any(x => x.IsFocused);
@@ -2461,6 +2468,7 @@ internal sealed unsafe class DockOverlayForm : Form
                 {
                     Name = item.DisplayName,
                     TargetPath = item.LaunchPath,
+                    Arguments = item.LaunchArgs,
                     ProcessName = item.ProcessName,
                     IconPath = item.IconPath
                 })));
