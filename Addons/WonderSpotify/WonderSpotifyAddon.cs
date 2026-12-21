@@ -687,10 +687,28 @@ public sealed class WonderSpotifyAddon : IWidgetAddon
         if (_cfg.CardStyle == "Soft Glow") bleed = MathF.Max(bleed, 38f);
         else if (_cfg.CardStyle != "None" && _cfg.OuterGlow) bleed = MathF.Max(bleed, 14f);
 
-        if (_cfg.PlayerEffect is "Ghost Echo" or "Ripple Rings")
-            bleed = MathF.Max(bleed, 30f);
-        else if (_cfg.PlayerEffect is "Smooth Breath" or "Beat Glow")
-            bleed = MathF.Max(bleed, 18f);
+        float strength = Math.Clamp(_cfg.EffectStrength, 0.25f, 2.0f);
+        float pad = Math.Clamp(_cfg.InnerPadding, 4, 28);
+        if (_cfg.PlayerEffect == "Ripple Rings")
+        {
+            float maxRing = 28f * MathF.Min(1.35f, strength) * 1.20f + 4f;
+            bleed = MathF.Max(bleed, MathF.Ceiling(MathF.Max(24f, maxRing - pad + 4f)));
+        }
+        else if (_cfg.PlayerEffect == "Ghost Echo")
+        {
+            float artSz = Math.Clamp(_cfg.ArtSize, 44, 240);
+            float maxEcho = artSz * 0.19f * MathF.Min(1.35f, strength) * 1.17f + 4f;
+            bleed = MathF.Max(bleed, MathF.Ceiling(MathF.Max(26f, maxEcho - pad + 4f)));
+        }
+        else if (_cfg.PlayerEffect == "Beat Glow")
+        {
+            float maxGlow = 21f * MathF.Min(1.4f, strength) + 4f;
+            bleed = MathF.Max(bleed, MathF.Ceiling(MathF.Max(18f, maxGlow - pad + 4f)));
+        }
+        else if (_cfg.PlayerEffect == "Smooth Breath")
+        {
+            bleed = MathF.Max(bleed, 20f);
+        }
 
         if (IsEqualizerOutline && _cfg.ArtPosition != "None")
             bleed = MathF.Max(bleed, Math.Clamp(_eq.Config.Height * 0.45f, 20f, 48f));
