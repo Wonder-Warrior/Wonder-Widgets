@@ -77,7 +77,8 @@ internal static class ToolbarTrayReader
         "IME", "MSCTFIME UI", "GDI+ Hook Window Class", "CicMarshalWndClass",
         "TaskListThumbnailWnd", "SysShadow", "Tooltips_class32", "DummyDWMListenerWindow",
         "Base_PowerMessageWindow", "crashpad_SessionEndWatcher", "OleDdeWndClass",
-        "DiscordDesktopOverlayInputTrap", "CiceroUIWndFrame", "Electron_NotifyIconHostWindow"
+        "DiscordDesktopOverlayInputTrap", "CiceroUIWndFrame", "Electron_NotifyIconHostWindow",
+        "vguiPopupWindow", "Chrome_StatusTrayWindow"
     };
 
     private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, string> _prettyNameCache = new(StringComparer.OrdinalIgnoreCase);
@@ -509,7 +510,12 @@ internal static class ToolbarTrayReader
                 return;
         }
 
-        //    2c. Known companion tray helpers without a main window of their own
+        //    2c. Known companion tray helpers / multi-process launchers
+        if (procName.Equals("steam", StringComparison.OrdinalIgnoreCase))
+        {
+            TryShellOpen("steam://open/main");
+            return;
+        }
         if (procName.Equals("nvcontainer", StringComparison.OrdinalIgnoreCase) ||
             procName.Equals("NVDisplay.Container", StringComparison.OrdinalIgnoreCase))
         {
@@ -541,7 +547,23 @@ internal static class ToolbarTrayReader
 
         //    2e. Classic Win32 / WPF / .NET tray app hidden to tray (e.g. Playnite): non-blocking async restore!
         if (wins.Count > 0)
+        {
             FocusWindowNonBlocking(wins[0].Hwnd, wasHidden: true);
+            return;
+        }
+
+        //    2f. Fallback when an app destroys its window while minimized to tray (no real window exists):
+        //        Re-invoke its executable so its single-instance handler opens its main window cleanly.
+        if (!string.IsNullOrWhiteSpace(exePath) && File.Exists(exePath) &&
+            !exePath.Contains(@"\WindowsApps\", StringComparison.OrdinalIgnoreCase))
+        {
+            try
+            {
+                AllowSetForegroundWindow(0xFFFFFFFF);
+                Process.Start(new ProcessStartInfo(exePath) { UseShellExecute = true });
+            }
+            catch { }
+        }
     }
 
     private static string ResolveRunningAumid(string iconUri, HashSet<uint> pids)
@@ -684,6 +706,16 @@ internal static class ToolbarTrayReader
                 catch { }
                 finally { p.Dispose(); }
             }
+            // Steam's main SDL_app window lives in steamwebhelper.exe while the tray icon belongs to steam.exe
+            if (processName.Equals("steam", StringComparison.OrdinalIgnoreCase))
+            {
+                foreach (var p in Process.GetProcessesByName("steamwebhelper"))
+                {
+                    try { pids.Add((uint)p.Id); }
+                    catch { }
+                    finally { p.Dispose(); }
+                }
+            }
         }
         return pids;
     }
@@ -729,9 +761,24 @@ internal static class ToolbarTrayReader
             bool isTool = (exStyle & WS_EX_TOOLWINDOW) != 0;
 
             if (vis && !isTool)
+            {
                 found.Add(new AppWinInfo(hwnd, true, title, hasCaption, cls));
+            }
             else if (!vis && !isTool && (hasCaption || !string.IsNullOrWhiteSpace(title)))
+            {
+                // Reject tiny/placeholder hidden helper windows (e.g. Steam's 51x19 "Untitled" vguiPopupWindow)
+                // so we NEVER accidentally unhide an internal dummy window for any app!
+                if (title.Equals("Untitled", StringComparison.OrdinalIgnoreCase))
+                    return true;
+                bool iconic = IsIconic(hwnd);
+                if (!iconic && GetWindowRect(hwnd, out var rc))
+                {
+                    int rw = rc.Right - rc.Left;
+                    int rh = rc.Bottom - rc.Top;
+                    if (rw < 200 || rh < 120) return true;
+                }
                 found.Add(new AppWinInfo(hwnd, false, title, hasCaption, cls));
+            }
 
             return true;
         }, IntPtr.Zero);
@@ -1080,6 +1127,8 @@ internal static class ToolbarTrayReader
     [DllImport("user32.dll", EntryPoint = "GetWindowLongPtr")] private static extern IntPtr GetWindowLongPtr(IntPtr hWnd, int nIndex);
     [DllImport("user32.dll")] private static extern bool IsWindow(IntPtr hWnd);
     [DllImport("user32.dll")] private static extern bool IsWindowVisible(IntPtr hWnd);
+    [StructLayout(LayoutKind.Sequential)] private struct RECT_WIN { public int Left, Top, Right, Bottom; }
+    [DllImport("user32.dll")] private static extern bool GetWindowRect(IntPtr hWnd, out RECT_WIN lpRect);
     [DllImport("user32.dll")] private static extern bool IsIconic(IntPtr hWnd);
     [DllImport("user32.dll")] private static extern bool ShowWindowAsync(IntPtr hWnd, int cmd);
     [DllImport("user32.dll")] private static extern bool AllowSetForegroundWindow(uint dwProcessId);
