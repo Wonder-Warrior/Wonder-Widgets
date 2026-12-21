@@ -758,47 +758,63 @@ public sealed class WonderClockAddon : IWidgetAddon
         for (int i = 0; i < lines.Count; i++)
         {
             var (text, font, col, fauxBold) = lines[i];
-            float opticalShiftX = 0f;
-            if (_cfg.Alignment == "Center" && !string.IsNullOrWhiteSpace(text))
+            if (string.IsNullOrWhiteSpace(text)) { y += heights[i] + gap; continue; }
+
+            // Render via GraphicsPath aligned to exact visual ink bounds so wide-bearing display fonts
+            // (e.g. Anurati with DaySpacing) are pixel-perfectly centered with zero MeasureString drift!
+            bool drewPath = false;
+            try
             {
-                var optKey = (text, font.FontFamily.Name, font.Size, font.Style);
-                if (!_opticalShiftCache.TryGetValue(optKey, out opticalShiftX))
+                using var path = new GraphicsPath();
+                float emSize = font.SizeInPoints * g.DpiY / 72f;
+                path.AddString(text, font.FontFamily, (int)font.Style, emSize, PointF.Empty, StringFormat.GenericTypographic);
+                var ink = path.GetBounds();
+                if (ink.Width > 0.5f && ink.Height > 0.5f)
                 {
-                    if (_opticalShiftCache.Count > 64) _opticalShiftCache.Clear();
-                    try
+                    float targetX = _cfg.Alignment switch
                     {
-                        using var path = new GraphicsPath();
-                        float emSize = font.SizeInPoints * g.DpiY / 72f;
-                        path.AddString(text, font.FontFamily, (int)font.Style, emSize, PointF.Empty, StringFormat.GenericTypographic);
-                        var ink = path.GetBounds();
-                        if (ink.Width > 1f)
-                        {
-                            float advW = g.MeasureString(text, font, 4000, StringFormat.GenericTypographic).Width;
-                            opticalShiftX = (advW * 0.5f) - (ink.X + ink.Width * 0.5f);
-                        }
+                        "Left"  => padX - ink.X,
+                        "Right" => (w - padX) - (ink.X + ink.Width),
+                        _       => (w * 0.5f) - (ink.X + ink.Width * 0.5f)
+                    };
+                    float targetY = y + (heights[i] * 0.5f) - (ink.Y + ink.Height * 0.5f);
+
+                    var st = g.Save();
+                    g.TranslateTransform(targetX, targetY);
+
+                    if (_cfg.TextGlow)
+                    {
+                        g.TranslateTransform(0f, 2f);
+                        using var sh = new SolidBrush(Color.FromArgb(105, glowCol));
+                        g.FillPath(sh, path);
+                        g.TranslateTransform(0f, -2f);
                     }
-                    catch { }
-                    _opticalShiftCache[optKey] = opticalShiftX;
+
+                    using var br = new SolidBrush(col);
+                    g.FillPath(br, path);
+                    if (fauxBold)
+                    {
+                        // Symmetric stroke keeps faux-bold perfectly centered (no rightward drift!)
+                        float strokeW = Math.Clamp(font.Size * 0.032f, 0.6f, 1.5f);
+                        using var bp = new Pen(col, strokeW) { LineJoin = LineJoin.Round };
+                        g.DrawPath(bp, path);
+                    }
+                    g.Restore(st);
+                    drewPath = true;
                 }
             }
+            catch { }
 
-            var rect = new RectangleF(padX + opticalShiftX, y, MathF.Max(20f, w - padX * 2f), heights[i]);
-
-            if (_cfg.TextGlow)
+            if (!drewPath)
             {
-                using var sh = new SolidBrush(Color.FromArgb(105, glowCol));
-                g.DrawString(text, font, sh, new RectangleF(rect.X, rect.Y + 2f, rect.Width, rect.Height), fmt);
-                using var gl = new SolidBrush(Color.FromArgb(46, glowCol));
-                g.DrawString(text, font, gl, new RectangleF(rect.X, rect.Y, rect.Width, rect.Height), fmt);
-            }
-            using var br = new SolidBrush(col);
-            g.DrawString(text, font, br, rect, fmt);
-            if (fauxBold)
-            {
-                // Crisp subpixel weight boost for single-weight display fonts (e.g. Anurati, Bebas Neue)
-                float off = Math.Clamp(font.Size * 0.028f, 0.55f, 1.4f);
-                g.DrawString(text, font, br, new RectangleF(rect.X + off, rect.Y, rect.Width, rect.Height), fmt);
-                g.DrawString(text, font, br, new RectangleF(rect.X, rect.Y + off * 0.6f, rect.Width, rect.Height), fmt);
+                var rect = new RectangleF(padX, y, MathF.Max(20f, w - padX * 2f), heights[i]);
+                if (_cfg.TextGlow)
+                {
+                    using var sh = new SolidBrush(Color.FromArgb(105, glowCol));
+                    g.DrawString(text, font, sh, new RectangleF(rect.X, rect.Y + 2f, rect.Width, rect.Height), fmt);
+                }
+                using var br = new SolidBrush(col);
+                g.DrawString(text, font, br, rect, fmt);
             }
             y += heights[i] + gap;
         }
