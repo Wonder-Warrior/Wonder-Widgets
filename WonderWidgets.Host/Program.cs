@@ -133,14 +133,15 @@ internal sealed class HostApplicationContext : ApplicationContext
         };
         _startupTrimTimer.Start();
 
-        // Gentle periodic working-set trim during multi-hour uptime (skipped while Dashboard is open)
-        _periodicTrimTimer = new System.Windows.Forms.Timer { Interval = 5 * 60 * 1000 };
+        // Gentle periodic working-set trim (every 45s when closed & above 90MB, zero work when already lean)
+        _periodicTrimTimer = new System.Windows.Forms.Timer { Interval = 45 * 1000 };
         _periodicTrimTimer.Tick += (_, _) =>
         {
             if (_dashboard == null || _dashboard.IsDisposed)
             {
-                GC.Collect(1, GCCollectionMode.Optimized, false);
-                Win32.TrimWorkingSet(compact: true);
+                using var p = Process.GetCurrentProcess();
+                if (p.WorkingSet64 > 90L * 1024 * 1024)
+                    Win32.TrimWorkingSet(compact: true);
             }
         };
         _periodicTrimTimer.Start();

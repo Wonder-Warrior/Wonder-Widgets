@@ -198,6 +198,9 @@ public static class Win32
     [DllImport("kernel32.dll")]
     public static extern bool SetProcessWorkingSetSizeEx(IntPtr hProcess, IntPtr dwMinimumWorkingSetSize, IntPtr dwMaximumWorkingSetSize, uint flags);
 
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool K32EmptyWorkingSet(IntPtr hProcess);
+
     private delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);
 
     [DllImport("user32.dll")]
@@ -316,7 +319,9 @@ public static class Win32
             GC.Collect(2, compact ? GCCollectionMode.Aggressive : GCCollectionMode.Optimized, blocking: compact, compacting: true);
             if (compact)
                 GC.WaitForPendingFinalizers();
-            SetProcessWorkingSetSizeEx(GetCurrentProcess(), new IntPtr(-1), new IntPtr(-1), 0);
+            IntPtr proc = GetCurrentProcess();
+            SetProcessWorkingSetSizeEx(proc, new IntPtr(-1), new IntPtr(-1), 0);
+            K32EmptyWorkingSet(proc);
         }
         catch { }
     }
