@@ -1194,6 +1194,7 @@ public sealed class WonderSpotifyAddon : IWidgetAddon
             int fastInterval = eqActive
                 ? (_eq.Config.TargetFps <= 30 ? 33 : 20)
                 : (visTransitioning || popupActive ? 20 : 25);
+            fastInterval = WidgetPerfPolicy.GetTimerIntervalMs(fastInterval);
             int wantInterval = (visTransitioning || eqActive || spinning || hasEffect || popupActive || meterActive)
                 ? fastInterval
                 : (animatingBars || playing ? 180 : 500);

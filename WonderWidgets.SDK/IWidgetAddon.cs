@@ -28,3 +28,32 @@ public interface IWidgetAddon : IDisposable
     void ResetDefaults();
     Control CreateSettingsView(int contentWidth);
 }
+
+/// <summary>
+/// Process-wide lightweight FPS throttle controlled by the Game Mode addon.
+/// Zero allocation, zero locks on the hot path.
+/// </summary>
+public static class WidgetPerfPolicy
+{
+    public static volatile bool ReducedFpsMode;
+    public static volatile int TargetFps = 30;
+
+    public static void Set(bool reduced, int targetFps)
+    {
+        TargetFps = Math.Clamp(targetFps, 10, 60);
+        ReducedFpsMode = reduced;
+    }
+
+    public static int GetTimerIntervalMs(int normalIntervalMs)
+    {
+        if (!ReducedFpsMode) return normalIntervalMs;
+        int capMs = Math.Max(16, (int)MathF.Round(1000f / Math.Clamp(TargetFps, 10, 60)));
+        return Math.Max(normalIntervalMs, capMs);
+    }
+
+    public static int GetFrameSleepMs()
+    {
+        if (!ReducedFpsMode) return 0;
+        return Math.Max(16, (int)MathF.Round(1000f / Math.Clamp(TargetFps, 10, 60)));
+    }
+}

@@ -12,6 +12,8 @@ public sealed class WonderGameModeConfig
     public bool Enabled { get; set; } = true;
     public bool DetectDirect3DFullscreen { get; set; } = true;
     public bool DetectBorderlessFullscreen { get; set; } = true;
+    public bool ReduceFpsMode { get; set; } = false;
+    public int ReducedFpsTarget { get; set; } = 30;
     public List<string> GameApps { get; set; } = [];
     public List<string> NonGameApps { get; set; } = [];
     public List<string> KeepRunningAddonIds { get; set; } = ["wonder-streamdeck"];
@@ -98,11 +100,13 @@ public sealed class WonderGameModeAddon : IWidgetAddon
         _timer = new System.Windows.Forms.Timer { Interval = 1500 };
         _timer.Tick += (_, _) => EvaluateForegroundApp();
         _timer.Start();
+        WidgetPerfPolicy.Set(_cfg.ReduceFpsMode, _cfg.ReducedFpsTarget);
         EvaluateForegroundApp();
     }
 
     public void Stop()
     {
+        WidgetPerfPolicy.Set(false, 30);
         DisarmWinKeyHook();
         if (_timer != null)
         {
@@ -333,8 +337,28 @@ public sealed class WonderGameModeAddon : IWidgetAddon
                     SaveConfig();
                     EvaluateForegroundApp(forceApply: true);
                 },
-                Span: SettingSpan.Full, RebuildOnChange: true)
+                Span: SettingSpan.Full, RebuildOnChange: true),
+            new ToggleItem("Reduce FPS for All Widgets", _cfg.ReduceFpsMode,
+                v =>
+                {
+                    _cfg.ReduceFpsMode = v;
+                    WidgetPerfPolicy.Set(v, _cfg.ReducedFpsTarget);
+                    SaveConfig();
+                },
+                Span: SettingSpan.Half, RebuildOnChange: true)
         };
+
+        if (_cfg.ReduceFpsMode)
+        {
+            behavior.Add(new SegmentedItem("Widget FPS Cap", ["15", "24", "30", "60"], _cfg.ReducedFpsTarget.ToString(),
+                v =>
+                {
+                    _cfg.ReducedFpsTarget = int.TryParse(v, out int f) ? f : 30;
+                    WidgetPerfPolicy.Set(_cfg.ReduceFpsMode, _cfg.ReducedFpsTarget);
+                    SaveConfig();
+                },
+                Span: SettingSpan.Half));
+        }
 
         if (_cfg.Enabled)
         {

@@ -249,10 +249,18 @@ internal sealed unsafe class ToolbarOverlayForm : Form
                 catch (OperationCanceledException) { break; }
                 if (token.IsCancellationRequested) break;
                 long dwmT0 = Stopwatch.GetTimestamp();
-                int dwmHr = DwmFlush();
-                // Guard against DwmFlush returning immediately during hibernate/sleep/GPU reset (prevents 100% spin + UI flood!)
-                if (dwmHr != 0 || (Stopwatch.GetTimestamp() - dwmT0) < (Stopwatch.Frequency / 500))
-                    Thread.Sleep(16);
+                int capSleep = WidgetPerfPolicy.GetFrameSleepMs();
+                if (capSleep > 0)
+                {
+                    Thread.Sleep(capSleep);
+                }
+                else
+                {
+                    int dwmHr = DwmFlush();
+                    // Guard against DwmFlush returning immediately during hibernate/sleep/GPU reset (prevents 100% spin + UI flood!)
+                    if (dwmHr != 0 || (Stopwatch.GetTimestamp() - dwmT0) < (Stopwatch.Frequency / 500))
+                        Thread.Sleep(16);
+                }
 
                 if (Interlocked.CompareExchange(ref _frameQueued, 1, 0) == 0)
                 {

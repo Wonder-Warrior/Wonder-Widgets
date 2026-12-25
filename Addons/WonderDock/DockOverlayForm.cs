@@ -341,9 +341,15 @@ internal sealed unsafe class DockOverlayForm : Form
 
                 if (token.IsCancellationRequested) break;
                 long dwmT0 = Stopwatch.GetTimestamp();
-                // Guard against DwmFlush returning immediately on hibernate/sleep/DWM reset (prevents 100% spin + UI flood!)
-                if (DwmFlush() != 0 || (Stopwatch.GetTimestamp() - dwmT0) < (Stopwatch.Frequency / 500))
+                int capSleep = WidgetPerfPolicy.GetFrameSleepMs();
+                if (capSleep > 0)
+                {
+                    Thread.Sleep(capSleep);
+                }
+                else if (DwmFlush() != 0 || (Stopwatch.GetTimestamp() - dwmT0) < (Stopwatch.Frequency / 500))
+                {
                     Thread.Sleep(16);
+                }
 
                 if (Interlocked.CompareExchange(ref _frameQueued, 1, 0) == 0)
                 {
