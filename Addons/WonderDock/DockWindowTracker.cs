@@ -666,7 +666,6 @@ internal sealed class DockWindowTracker : IDisposable
 
             string title = GetWindowTitleStr(hwnd);
             if (string.IsNullOrWhiteSpace(title)) return true;
-            if (title.Contains("Discord Overlay", StringComparison.OrdinalIgnoreCase)) return true;
 
             GetWindowThreadProcessId(hwnd, out uint pid);
             if (pid == 0) return true;

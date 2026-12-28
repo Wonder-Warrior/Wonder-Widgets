@@ -27,6 +27,7 @@ public sealed class WonderContextMenu : Form
     private readonly List<WonderMenuEntry> _items;
     private readonly Point _anchorPt;
     private readonly bool _hasIcons;
+    private readonly Color? _outlineColor;
     private readonly Font _font;
     private readonly Font _headerFont;
     private readonly Font _hintFont;
@@ -56,10 +57,10 @@ public sealed class WonderContextMenu : Form
 
     private float Dpi => IsHandleCreated ? Math.Clamp(DeviceDpi / 96f, 1f, 3f) : 1f;
 
-    public static WonderContextMenu ShowMenu(List<WonderMenuEntry> items, Point screenPt, Action? onClosed = null)
+    public static WonderContextMenu ShowMenu(List<WonderMenuEntry> items, Point screenPt, Action? onClosed = null, Color? outlineColor = null)
     {
         try { _active?.Close(); } catch { }
-        var menu = new WonderContextMenu(items, screenPt);
+        var menu = new WonderContextMenu(items, screenPt, outlineColor);
         _active = menu;
         menu.FormClosed += (_, _) =>
         {
@@ -71,11 +72,12 @@ public sealed class WonderContextMenu : Form
         return menu;
     }
 
-    public WonderContextMenu(List<WonderMenuEntry> items, Point screenPt)
+    public WonderContextMenu(List<WonderMenuEntry> items, Point screenPt, Color? outlineColor = null)
     {
         _items = items;
         _anchorPt = screenPt;
         _hasIcons = items.Any(it => it.DrawIcon != null);
+        _outlineColor = outlineColor;
 
         _font = CreateUiFont("Instrument Sans", "Segoe UI Variable Text", 12.5f, FontStyle.Regular);
         _headerFont = CreateUiFont("JetBrains Mono", "Consolas", 10.5f, FontStyle.Regular);
@@ -263,7 +265,9 @@ public sealed class WonderContextMenu : Form
             {
                 using var bg = new SolidBrush(Color.FromArgb(250, 19, 21, 19)); // Surface 1 (#131513)
                 g.FillPath(bg, gp);
-                using var border = new Pen(Color.FromArgb(46, 240, 245, 235), 1f); // Hairline hover border
+                using var border = new Pen(_outlineColor.HasValue
+                    ? Color.FromArgb(46, _outlineColor.Value)
+                    : Color.FromArgb(46, 240, 245, 235), 1f);
                 g.DrawPath(border, gp);
             }
 
@@ -299,13 +303,15 @@ public sealed class WonderContextMenu : Form
                     g.FillPath(hb, hp);
                     using var hbd = new Pen(it.IsDanger
                         ? Color.FromArgb(110, 217, 75, 75)
-                        : Color.FromArgb(76, 180, 240, 48), 1f); // Accent border tint
+                        : _outlineColor.HasValue
+                            ? Color.FromArgb(76, _outlineColor.Value)
+                            : Color.FromArgb(76, 180, 240, 48), 1f);
                     g.DrawPath(hbd, hp);
                 }
 
                 Color fg = it.IsDanger
                     ? Color.FromArgb(255, 217, 75, 75)
-                    : (hovered ? Color.FromArgb(255, 180, 240, 48) : Color.FromArgb(255, 242, 244, 240));
+                    : (hovered ? (_outlineColor ?? Color.FromArgb(255, 180, 240, 48)) : Color.FromArgb(255, 242, 244, 240));
 
                 float textX = rr.X + 10f;
                 if (_hasIcons)
