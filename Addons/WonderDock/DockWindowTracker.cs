@@ -24,7 +24,8 @@ internal sealed class DockWindowTracker : IDisposable
         "Windows.UI.Core.CoreWindow", "DV2ControlHost", "MsgrIMEWindowClass",
         "SysShadow", "Button", "NotifyIconOverflowWindow", "TopLevelWindowForOverflowXamlIsland",
         "ForegroundStaging", "ApplicationManager_DesktopShellWindow", "MultitaskingViewFrame",
-        "Xaml_WindowedPopupClass", "EdgeUiInputTopWndClass"
+        "Xaml_WindowedPopupClass", "EdgeUiInputTopWndClass",
+        "DiscordDesktopOverlayInputTrap", "Electron_NotifyIconHostWindow"
     };
 
     private static readonly HashSet<string> IgnoredProcesses = new(StringComparer.OrdinalIgnoreCase)
@@ -653,6 +654,7 @@ internal sealed class DockWindowTracker : IDisposable
 
             long ex = GetWindowLongPtr(hwnd, GWL_EXSTYLE).ToInt64();
             if ((ex & WS_EX_TOOLWINDOW) != 0) return true;
+            if ((ex & 0x00000020L /* WS_EX_TRANSPARENT */) != 0) return true;
             if ((ex & WS_EX_NOACTIVATE) != 0 && (ex & WS_EX_APPWINDOW) == 0) return true;
             if ((ex & WS_EX_APPWINDOW) == 0 && GetWindow(hwnd, GW_OWNER) != IntPtr.Zero) return true;
 
@@ -664,6 +666,7 @@ internal sealed class DockWindowTracker : IDisposable
 
             string title = GetWindowTitleStr(hwnd);
             if (string.IsNullOrWhiteSpace(title)) return true;
+            if (title.Contains("Discord Overlay", StringComparison.OrdinalIgnoreCase)) return true;
 
             GetWindowThreadProcessId(hwnd, out uint pid);
             if (pid == 0) return true;

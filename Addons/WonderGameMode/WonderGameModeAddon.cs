@@ -125,6 +125,7 @@ public sealed class WonderGameModeAddon : IWidgetAddon
             _winKeyWakeActive = false;
             _host?.SetTemporarySuspend(Id, null);
         }
+        TaskbarController.SetHidden(Id, false);
         _statusText = "Stopped";
     }
 
@@ -291,6 +292,9 @@ public sealed class WonderGameModeAddon : IWidgetAddon
 
             if (shouldPause)
             {
+                // Keep Windows taskbar hidden across Game Mode if Dock or Toolbar was hiding it!
+                if (TaskbarController.IsHidden)
+                    TaskbarController.SetHidden(Id, true);
                 var ids = GetTargetAddonIdsToPause();
                 _host.SetTemporarySuspend(Id, ids);
                 if (ids.Any(id => id.Equals("wonder-dock", StringComparison.OrdinalIgnoreCase)))
@@ -304,6 +308,7 @@ public sealed class WonderGameModeAddon : IWidgetAddon
             {
                 DisarmWinKeyHook();
                 _host.SetTemporarySuspend(Id, null);
+                TaskbarController.SetHidden(Id, false);
             }
 
             _statusUiCallback?.Invoke(_statusText, _isPaused);

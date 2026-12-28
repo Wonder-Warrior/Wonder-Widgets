@@ -49,6 +49,11 @@ public static class TaskbarController
         };
     }
 
+    public static bool IsHidden
+    {
+        get { lock (_lock) return _hidden; }
+    }
+
     public static void SetHidden(string owner, bool hide)
     {
         lock (_lock)
