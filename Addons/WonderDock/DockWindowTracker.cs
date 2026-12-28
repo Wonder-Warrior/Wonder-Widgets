@@ -657,6 +657,10 @@ internal sealed class DockWindowTracker : IDisposable
             if ((ex & 0x00000020L /* WS_EX_TRANSPARENT */) != 0) return true;
             if ((ex & WS_EX_NOACTIVATE) != 0 && (ex & WS_EX_APPWINDOW) == 0) return true;
             if ((ex & WS_EX_APPWINDOW) == 0 && GetWindow(hwnd, GW_OWNER) != IntPtr.Zero) return true;
+            // Globally ignore borderless topmost overlays/HUDs (not real app windows)
+            if ((ex & 0x00000008L /* WS_EX_TOPMOST */) != 0 &&
+                (GetWindowLongPtr(hwnd, -16 /* GWL_STYLE */).ToInt64() & 0x00C00000L /* WS_CAPTION */) == 0)
+                return true;
 
             bool iconic = IsIconic(hwnd);
             if (!iconic && IsCloaked(hwnd)) return true;

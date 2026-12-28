@@ -1318,8 +1318,13 @@ internal sealed unsafe class ToolbarOverlayForm : Form
     private void RenderZone(Graphics g, List<ZoneItem> items, float startX, float barY, float barH, float gap, Color accent, float eased)
     {
         float x = startX;
-        float itemH = Math.Max(18f, barH - 4f);
-        float itemY = MathF.Round(barY + (barH - itemH) * 0.5f);
+        bool hasBd = _cfg.BorderOpacity > 0;
+        float bdTop = hasBd ? (_cfg.BarStyle == "Full Bar" ? (IsBottom ? 1.25f : 0f) : 1.25f) : 0f;
+        float bdBot = hasBd ? (_cfg.BarStyle == "Full Bar" ? (IsBottom ? 0f : 1.25f) : 1.25f) : 0f;
+        float innerY = barY + bdTop;
+        float innerH = Math.Max(14f, barH - bdTop - bdBot);
+        float itemH = Math.Max(14f, Math.Min(innerH, barH - 4f));
+        float itemY = innerY + (innerH - itemH) * 0.5f;
 
         for (int i = 0; i < items.Count; i++)
         {
@@ -1747,7 +1752,7 @@ internal sealed unsafe class ToolbarOverlayForm : Form
             _popupOpen = false;
             _lastContextMenuClosedTick = Environment.TickCount64;
             WakeAnimator();
-        });
+        }, outlineColor: WonderTheme.FromHex(_cfg.BorderColor, 255));
     }
 
     private static void OpenTaskView()
